@@ -40,6 +40,7 @@
 #include "../ui/text/fonts/ui_fonts.h"
 #include "../ui/text/rendering/fallback_font.h"
 #include "../ui/shell/gui_navigation.h"
+#include "../ui/input/touch_feel.h"
 #include <fcntl.h>
 
 #ifdef HOST_BUILD
@@ -151,6 +152,7 @@ static lv_indev_t *create_touch(const char *path) {
         event_touch_fd = event_mode ? fd : -1;
         if (event_mode) lv_indev_set_mode(indev, LV_INDEV_MODE_EVENT);
         lv_indev_add_event_cb(indev, event_touch_deleted, LV_EVENT_DELETE, NULL);
+        touch_feel_apply(indev);
     }
     return indev;
 }
@@ -759,6 +761,7 @@ int main(int argc, char ** argv) {
     lv_indev_t * mouse = lv_sdl_mouse_create();
     if (mouse) {
         lv_indev_set_display(mouse, disp);
+        touch_feel_apply(mouse);
     }
 
     /* Register Keyboard as Keypad device */

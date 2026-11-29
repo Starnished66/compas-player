@@ -25,7 +25,7 @@ static bool drag_adjust_press_owned = false;
 static int32_t quick_drawer_drag_touch_start_y = 0;
 static int32_t quick_drawer_drag_panel_start_y = 0;
 static int32_t quick_drawer_last_velocity = 0;
-#define QUICK_DRAWER_DRAG_DEADZONE 10 /* matches LVGL's own LV_INDEV_DEF_SCROLL_LIMIT -- see poll_quick_drawer_drag()'s comment */
+#define QUICK_DRAWER_DRAG_DEADZONE 10 /* the drawer's own dead zone in px, independent of the indev scroll limit (see touch_feel.c) */
 
 /* Drives the quick drawer's open/close by following the finger's raw Y position
  * every tick, snapping to fully open or closed when the finger lifts.
