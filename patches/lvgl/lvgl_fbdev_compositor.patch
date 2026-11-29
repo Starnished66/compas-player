@@ -4,7 +4,19 @@
 +#ifdef UI_PERF_TRACE
 +#include "../../../../../src/ui/diagnostics/ui_frame_trace.h"
 +#endif
-@@ -73,0 +77,33 @@
+@@ -53,0 +57,11 @@ struct bsd_fb_fix_info {
++/* fb-rot180-types begin */
++/* Areas one physical page is missing compared with the RAM frame (180 degree
++ * mode copies only these). More than the list holds means "copy everything". */
++#define FB_ROT_DIRTY_MAX 16
++typedef struct {
++    lv_area_t areas[FB_ROT_DIRTY_MAX];
++    uint32_t count;
++    bool full;
++} fb_dirty_list_t;
++/* fb-rot180-types end */
++
+@@ -73,0 +88,38 @@ typedef struct {
 +
 +    /* True when /dev/fb0 is double-buffered via panning (yres_virtual >=
 +     * 2*yres) and we've handed LVGL the two real physical halves as its
@@ -38,16 +50,22 @@
 +    uint32_t ram_stage_saved_size;
 +    lv_display_render_mode_t ram_stage_saved_mode;
 +    uint8_t ram_stage_saved_active;
-@@ -81,0 +118 @@
++
++    /* 180 degree mode: this frame's flushed areas, and per physical page what
++     * it still lacks relative to draw_buf_1. */
++    fb_dirty_list_t frame_dirty;
++    fb_dirty_list_t page_dirty[2];
+@@ -81,0 +134 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * colo
 +static void res_changed_event_cb(lv_event_t * e);
-@@ -82,0 +120,2 @@
+@@ -82,0 +136,3 @@ static uint32_t tick_get_cb(void);
 +static void configure_pan_buffers(lv_display_t * disp, lv_linux_fb_t * dsc);
 +static bool ram_stage_matches_display(lv_display_t * disp, const lv_linux_fb_t * dsc);
-@@ -120,0 +160 @@
++static void fb_pages_mark_full(lv_linux_fb_t * dsc);
+@@ -120,0 +177 @@ lv_display_t * lv_linux_fbdev_create(void)
 +    lv_display_add_event_cb(disp, res_changed_event_cb, LV_EVENT_RESOLUTION_CHANGED, NULL);
-@@ -237 +276,0 @@
+@@ -237 +293,0 @@ lv_result_t lv_linux_fbdev_set_file(lv_display_t * disp, const char * file)
 -    draw_buf = lv_malloc(draw_buf_size);
-@@ -239,2 +278,33 @@
+@@ -239,2 +295,33 @@ lv_result_t lv_linux_fbdev_set_file(lv_display_t * disp, const char * file)
 -    if(LV_LINUX_FBDEV_BUFFER_COUNT == 2) {
 -        draw_buf_2 = lv_malloc(draw_buf_size);
 +#if LV_LINUX_FBDEV_MMAP && !LV_LINUX_FBDEV_BSD
@@ -83,14 +101,14 @@
 +        }
 +        /* Do not store these in draw_buf_1/draw_buf_2 when unrotated -- del_event_cb()
 +         * lv_free()s those, and these are mmap'd framebuffer pages. */
-@@ -241,0 +312 @@
+@@ -241,0 +329,4 @@ lv_result_t lv_linux_fbdev_set_file(lv_display_t * disp, const char * file)
 +#endif /* LV_LINUX_FBDEV_MMAP && !LV_LINUX_FBDEV_BSD */
-@@ -243,2 +314,10 @@
--    dsc->draw_buf_1 = draw_buf;
--    dsc->draw_buf_2 = draw_buf_2;
++
 +    if(!dsc->pan_double_buffer) {
 +        draw_buf = lv_malloc(draw_buf_size);
-+
+@@ -243,2 +334,7 @@ lv_result_t lv_linux_fbdev_set_file(lv_display_t * disp, const char * file)
+-    dsc->draw_buf_1 = draw_buf;
+-    dsc->draw_buf_2 = draw_buf_2;
 +        if(LV_LINUX_FBDEV_BUFFER_COUNT == 2) {
 +            draw_buf_2 = lv_malloc(draw_buf_size);
 +        }
@@ -98,10 +116,10 @@
 +        dsc->draw_buf_1 = draw_buf;
 +        dsc->draw_buf_2 = draw_buf_2;
 +    }
-@@ -247,0 +327,2 @@
+@@ -247,0 +344,2 @@ lv_result_t lv_linux_fbdev_set_file(lv_display_t * disp, const char * file)
 +    /* Render the first frame into the hidden page so it is panned in like every later one. */
 +    if(dsc->pan_double_buffer) configure_pan_buffers(disp, dsc);
-@@ -264,0 +346,119 @@
+@@ -264,0 +363,122 @@ void lv_linux_fbdev_set_force_refresh(lv_display_t * disp, bool enabled)
 +const void * lv_linux_fbdev_get_active_page(lv_display_t * disp)
 +{
 +    if(!disp) return NULL;
@@ -153,6 +171,7 @@
 +    /* External composition replaces LVGL's scanout, so it cannot certify
 +     * the retained framebuffer as the last successfully presented LVGL frame. */
 +    dsc->last_present_successful = false;
++    fb_pages_mark_full(dsc);
 +    dsc->external_composition_active = true;
 +    return true;
 +}
@@ -204,6 +223,8 @@
 +    lv_linux_fb_t * dsc = lv_display_get_driver_data(disp);
 +    if(!dsc || !dsc->external_composition_active) return false;
 +    dsc->external_composition_active = false;
++    /* The compositor wrote the pages directly. */
++    fb_pages_mark_full(dsc);
 +
 +    /* LVGL's own DIRECT-mode buffer alternation (disp->buf_act, toggled only
 +     * by lv_refr.c's own flush bookkeeping) has no idea this driver just
@@ -221,12 +242,12 @@
 +    return true;
 +}
 +
-@@ -269 +469 @@
+@@ -269 +489 @@ void lv_linux_fbdev_set_force_refresh(lv_display_t * disp, bool enabled)
 -static void write_to_fb(lv_linux_fb_t * dsc, uint32_t fb_pos, const void * data, size_t sz)
 +static bool write_to_fb(lv_linux_fb_t * dsc, uint32_t fb_pos, const void * data, size_t sz)
-@@ -273,0 +474 @@
+@@ -273,0 +494 @@ static void write_to_fb(lv_linux_fb_t * dsc, uint32_t fb_pos, const void * data,
 +    return true;
-@@ -275,2 +476,6 @@
+@@ -275,2 +496,6 @@ static void write_to_fb(lv_linux_fb_t * dsc, uint32_t fb_pos, const void * data,
 -    if(pwrite(dsc->fbfd, data, sz, fb_pos) < 0)
 -        LV_LOG_ERROR("write failed: %d", errno);
 +    ssize_t written = pwrite(dsc->fbfd, data, sz, fb_pos);
@@ -235,7 +256,7 @@
 +        return false;
 +    }
 +    return true;
-@@ -300,2 +505,14 @@
+@@ -300,2 +525,14 @@ static void del_event_cb(lv_event_t * e)
 -    if(dsc->draw_buf_1) lv_free(dsc->draw_buf_1);
 -    if(dsc->draw_buf_2) lv_free(dsc->draw_buf_2);
 +    if(dsc->ram_stage_buf) {
@@ -252,7 +273,7 @@
 +        lv_free(dsc->draw_buf_2);
 +        dsc->draw_buf_2 = NULL;
 +    }
-@@ -307,0 +525,287 @@
+@@ -307,0 +545,387 @@ static void del_event_cb(lv_event_t * e)
 +static void res_changed_event_cb(lv_event_t * e)
 +{
 +    lv_display_t * disp = lv_event_get_target(e);
@@ -268,6 +289,7 @@
 +        lv_timer_t * refr_timer = lv_display_get_refr_timer(disp);
 +        if(refr_timer) lv_timer_pause(refr_timer);
 +        dsc->last_present_successful = false;
++        fb_pages_mark_full(dsc);
 +        return;
 +    }
 +
@@ -280,6 +302,7 @@
 +    /* Buffer orientation/mapping changed; require a new successful LVGL flush
 +     * before a later wake can retain the current scanout. */
 +    dsc->last_present_successful = false;
++    fb_pages_mark_full(dsc);
 +    uint32_t draw_buf_size = dsc->vinfo.xres * dsc->vinfo.yres * (dsc->vinfo.bits_per_pixel >> 3);
 +
 +    /* The flush copies a 180-degree frame by reversing 16-bit pixels, so
@@ -351,6 +374,7 @@
 +     * unblank cannot expose a retained pre-wake page. */
 +    lv_memzero(dsc->fbp, (size_t)dsc->screensize);
 +    dsc->last_present_successful = false;
++    fb_pages_mark_full(dsc);
 +    return true;
 +#else
 +    (void)disp;
@@ -358,6 +382,7 @@
 +#endif
 +}
 +
++/* fb-rot180-code begin */
 +static void rotate_rgb565_180(const uint8_t * src, uint8_t * dst, size_t bytes)
 +{
 +    const uint32_t * s = (const uint32_t *)src;
@@ -367,6 +392,99 @@
 +        uint32_t w = s[i];
 +        *(--d) = (w >> 16) | (w << 16);
 +    }
++}
++
++/* Rotates one rectangle of a w x h RGB565 frame by 180 degrees into dst. */
++static void rotate_rect_rgb565_180(const uint16_t * src, uint16_t * dst, int32_t w, int32_t h, const lv_area_t * a)
++{
++    for(int32_t y = a->y1; y <= a->y2; y++) {
++        const uint16_t * s = src + (size_t)y * w + a->x1;
++        const uint16_t * s_end = src + (size_t)y * w + a->x2 + 1;
++        uint16_t * d = dst + (size_t)(h - 1 - y) * w + (w - 1 - a->x1);
++        while(s < s_end) *d-- = *s++;
++    }
++}
++
++static void dirty_list_add(fb_dirty_list_t * l, const lv_area_t * a)
++{
++    if(l->full) return;
++    if(l->count >= FB_ROT_DIRTY_MAX) {
++        l->full = true;
++        l->count = 0;
++        return;
++    }
++    l->areas[l->count++] = *a;
++}
++
++static void dirty_list_set_full(fb_dirty_list_t * l)
++{
++    l->count = 0;
++    l->full = true;
++}
++
++static void dirty_list_clear(fb_dirty_list_t * l)
++{
++    l->count = 0;
++    l->full = false;
++}
++
++static uint32_t dirty_list_pixels(const fb_dirty_list_t * l)
++{
++    uint32_t sum = 0;
++    for(uint32_t i = 0; i < l->count; i++)
++        sum += (uint32_t)(l->areas[i].x2 - l->areas[i].x1 + 1) * (uint32_t)(l->areas[i].y2 - l->areas[i].y1 + 1);
++    return sum;
++}
++
++/* Records one flushed area of the current frame, clipped to the w x h screen. */
++static void dirty_frame_add(fb_dirty_list_t * frame, int32_t w, int32_t h, const lv_area_t * area)
++{
++    lv_area_t a = *area;
++    if(a.x1 < 0) a.x1 = 0;
++    if(a.y1 < 0) a.y1 = 0;
++    if(a.x2 > w - 1) a.x2 = w - 1;
++    if(a.y2 > h - 1) a.y2 = h - 1;
++    if(a.x1 > a.x2 || a.y1 > a.y2) return;
++    dirty_list_add(frame, &a);
++}
++
++/* Both physical pages can no longer be trusted: copy the whole frame into each. */
++static void dirty_pages_set_full(fb_dirty_list_t * frame, fb_dirty_list_t page[2])
++{
++    dirty_list_clear(frame);
++    dirty_list_set_full(&page[0]);
++    dirty_list_set_full(&page[1]);
++}
++
++/* End of a frame: rotates what the target page lacks (this frame's areas plus
++ * what it missed earlier) from the RAM frame into it, and queues this frame's
++ * areas for the other page. */
++static void dirty_present_rot180(const uint16_t * src, uint16_t * dst, int32_t w, int32_t h,
++                                 fb_dirty_list_t * frame, fb_dirty_list_t * target, fb_dirty_list_t * other)
++{
++    uint32_t total = (uint32_t)w * (uint32_t)h;
++    uint32_t frame_px = dirty_list_pixels(frame);
++    bool frame_full = frame->full || frame_px >= total;
++    bool full = frame_full || target->full || frame_px + dirty_list_pixels(target) >= total;
++
++    if(full) {
++        rotate_rgb565_180((const uint8_t *)src, (uint8_t *)dst, (size_t)total * 2);
++    }
++    else {
++        for(uint32_t i = 0; i < frame->count; i++) rotate_rect_rgb565_180(src, dst, w, h, &frame->areas[i]);
++        for(uint32_t i = 0; i < target->count; i++) rotate_rect_rgb565_180(src, dst, w, h, &target->areas[i]);
++    }
++    dirty_list_clear(target);
++
++    if(frame_full) dirty_list_set_full(other);
++    else for(uint32_t i = 0; i < frame->count; i++) dirty_list_add(other, &frame->areas[i]);
++    dirty_list_clear(frame);
++}
++/* fb-rot180-code end */
++
++static void fb_pages_mark_full(lv_linux_fb_t * dsc)
++{
++    dirty_pages_set_full(&dsc->frame_dirty, dsc->page_dirty);
 +}
 +
 +bool lv_linux_fbdev_end_ram_stage(lv_display_t * disp)
@@ -398,6 +516,7 @@
 +        configure_pan_buffers(disp, dsc);
 +    }
 +    lv_ll_clear(&disp->sync_areas);
++    fb_pages_mark_full(dsc);
 +    lv_free(dsc->ram_stage_buf);
 +    dsc->ram_stage_buf = NULL;
 +    dsc->ram_stage_size = 0;
@@ -471,6 +590,7 @@
 +    dsc->ram_stage_valid = true;
 +    dsc->ram_stage_ready = false;
 +    dsc->last_present_successful = false;
++    fb_pages_mark_full(dsc);
 +    disp->inv_p = 0;
 +    lv_memzero(disp->inv_areas, sizeof(disp->inv_areas));
 +    lv_memzero(disp->inv_area_joined, sizeof(disp->inv_area_joined));
@@ -517,6 +637,7 @@
 +    uint8_t * target = target_yoffset == 0 ? dsc->page0 : dsc->page1;
 +    uint8_t * other = target_yoffset == 0 ? dsc->page1 : dsc->page0;
 +    dsc->last_present_successful = false;
++    fb_pages_mark_full(dsc);
 +    if(dsc->ram_stage_rotation == LV_DISPLAY_ROTATION_180)
 +        rotate_rgb565_180(dsc->ram_stage_buf, target, dsc->ram_stage_size);
 +    else
@@ -540,9 +661,9 @@
 +#endif
 +}
 +
-@@ -310,0 +815 @@
+@@ -310,0 +935 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * colo
 +    if(lv_display_flush_is_last(disp)) dsc->last_present_successful = false;
-@@ -318,0 +824,103 @@
+@@ -318,0 +944,104 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * colo
 +#if LV_LINUX_FBDEV_MMAP && !LV_LINUX_FBDEV_BSD
 +    if(dsc->ram_stage_buf) {
 +        if(!ram_stage_matches_display(disp, dsc)) {
@@ -579,23 +700,23 @@
 +            return;
 +        }
 +        /* When rotated 180 degrees, draw_buf_1 in RAM contains the unrotated rendered
-+         * frame in DIRECT mode. Rotate it into whichever physical page is inactive and pan.
++         * frame in DIRECT mode. Rotate the changed areas into whichever physical page is
++         * inactive and pan.
 +         * When unrotated, LVGL rendered straight into whichever physical half (page0/page1)
 +         * was active, so we just pan directly. */
++        lv_display_rotation_t rotation = lv_display_get_rotation(disp);
++        if(rotation == LV_DISPLAY_ROTATION_180 && dsc->draw_buf_1 && dsc->vinfo.bits_per_pixel == 16)
++            dirty_frame_add(&dsc->frame_dirty, (int32_t) dsc->vinfo.xres, (int32_t) dsc->vinfo.yres, area);
 +        if(lv_display_flush_is_last(disp)) {
-+            lv_display_rotation_t rotation = lv_display_get_rotation(disp);
 +            if(rotation == LV_DISPLAY_ROTATION_180 && dsc->draw_buf_1 && dsc->vinfo.bits_per_pixel == 16) {
 +                uint32_t target_yoffset = (dsc->vinfo.yoffset == dsc->page_yoffset) ? 0 : dsc->page_yoffset;
 +                uint8_t * target_page = (target_yoffset == 0) ? dsc->page0 : dsc->page1;
-+                uint32_t draw_buf_size = dsc->vinfo.xres * dsc->vinfo.yres * (dsc->vinfo.bits_per_pixel >> 3);
 +
-+                const uint32_t * s = (const uint32_t *) dsc->draw_buf_1;
-+                uint32_t * d = (uint32_t *) (target_page + draw_buf_size);
-+                size_t total_words = draw_buf_size / sizeof(uint32_t);
-+                for(size_t i = 0; i < total_words; i++) {
-+                    uint32_t w = s[i];
-+                    *(--d) = (w >> 16) | (w << 16);
-+                }
++                /* Only what changed is rotated into the page; see dirty_present_rot180(). */
++                dirty_present_rot180((const uint16_t *) dsc->draw_buf_1, (uint16_t *) target_page,
++                                     (int32_t) dsc->vinfo.xres, (int32_t) dsc->vinfo.yres, &dsc->frame_dirty,
++                                     &dsc->page_dirty[target_yoffset == 0 ? 0 : 1],
++                                     &dsc->page_dirty[target_yoffset == 0 ? 1 : 0]);
 +
 +                struct fb_var_screeninfo tmp = dsc->vinfo;
 +                tmp.yoffset = target_yoffset;
@@ -607,6 +728,7 @@
 +                    ui_frame_trace_event(UI_FRAME_TRACE_EVENT_PAN_END, 0, target_yoffset);
 +#endif
 +                    perror("Error panning display");
++                    fb_pages_mark_full(dsc);
 +                }
 +                else {
 +                    dsc->vinfo.yoffset = target_yoffset;
@@ -646,17 +768,17 @@
 +    }
 +#endif /* LV_LINUX_FBDEV_MMAP && !LV_LINUX_FBDEV_BSD */
 +
-@@ -392,0 +1001 @@
+@@ -392,0 +1122 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * colo
 +    bool presented = true;
-@@ -403 +1012 @@
+@@ -403 +1133 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * colo
 -            write_to_fb(dsc, fb_pos, &color_p[color_pos], w * px_size);
 +            if(!write_to_fb(dsc, fb_pos, &color_p[color_pos], w * px_size)) presented = false;
-@@ -417 +1026 @@
+@@ -417 +1147 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * colo
 -            write_to_fb(dsc, fb_pos, color_p, w * px_size);
 +            if(!write_to_fb(dsc, fb_pos, color_p, w * px_size)) presented = false;
-@@ -426,0 +1036 @@
+@@ -426,0 +1157 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * colo
 +            presented = false;
-@@ -429,0 +1040 @@
+@@ -429,0 +1161 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * colo
 +    if(is_last_flush) dsc->last_present_successful = presented;
 --- a/src/drivers/display/fb/lv_linux_fbdev.h
 +++ b/src/drivers/display/fb/lv_linux_fbdev.h
