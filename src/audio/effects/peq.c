@@ -470,6 +470,24 @@ static void crossfeed_consume_discontinuity(bool cross_active) {
     if (cross_active) crossfeed_prime = true;
 }
 
+/* Peak limit of one finite crossfeed output frame (see crossfeed_frame). */
+static inline void crossfeed_limit(float x0, float x1, float * y0, float * y1, float ceiling) {
+    float in_peak = fabsf(x0);
+    float in_other = fabsf(x1);
+    if (in_other > in_peak) in_peak = in_other;
+    float out_peak = fabsf(*y0);
+    float out_other = fabsf(*y1);
+    if (out_other > out_peak) out_peak = out_other;
+    if (out_peak > ceiling && out_peak > in_peak) {
+        float allowed = in_peak > ceiling ? in_peak : ceiling;
+        if (out_peak > allowed) {
+            float gain = allowed / out_peak;
+            *y0 *= gain;
+            *y1 *= gain;
+        }
+    }
+}
+
 /* Strength s maps to k = s * PEQ_CROSSFEED_MAX_BLEND.
  * yL = xL + k * (lpR - lpL), with lp the one-pole low-pass of that channel
  * including the current sample. With a non-zero angle the opposite low-pass
@@ -482,6 +500,16 @@ static void crossfeed_consume_discontinuity(bool cross_active) {
  * when that peak is already over the ceiling, so preamp headroom still
  * belongs to the existing limiter. Signals that do not exceed the ceiling
  * are left unchanged. */
+/* The two formulas shared by the per-frame and per-chunk paths, so they cannot
+ * drift apart: one low-pass step, and a sample plus k times the opposite
+ * channel's (delayed) low-pass minus its own. */
+static inline float crossfeed_lp_step(float lp, float x, float alpha) {
+    return lp + alpha * (x - lp);
+}
+static inline float crossfeed_mix_sample(float x, float k, float opposite, float own) {
+    return x + k * (opposite - own);
+}
+
 static void crossfeed_frame(float * samples, float target, float step, float ceiling) {
     if (crossfeed_mix != target) {
         if (crossfeed_mix < target)
@@ -503,8 +531,8 @@ static void crossfeed_frame(float * samples, float target, float step, float cei
         crossfeed_lp[1] = x1;
         crossfeed_prime = false;
     } else {
-        crossfeed_lp[0] += crossfeed_alpha * (x0 - crossfeed_lp[0]);
-        crossfeed_lp[1] += crossfeed_alpha * (x1 - crossfeed_lp[1]);
+        crossfeed_lp[0] = crossfeed_lp_step(crossfeed_lp[0], x0, crossfeed_alpha);
+        crossfeed_lp[1] = crossfeed_lp_step(crossfeed_lp[1], x1, crossfeed_alpha);
     }
     if (!crossfeed_delay_primed) {
         for (unsigned int i = 0; i < CROSSFEED_DELAY_RING_SIZE; i++) {
@@ -529,8 +557,8 @@ static void crossfeed_frame(float * samples, float target, float step, float cei
         lp_right = old_right + crossfeed_tap_blend * (lp_right - old_right);
         lp_left = old_left + crossfeed_tap_blend * (lp_left - old_left);
     }
-    float y0 = x0 + k * (lp_right - crossfeed_lp[0]);
-    float y1 = x1 + k * (lp_left - crossfeed_lp[1]);
+    float y0 = crossfeed_mix_sample(x0, k, lp_right, crossfeed_lp[0]);
+    float y1 = crossfeed_mix_sample(x1, k, lp_left, crossfeed_lp[1]);
     crossfeed_delay_write = (crossfeed_delay_write + 1u) & CROSSFEED_DELAY_RING_MASK;
     if (!isfinite(y0) || !isfinite(y1)) {
         crossfeed_lp[0] = 0.0f;
@@ -538,22 +566,104 @@ static void crossfeed_frame(float * samples, float target, float step, float cei
         crossfeed_delay_primed = false;
         return;
     }
-    float in_peak = fabsf(x0);
-    float in_other = fabsf(x1);
-    if (in_other > in_peak) in_peak = in_other;
-    float out_peak = fabsf(y0);
-    float out_other = fabsf(y1);
-    if (out_other > out_peak) out_peak = out_other;
-    if (out_peak > ceiling && out_peak > in_peak) {
-        float allowed = in_peak > ceiling ? in_peak : ceiling;
-        if (out_peak > allowed) {
-            float gain = allowed / out_peak;
-            y0 *= gain;
-            y1 *= gain;
-        }
-    }
+    crossfeed_limit(x0, x1, &y0, &y1, ceiling);
     samples[0] = y0;
     samples[1] = y1;
+}
+
+/* A chunk can take the steady path when nothing in crossfeed_frame would
+ * change state before the filter: no mix or tap ramp, no priming, a live
+ * delay line, and room for the chunk's writes not to reach a tap read. */
+static bool crossfeed_steady(float target, size_t frames) {
+    return crossfeed_mix == target && crossfeed_mix * (float) PEQ_CROSSFEED_MAX_BLEND != 0.0f &&
+           !crossfeed_prime && crossfeed_delay_primed && crossfeed_tap_blend >= 1.0f &&
+           crossfeed_tap_target + frames <= CROSSFEED_DELAY_RING_SIZE;
+}
+
+/* Left-over frames from j on go through the per-frame code. The filter and
+ * ring are put back to what they were before frame j (later ring slots are
+ * rewritten before any read). */
+static void crossfeed_resume(float * f, size_t j, size_t frames, unsigned int write, float target,
+                             float step, float ceiling) {
+    if (j > 0) {
+        unsigned int last = (write + (unsigned int) j - 1u) & CROSSFEED_DELAY_RING_MASK;
+        crossfeed_lp[0] = crossfeed_delay_ring[0][last];
+        crossfeed_lp[1] = crossfeed_delay_ring[1][last];
+    }
+    crossfeed_delay_write = (write + (unsigned int) j) & CROSSFEED_DELAY_RING_MASK;
+    for (; j < frames; j++) crossfeed_frame(f + j * 2, target, step, ceiling);
+}
+
+/* Output of frame i: x plus k times the delayed opposite low-pass minus its own. */
+static inline void crossfeed_out(const float * x, unsigned int slot, unsigned int tap, float k,
+                                 float * y0, float * y1) {
+    const float * r0 = crossfeed_delay_ring[0];
+    const float * r1 = crossfeed_delay_ring[1];
+    unsigned int old = (slot - tap) & CROSSFEED_DELAY_RING_MASK;
+    *y0 = crossfeed_mix_sample(x[0], k, r1[old], r0[slot]);
+    *y1 = crossfeed_mix_sample(x[1], k, r0[old], r1[slot]);
+}
+
+/* One frame with the full checks. False when it was not finite and the rest
+ * of the chunk has already gone through crossfeed_frame. */
+static bool crossfeed_finish(float * f, size_t j, size_t frames, unsigned int write, unsigned int tap,
+                             float k, float target, float step, float ceiling) {
+    float y0, y1;
+    crossfeed_out(f + j * 2, (write + (unsigned int) j) & CROSSFEED_DELAY_RING_MASK, tap, k, &y0, &y1);
+    if (!isfinite(y0) || !isfinite(y1)) {
+        crossfeed_resume(f, j, frames, write, target, step, ceiling);
+        return false;
+    }
+    crossfeed_limit(f[j * 2], f[j * 2 + 1], &y0, &y1, ceiling);
+    f[j * 2] = y0;
+    f[j * 2 + 1] = y1;
+    return true;
+}
+
+/* crossfeed_frame over a stereo chunk, same results. Steady chunks run as
+ * two passes: the low-pass recurrence into the delay line, then the mix as
+ * independent frames two at a time. Frames past the ceiling or non-finite
+ * take the exact per-frame handling; a non-finite frame hands the rest of
+ * the chunk to crossfeed_frame. Stereo only, as crossfeed always is. */
+__attribute__((noinline)) static void crossfeed_chunk(float * f, size_t frames, float target,
+                                                      float step, float ceiling) {
+    if (!crossfeed_steady(target, frames)) {
+        for (size_t i = 0; i < frames; i++) crossfeed_frame(f + i * 2, target, step, ceiling);
+        return;
+    }
+    const float k = crossfeed_mix * (float) PEQ_CROSSFEED_MAX_BLEND;
+    const float alpha = crossfeed_alpha;
+    /* Sum of squares under this means every output is well inside the ceiling
+     * (a NaN or overflow fails it too). Anything else is checked exactly. */
+    const float safe = ceiling * ceiling * 0.99f;
+    const unsigned int write = crossfeed_delay_write, tap = crossfeed_tap_target;
+    float * r0 = crossfeed_delay_ring[0];
+    float * r1 = crossfeed_delay_ring[1];
+    float lp0 = crossfeed_lp[0], lp1 = crossfeed_lp[1];
+    for (size_t i = 0; i < frames; i++) {
+        unsigned int slot = (write + (unsigned int) i) & CROSSFEED_DELAY_RING_MASK;
+        lp0 = crossfeed_lp_step(lp0, f[i * 2], alpha);
+        lp1 = crossfeed_lp_step(lp1, f[i * 2 + 1], alpha);
+        r0[slot] = lp0;
+        r1[slot] = lp1;
+    }
+    size_t i = 0;
+    for (; i + 2 <= frames; i += 2) {
+        unsigned int slot = (write + (unsigned int) i) & CROSSFEED_DELAY_RING_MASK;
+        float ya0, ya1, yb0, yb1;
+        crossfeed_out(f + i * 2, slot, tap, k, &ya0, &ya1);
+        crossfeed_out(f + i * 2 + 2, (slot + 1u) & CROSSFEED_DELAY_RING_MASK, tap, k, &yb0, &yb1);
+        if ((ya0 * ya0 + ya1 * ya1) + (yb0 * yb0 + yb1 * yb1) <= safe) {
+            f[i * 2] = ya0; f[i * 2 + 1] = ya1; f[i * 2 + 2] = yb0; f[i * 2 + 3] = yb1;
+            continue;
+        }
+        for (size_t j = i; j < i + 2; j++)
+            if (!crossfeed_finish(f, j, frames, write, tap, k, target, step, ceiling)) return;
+    }
+    if (i < frames && !crossfeed_finish(f, i, frames, write, tap, k, target, step, ceiling)) return;
+    crossfeed_lp[0] = lp0;
+    crossfeed_lp[1] = lp1;
+    crossfeed_delay_write = (write + (unsigned int) frames) & CROSSFEED_DELAY_RING_MASK;
 }
 
 /* Normalized mid/side matrix. For width > 1 the reciprocal provides
@@ -571,6 +681,11 @@ static void stereo_width_coeffs(float width, float * direct, float * cross) {
     }
 }
 
+/* One output channel of the width matrix; shared by both width paths. */
+static inline float stereo_width_mix(float own, float other, float direct, float cross) {
+    return own * direct + other * cross;
+}
+
 static void stereo_width_frame(float * samples, float target, float step,
                                 float * direct, float * cross) {
     if (stereo_width_current != target) {
@@ -582,8 +697,32 @@ static void stereo_width_frame(float * samples, float target, float step,
     }
     if (stereo_width_current == 1.0f) return;
     float left = samples[0], right = samples[1];
-    samples[0] = left * *direct + right * *cross;
-    samples[1] = right * *direct + left * *cross;
+    samples[0] = stereo_width_mix(left, right, *direct, *cross);
+    samples[1] = stereo_width_mix(right, left, *direct, *cross);
+}
+
+/* stereo_width_frame over a stereo chunk, same results. Frames still ramping
+ * go one by one; once the width has settled the matrix is the same for every
+ * frame, two at a time (and nothing at all at exactly 1). */
+__attribute__((noinline)) static void stereo_width_chunk(float * f, size_t frames, float target,
+                                                         float step, float * direct, float * cross) {
+    size_t i = 0;
+    for (; i < frames && stereo_width_current != target; i++)
+        stereo_width_frame(f + i * 2, target, step, direct, cross);
+    if (stereo_width_current == 1.0f) return;
+    const float d = *direct, c = *cross;
+    for (; i + 2 <= frames; i += 2) {
+        float l0 = f[i * 2], r0 = f[i * 2 + 1], l1 = f[i * 2 + 2], r1 = f[i * 2 + 3];
+        f[i * 2] = stereo_width_mix(l0, r0, d, c);
+        f[i * 2 + 1] = stereo_width_mix(r0, l0, d, c);
+        f[i * 2 + 2] = stereo_width_mix(l1, r1, d, c);
+        f[i * 2 + 3] = stereo_width_mix(r1, l1, d, c);
+    }
+    if (i < frames) {
+        float l = f[i * 2], r = f[i * 2 + 1];
+        f[i * 2] = stereo_width_mix(l, r, d, c);
+        f[i * 2 + 1] = stereo_width_mix(r, l, d, c);
+    }
 }
 
 const peq_band_t * peq_get_band(int index) {
@@ -807,8 +946,7 @@ static void chain_chunk(chain_t * c, float * f, size_t frames) {
     }
     if (reset) memset(state, 0, sizeof(state));
     if (c->cross_active) {
-        for (size_t i = 0; i < frames; i++)
-            crossfeed_frame(f + i * ch, c->cross_target, c->cross_step, c->ceiling);
+        crossfeed_chunk(f, frames, c->cross_target, c->cross_step, c->ceiling);
     }
 }
 
@@ -865,11 +1003,8 @@ static void process_chunks(void * buf, bool s32, size_t frames, chain_t * c, boo
         if (use_chain) chain_chunk(c, f, n);
         bool stage_changed = stage && soundstage_frames(f, n, ceiling);
         /* Fold after spatial effects so both output channels stay equal. */
-        if (c->width_active) {
-            for (size_t i = 0; i < n; i++)
-                stereo_width_frame(f + i * ch, c->width, c->width_step,
-                                   &c->width_direct, &c->width_cross);
-        }
+        if (c->width_active)
+            stereo_width_chunk(f, n, c->width, c->width_step, &c->width_direct, &c->width_cross);
         if (stage && !stage_changed && limiter_gain == 1.0f) {
             chunk_out(buf, s32, off * ch, n * ch, f);
             continue;
