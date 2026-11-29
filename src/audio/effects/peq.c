@@ -2,6 +2,7 @@
 #include "mseb.h"
 #include "soundstage.h"
 #include "biquad_cookbook.h"
+#include "dsp_float.h"
 #include "../../library/artwork/support/library_endian.h"
 #include "../../core/persistence/storage_paths.h"
 
@@ -631,11 +632,17 @@ static void sync_mseb_ownership(bool active) {
  * lands it on exactly 1 from within 1.5e-7 / (1 - release) of it, which is
  * under 0.03 dB at 384 kHz; that lets the stage skip the limiter. EQ-only
  * output keeps the plain envelope. */
-static inline float limiter_next(float peak, float ceiling, float attack, float release, bool snap) {
+static inline float limiter_step(float gain, float peak, float ceiling, float attack, float release,
+                                 bool snap) {
     float desired = peak > ceiling ? ceiling / peak : 1.0f;
-    float coeff = desired < limiter_gain ? attack : release;
-    limiter_gain = coeff * limiter_gain + (1.0f - coeff) * desired;
-    if (snap && desired == 1.0f && limiter_gain > cached_limiter_snap) limiter_gain = 1.0f;
+    float coeff = desired < gain ? attack : release;
+    gain = coeff * gain + (1.0f - coeff) * desired;
+    if (snap && desired == 1.0f && gain > cached_limiter_snap) gain = 1.0f;
+    return gain;
+}
+
+static inline float limiter_next(float peak, float ceiling, float attack, float release, bool snap) {
+    limiter_gain = limiter_step(limiter_gain, peak, ceiling, attack, release, snap);
     return limiter_gain;
 }
 
@@ -661,13 +668,21 @@ static inline float limiter_next(float peak, float ceiling, float attack, float 
     }
 CONVERT_GROUP(s16_to_float, int16_t, float, , (float))
 CONVERT_GROUP(s32_to_float, int32_t, float, , (float))
-static void float_to_s16(int16_t * dst, const float * src, size_t count) {
-    for (size_t k = 0; k < count; ++k) dst[k] = (int16_t) lrintf(src[k]);
-}
-static void float_to_s32(int32_t * dst, const float * src, size_t count) {
-    for (size_t k = 0; k < count; ++k) dst[k] = (int32_t) lrintf(src[k]);
-}
-
+/* Float to integer in groups of 8, the same overlap as the conversions in. */
+#define ROUND_GROUP(NAME, TO)                                                         \
+    static void NAME(TO * dst, const float * src, size_t count) {                     \
+        size_t k = 0;                                                                 \
+        for (; k + 8 <= count; k += 8) {                                              \
+            long t[8];                                                                \
+            float_round8(src + k, t);                                                 \
+            dst[k] = (TO) t[0]; dst[k + 1] = (TO) t[1]; dst[k + 2] = (TO) t[2];       \
+            dst[k + 3] = (TO) t[3]; dst[k + 4] = (TO) t[4]; dst[k + 5] = (TO) t[5];   \
+            dst[k + 6] = (TO) t[6]; dst[k + 7] = (TO) t[7];                           \
+        }                                                                             \
+        for (; k < count; k++) dst[k] = (TO) float_round(src[k]);                     \
+    }
+ROUND_GROUP(float_to_s16, int16_t)
+ROUND_GROUP(float_to_s32, int32_t)
 
 /* Per-block settings for EQ, crossfeed and final width. */
 typedef struct {
@@ -720,21 +735,49 @@ static void band_run(const biquad_coeffs_t * k, biquad_state_t * s, float * f, s
     s->y2 = y2;
 }
 
-/* Stereo: both channels' independent recurrences in one loop, so the FPU works
- * on one while the other's previous result is still in flight. */
-static void band_run_stereo(const biquad_coeffs_t * k, biquad_state_t * l, biquad_state_t * r,
-                            float * f, size_t frames) {
-    const float b0 = k->b0, b1 = k->b1, b2 = k->b2, a1 = k->a1, a2 = k->a2;
-    float lx1 = l->x1, lx2 = l->x2, ly1 = l->y1, ly2 = l->y2;
-    float rx1 = r->x1, rx2 = r->x2, ry1 = r->y1, ry2 = r->y2;
-    for (size_t i = 0; i < frames; i++, f += 2) {
-        float lx0 = f[0], rx0 = f[1];
-        float ly0 = b0 * lx0 + b1 * lx1 + b2 * lx2 - a1 * ly1 - a2 * ly2;
-        float ry0 = b0 * rx0 + b1 * rx1 + b2 * rx2 - a1 * ry1 - a2 * ry2;
-        lx2 = lx1; lx1 = lx0; ly2 = ly1; ly1 = ly0;
-        rx2 = rx1; rx1 = rx0; ry2 = ry1; ry1 = ry0;
-        f[0] = ly0;
-        f[1] = ry0;
+/* Stereo, in two passes over the chunk. The feed-forward part of every frame
+ * needs only inputs, so it runs first with nothing waiting on anything; the
+ * recurrence then does just two products and two subtractions per sample,
+ * both channels side by side. Each pass takes two frames per step to avoid
+ * register shuffles. Per-sample maths and order are unchanged. Kept out of
+ * line: inlined, the compiler spills through integer registers and loses
+ * a third of the gain. */
+__attribute__((noinline)) static void band_run_stereo(const biquad_coeffs_t * k, biquad_state_t * l,
+                                                      biquad_state_t * r, float * f, size_t frames) {
+    float ff[2 * STAGE_CHUNK];
+    const float b0 = k->b0, b1 = k->b1, b2 = k->b2;
+    float lx1 = l->x1, lx2 = l->x2, rx1 = r->x1, rx2 = r->x2;
+    size_t i = 0;
+    for (; i + 2 <= frames; i += 2) {
+        float la = f[2 * i], ra = f[2 * i + 1], lb = f[2 * i + 2], rb = f[2 * i + 3];
+        ff[2 * i] = (b0 * la + b1 * lx1) + b2 * lx2;
+        ff[2 * i + 1] = (b0 * ra + b1 * rx1) + b2 * rx2;
+        ff[2 * i + 2] = (b0 * lb + b1 * la) + b2 * lx1;
+        ff[2 * i + 3] = (b0 * rb + b1 * ra) + b2 * rx1;
+        lx2 = la; lx1 = lb; rx2 = ra; rx1 = rb;
+    }
+    for (; i < frames; i++) {
+        float lx0 = f[2 * i], rx0 = f[2 * i + 1];
+        ff[2 * i] = (b0 * lx0 + b1 * lx1) + b2 * lx2;
+        ff[2 * i + 1] = (b0 * rx0 + b1 * rx1) + b2 * rx2;
+        lx2 = lx1; lx1 = lx0; rx2 = rx1; rx1 = rx0;
+    }
+    /* Declared here so the first pass does not hold these registers. */
+    const float a1 = k->a1, a2 = k->a2;
+    float ly1 = l->y1, ly2 = l->y2, ry1 = r->y1, ry2 = r->y2;
+    for (i = 0; i + 2 <= frames; i += 2) {
+        float la = (ff[2 * i] - a1 * ly1) - a2 * ly2;
+        float ra = (ff[2 * i + 1] - a1 * ry1) - a2 * ry2;
+        float lb = (ff[2 * i + 2] - a1 * la) - a2 * ly1;
+        float rb = (ff[2 * i + 3] - a1 * ra) - a2 * ry1;
+        f[2 * i] = la; f[2 * i + 1] = ra; f[2 * i + 2] = lb; f[2 * i + 3] = rb;
+        ly2 = la; ly1 = lb; ry2 = ra; ry1 = rb;
+    }
+    for (; i < frames; i++) {
+        float ly0 = (ff[2 * i] - a1 * ly1) - a2 * ly2;
+        float ry0 = (ff[2 * i + 1] - a1 * ry1) - a2 * ry2;
+        ly2 = ly1; ly1 = ly0; ry2 = ry1; ry1 = ry0;
+        f[2 * i] = ly0; f[2 * i + 1] = ry0;
     }
     l->x1 = lx1; l->x2 = lx2; l->y1 = ly1; l->y2 = ly2;
     r->x1 = rx1; r->x2 = rx2; r->y1 = ry1; r->y2 = ry2;
@@ -775,6 +818,13 @@ static void chain_chunk(chain_t * c, float * f, size_t frames) {
  * envelope reacts. Leaves the clamped floats in place. */
 static void limit_chunk(float * f, size_t frames, int channels, float ceiling, float lo, float hi,
                         bool snap) {
+    if (limiter_gain == 1.0f && float_top_bits(f, frames * (size_t) channels) <= float_abs_bits(ceiling) &&
+        limiter_step(1.0f, 0.0f, ceiling, cached_attack_coeff, cached_release_coeff, snap) == 1.0f) {
+        /* Every sample is inside the ceiling and the envelope sits at 1 and
+         * stays there, so the loop below would multiply by exactly 1 and
+         * clamp nothing. */
+        return;
+    }
     for (size_t i = 0; i < frames; i++) {
         float * frame = f + i * (size_t) channels;
         float peak = 0.0f;

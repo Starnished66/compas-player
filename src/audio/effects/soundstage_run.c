@@ -85,7 +85,7 @@ void ss_run_segment(ss_t * s, float * lr, unsigned int n, float ceiling) {
     if (g.head_on && g.moving) ss_pass_head(s, &g, d, n, true);
     else if (g.head_on) ss_pass_head(s, &g, d, n, false);
     ss_pass_out(&g, lr, m, d, out, n);
-    if (ss_top_bits(out, 2 * n) > ss_abs_bits(ceiling)) ss_guard_segment(s, lr, out, n, ceiling);
+    if (float_top_bits(out, 2 * n) > float_abs_bits(ceiling)) ss_guard_segment(s, lr, out, n, ceiling);
     memcpy(lr, out, 2 * (size_t)n * sizeof(float));
     ss_flush_denormals(s);
 }

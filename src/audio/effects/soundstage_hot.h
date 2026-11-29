@@ -6,6 +6,7 @@
  * independent iterations can overlap on the in-order FPU. Work is done in the
  * unnormalised mid/side domain, m = l + r and d = l - r (twice the usual M
  * and S); the factors of one half are folded into constants. */
+#include "dsp_float.h"
 #include "soundstage_internal.h"
 
 #include <math.h>
@@ -20,14 +21,6 @@ typedef struct {
     float gs, mix, amt, kref, fh, blend, dly, dly_inc, dfrac;
     unsigned int dn;
 } ss_seg_t;
-
-/* Magnitude bits of a float: orders like |x|, and NaN or Inf sort above every
- * finite value. Integer compares avoid stalling on the FPU condition flag. */
-static inline uint32_t ss_abs_bits(float x) {
-    uint32_t u;
-    memcpy(&u, &x, sizeof u);
-    return u & 0x7fffffffu;
-}
 
 /* Pass 1: mid and side (twice the usual M and S), with the broadband side
  * gain. Shelves and this gain are linear, so order is free. */
@@ -141,8 +134,8 @@ static inline void ss_pass_refl(ss_t * s, const ss_seg_t * g, float * m, float *
         float mi = m[i], di = d[i];
         lp0 += alpha * ((mi + di) - lp0);
         lp1 += alpha * ((mi - di) - lp1);
-        if (ss_abs_bits(lp0) < SS_TINY_BITS) lp0 = 0.0f;
-        if (ss_abs_bits(lp1) < SS_TINY_BITS) lp1 = 0.0f;
+        if (float_abs_bits(lp0) < SS_TINY_BITS) lp0 = 0.0f;
+        if (float_abs_bits(lp1) < SS_TINY_BITS) lp1 = 0.0f;
         acc0 += lp0;
         acc1 += lp1;
         m[i] = mi + kref * sm;
@@ -222,21 +215,6 @@ static inline void ss_pass_out(const ss_seg_t * g, const float * lr, const float
         out[2 * i] = o0;
         out[2 * i + 1] = o1;
     }
-}
-
-typedef uint32_t __attribute__((may_alias)) ss_word_t;
-
-/* Largest output magnitude as bits, read back as integers: cheaper than
- * moving each float into an integer register. */
-static inline uint32_t ss_top_bits(const float * out, unsigned int count) {
-    const ss_word_t * w = (const ss_word_t *)out;
-    uint32_t top = 0;
-#pragma GCC unroll 8
-    for (unsigned int i = 0; i < count; i++) {
-        uint32_t b = w[i] & 0x7fffffffu;
-        top = b > top ? b : top;
-    }
-    return top;
 }
 
 #endif
