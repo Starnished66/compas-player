@@ -41,11 +41,6 @@ extern void audio_engine_toggle_play_pause(void);
 extern void audio_engine_next_track(void);
 extern void audio_engine_prev_track(void);
 
-extern bool plugin_now_playing_loaded;
-extern char plugin_now_playing_title[256];
-extern char plugin_now_playing_artist[256];
-extern char plugin_now_playing_album[256];
-extern double plugin_now_playing_duration;
 
 
 /* ---- Plugin list screens (src/plugins/manager/plugin_list_screens.c's gui_plugin_show_list()

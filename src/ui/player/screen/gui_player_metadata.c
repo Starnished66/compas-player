@@ -36,7 +36,6 @@
 
 static char now_playing_genre[128];
 static int now_playing_track_number;
-extern bool plugin_now_playing_loaded;
 static uint64_t metadata_ui_token, metadata_next_token, metadata_next_queue_revision;
 static uint64_t station_metadata_token;
 static int station_index = -1;
@@ -763,9 +762,9 @@ void gui_player_poll_track_metadata(void) {
  * needed. plugin_now_playing_loaded distinguishes "nothing has ever played
  * this session" from "a track is playing with an empty title" -- the title
  * buffer alone can't tell those apart. */
-char plugin_now_playing_title[128];
-char plugin_now_playing_artist[128];
-char plugin_now_playing_album[128];
+char plugin_now_playing_title[PLUGIN_NOW_PLAYING_TEXT_MAX];
+char plugin_now_playing_artist[PLUGIN_NOW_PLAYING_TEXT_MAX];
+char plugin_now_playing_album[PLUGIN_NOW_PLAYING_TEXT_MAX];
 double plugin_now_playing_duration;
 bool plugin_now_playing_loaded = false;
 

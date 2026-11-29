@@ -256,3 +256,11 @@ const lv_image_dsc_t * gui_player_get_current_cover_dsc(uint64_t * generation);
 /* Takes ownership of the title ranks and the tap-time snapshot; rejects a stale generation. */
 void on_file_selected_lazy_ranks(int *ranks, int count, int selected_index,
                                  metadata_db_snapshot_t *snapshot, int32_t generation);
+
+/* Now-playing metadata cached for plugin.get_now_playing() (gui_player_metadata.c). */
+#define PLUGIN_NOW_PLAYING_TEXT_MAX 128
+extern char plugin_now_playing_title[PLUGIN_NOW_PLAYING_TEXT_MAX];
+extern char plugin_now_playing_artist[PLUGIN_NOW_PLAYING_TEXT_MAX];
+extern char plugin_now_playing_album[PLUGIN_NOW_PLAYING_TEXT_MAX];
+extern double plugin_now_playing_duration;
+extern bool plugin_now_playing_loaded;
