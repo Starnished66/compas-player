@@ -1,6 +1,9 @@
 #include "../ui/diagnostics/ui_frame_trace.h"
 #include "../ui/diagnostics/ui_blit_verify.h"
 #include "../core/system/runtime/app_version.h"
+#ifndef HOST_BUILD
+#include "../core/system/runtime/code_lock.h"
+#endif
 #include "lvgl/lvgl.h"
 #include "lvgl/src/display/lv_display_private.h"
 #include "../audio/engine/audio.h"
@@ -667,6 +670,8 @@ int main(int argc, char ** argv) {
     }
 #ifndef HOST_BUILD
     crash_player_pid = getpid();
+    /* After the helper dispatch above, so helper processes never lock. */
+    code_lock_audio();
 #endif
 
     setvbuf(stdout, NULL, _IOLBF, 0);

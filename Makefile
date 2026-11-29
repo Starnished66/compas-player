@@ -705,7 +705,9 @@ LUA_CFLAGS = -O2 -g -Wall -I$(LUA_DIR)/src
 
 # Link flags
 HOST_LDFLAGS = $(shell sdl2-config --libs) -lpthread -lm
-TARGET_LDFLAGS = -static -no-pie -lpthread -lm -Wl,--gc-sections
+# The linker script groups the audio code so main() can mlock just that range.
+AUDIO_CODE_LOCK_LD = src/core/system/runtime/audio_code_lock.ld
+TARGET_LDFLAGS = -static -no-pie -lpthread -lm -Wl,--gc-sections -Wl,-T,$(AUDIO_CODE_LOCK_LD)
 
 # Record target CPU flags in the board-specific object directory. The FORCE
 # prerequisite checks the requested string on every invocation, but only
@@ -938,7 +940,7 @@ DBUS_SRCS = $(filter-out %-win.c %-win32.c %wince-glue.c $(DBUS_DIR)/dbus/dbus-s
 # are guarded with #ifndef HOST_BUILD for the same reason audio.c's own
 # Bluetooth-output code is.
 TARGET_ONLY_APP_SRCS = src/network/bluetooth/media/bt_dac_transport.c src/network/bluetooth/media/bt_media_player.c src/network/bluetooth/media/bt_remote_control.c src/network/bluetooth/control/bt_adapter_query.c src/network/bluetooth/control/bt_pairing_agent.c src/network/bluetooth/control/bt_pairing_prompt.c src/network/bluetooth/control/bt_dbus_util.c src/network/bluetooth/control/bt_link_key_watch.c src/audio/output/audio_output.c src/audio/output/usb_dsd_output.c
-TARGET_ONLY_APP_SRCS += src/core/math/fast_lrintf.c
+TARGET_ONLY_APP_SRCS += src/core/math/fast_lrintf.c src/core/system/runtime/code_lock.c
 # Target-only (see TARGET_CFLAGS's own comment on why): provides
 # backtrace()/backtrace_symbols_fd() for main.c's SIGSEGV handler on musl,
 # which has no execinfo.h/backtrace() of its own.
@@ -1263,7 +1265,7 @@ release:
 	    test "$$found" = "$$want" || { echo "$(TARGET_BIN) carries '$$found', not $$want" >&2; exit 1; };; esac
 	@echo '$(TARGET_BIN) is labelled $(RELEASE_LABEL)'
 
-$(TARGET_BIN): $(TARGET_OBJS) $(TARGET_CPU_FLAGS_STAMP) $(TARGET_AUDIO_LIBS) $(TARGET_VARIANT_STAMP) Makefile
+$(TARGET_BIN): $(TARGET_OBJS) $(TARGET_CPU_FLAGS_STAMP) $(TARGET_AUDIO_LIBS) $(TARGET_VARIANT_STAMP) $(AUDIO_CODE_LOCK_LD) Makefile
 	$(CROSS_CXX) $(TARGET_CPU_FLAGS) -o $(BUILD_TARGET_DIR)/$(TARGET_BIN)_unstripped $(TARGET_OBJS) $(TARGET_AUDIO_LIBS) $(TARGET_LDFLAGS)
 	$(CROSS_STRIP) -s -o $@ $(BUILD_TARGET_DIR)/$(TARGET_BIN)_unstripped
 	@echo "Target build complete: File ready at '$(TARGET_BIN)'"
