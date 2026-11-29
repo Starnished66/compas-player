@@ -390,6 +390,10 @@ typedef struct {
      * settings_load() to rewrite saved idle-action choices. */
     bool idle_suspend_default_migrated;
 
+    /* Cover Flow became the first Music entry by default. Existing files
+     * start false and are moved to the new default once if untouched. */
+    bool music_cover_flow_default_migrated;
+
     /* USB gadget mode (Storage/USB DAC/ADB): see usb_mode_control.h for
      * usb_mode_t and how each is actually applied. Plain int here (values
      * matching usb_mode_t), not the enum itself, so this header does not

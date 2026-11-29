@@ -157,8 +157,9 @@ static void default_text(ui_order_kind_t kind, char *out, size_t cap) {
     size_t used = 0;
     if (kind == UI_ORDER_DRAWER)
         used = (size_t)snprintf(out, cap, "%s", DRAWER_ORDER_VERSION);
+    if (kind == UI_ORDER_MUSIC) used = (size_t)snprintf(out, cap, "%s", ui_order_key(kind, UI_MUSIC_COVER_FLOW));
     for (int i = 0; i < order_desc_for(kind)->count; ++i) {
-        if (kind == UI_ORDER_MUSIC && i == UI_MUSIC_COVER_FLOW) continue; /* hidden until switched on */
+        if (kind == UI_ORDER_MUSIC && i == UI_MUSIC_COVER_FLOW) continue; /* already first */
         if (kind == UI_ORDER_DRAWER && !ui_order_available(kind, i)) continue;
         if (kind == UI_ORDER_DRAWER && !strcmp(ui_order_key(kind, i), "dlna")) continue;
         used += (size_t)snprintf(out + used, cap - used, "%s%s", used ? "," : "", ui_order_key(kind, i));

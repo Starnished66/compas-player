@@ -148,6 +148,7 @@ static const pfield_t plain_fields[] = {
     PF("idle_shutdown_minutes", PF_INT, idle_shutdown_minutes),
     PF("idle_suspend_enabled", PF_BOOL, idle_suspend_enabled),
     PF("idle_suspend_default_migrated", PF_BOOL, idle_suspend_default_migrated),
+    PF("music_cover_flow_default_migrated", PF_BOOL, music_cover_flow_default_migrated),
     PF("usb_mode", PF_INT, usb_mode),
     PF("wireless_adb", PF_BOOL, wireless_adb_enabled),
     PF("usb_dac_mode", PF_BOOL, usb_dac_mode_enabled),
@@ -514,6 +515,7 @@ static void set_defaults(player_settings_t * out) {
     out->idle_shutdown_minutes = 10;
     out->idle_suspend_enabled = true;
     out->idle_suspend_default_migrated = true; /* prevent older releases from re-migrating saved preferences */
+    out->music_cover_flow_default_migrated = true; /* fresh installs already have the new default */
     out->usb_mode = 0; /* USB_MODE_STORAGE -- see settings.h's own comment on why this is a plain int */
     out->wireless_adb_enabled = false;
     out->usb_dac_mode_enabled = false;
@@ -635,6 +637,21 @@ static void finish_album_sort_settings(player_settings_t *out, bool artist_album
     if (!album_sort_mode_has_reverse(out->album_sort_mode)) out->album_sort_reverse = false;
 }
 
+/* Once: an untouched Music order (Cover Flow off or on but not moved) takes
+ * the new default, which lists Cover Flow first. Customised orders stay. */
+static void migrate_music_cover_flow_default(player_settings_t * out) {
+    if (out->music_cover_flow_default_migrated) return;
+    #define LEGACY_MUSIC_ORDER "files,artists,albums,album_artist,genres,all_songs,playlists"
+    char * text = out->ui_customization.music_order_text;
+    if (strcmp(text, LEGACY_MUSIC_ORDER) == 0 || strcmp(text, LEGACY_MUSIC_ORDER ",cover_flow") == 0) {
+        ui_customization_t fresh;
+        ui_customization_defaults(&fresh);
+        snprintf(text, sizeof(out->ui_customization.music_order_text), "%s", fresh.music_order_text);
+    }
+    out->music_cover_flow_default_migrated = true;
+}
+#undef LEGACY_MUSIC_ORDER
+
 bool settings_load(player_settings_t * out) {
     set_defaults(out);
 
@@ -655,6 +672,7 @@ bool settings_load(player_settings_t * out) {
     /* Pre-setup settings files belong to existing users. An explicit zero
      * survives early boot saves and restarts until setup is finished. */
     out->setup_complete = true;
+    out->music_cover_flow_default_migrated = false; /* a file without the key is an existing user */
     /* Room for the longest order text plus its key name. */
     static char line[UI_ORDER_TEXT_MAX + 32]; /* off the stack; settings_load runs on the main thread only */
     _Static_assert(sizeof(line) > sizeof("quick_drawer_order=") + UI_ORDER_TEXT_MAX + 1,
@@ -889,6 +907,7 @@ bool settings_load(player_settings_t * out) {
     if (out->brightness_percent < 0 || out->brightness_percent > 100) out->brightness_percent = 80;
     if (out->resume_mode < 0 || out->resume_mode > 2) out->resume_mode = 0;
     if (out->play_pause_button_mode < 0 || out->play_pause_button_mode > 2) out->play_pause_button_mode = 0;
+    migrate_music_cover_flow_default(out);
 
     /* Older settings only had the dedicated play/pause-button mode. Apply it
      * once to the new binding model only when no new play-button key exists;
