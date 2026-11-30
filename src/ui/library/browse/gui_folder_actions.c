@@ -25,6 +25,7 @@
 
 typedef struct {
     file_browser_index_t * index;
+    char ** paths; /* explicit song list instead of a folder index */
     char path[PATH_MAX];
     unsigned count;
     atomic_int * progress;
@@ -36,6 +37,8 @@ typedef struct {
     atomic_bool done;
     gui_folder_action_t action;
     char source_dir[PATH_MAX];
+    char ** song_paths; /* owned copy; set instead of source_dir for a song list */
+    int song_path_count;
     char destination[PATH_MAX];
     char playlist_name[201];
     char created_path[PATH_MAX];
@@ -68,6 +71,7 @@ static gui_folder_page_jump_cb_t page_jump_cb;
 static bool file_folder_job_storage_invalidated(void);
 static void file_folder_add_playlist_cb(lv_event_t * e);
 static bool file_folder_job_start(gui_folder_action_t action, const char * source_dir,
+                                  char ** song_paths, int song_path_count,
                                   const char * destination, const char * playlist_name,
                                   uint64_t target_generation, lv_obj_t * return_screen);
 static void file_folder_job_complete(void);
@@ -76,30 +80,41 @@ static bool file_folder_start_menu_job(gui_folder_action_t action, const char *s
 
 static bool folder_playlist_path_at(void * context, int item, const char ** path) {
     folder_playlist_provider_t * provider = context;
-    if (!provider || item < 0 || (provider->cancel && atomic_load(provider->cancel)) ||
-        !file_browser_index_playable_path_at(provider->index, (unsigned)item,
-                                             provider->path, sizeof(provider->path))) return false;
-    *path = provider->path;
+    if (!provider || item < 0 || (provider->cancel && atomic_load(provider->cancel))) return false;
+    if (provider->paths) {
+        if ((unsigned)item >= provider->count) return false;
+        *path = provider->paths[item];
+    } else {
+        if (!file_browser_index_playable_path_at(provider->index, (unsigned)item,
+                                                 provider->path, sizeof(provider->path))) return false;
+        *path = provider->path;
+    }
     if (provider->progress && provider->count)
         atomic_store(provider->progress, 20 + (int)(((uint64_t)(unsigned)item + 1) * 70u / provider->count));
     return true;
 }
 
-static bool folder_playlist_write(const char * source_dir, const char * name, const char * existing_path,
+static bool folder_playlist_write(const char * source_dir, char ** song_paths, int song_path_count,
+                                  const char * name, const char * existing_path,
                                   char * out_path, size_t out_size, atomic_bool * cancel,
                                   atomic_int * progress) {
     file_browser_index_t * index = NULL;
-    unsigned listed_count = 0;
-    if (!source_dir || !source_dir[0] ||
-        !file_browser_index_open_cancelable(source_dir, &index, &listed_count, cancel)) {
-        if (index) file_browser_index_close(index);
-        return false;
+    unsigned count;
+    if (song_paths) {
+        count = song_path_count > 0 ? (unsigned)song_path_count : 0;
+    } else {
+        unsigned listed_count = 0;
+        if (!source_dir || !source_dir[0] ||
+            !file_browser_index_open_cancelable(source_dir, &index, &listed_count, cancel)) {
+            if (index) file_browser_index_close(index);
+            return false;
+        }
+        count = file_browser_index_playable_count(index);
     }
-    unsigned count = file_browser_index_playable_count(index);
-    if (!count || count > INT_MAX) { file_browser_index_close(index); return false; }
+    if (!count || count > INT_MAX) { if (index) file_browser_index_close(index); return false; }
     if (progress) atomic_store(progress, 20);
     folder_playlist_provider_t provider = {
-        .index = index, .count = count, .progress = progress, .cancel = cancel
+        .index = index, .paths = song_paths, .count = count, .progress = progress, .cancel = cancel
     };
     bool ok;
     if (existing_path) {
@@ -113,7 +128,7 @@ static bool folder_playlist_write(const char * source_dir, const char * name, co
                                              out_path, out_size);
     }
     if (progress && ok) atomic_store(progress, 95);
-    file_browser_index_close(index);
+    if (index) file_browser_index_close(index);
     return ok;
 }
 
@@ -130,6 +145,7 @@ static void file_folder_job_free(file_folder_job_t * job) {
     if (!job) return;
     for (unsigned i = 0; i < job->playable_count && job->paths; i++) free((void *)job->paths[i]);
     free(job->paths);
+    gui_playlist_paths_free(job->song_paths, job->song_path_count);
     if (job->index) file_browser_index_close(job->index);
     free(job);
 }
@@ -137,13 +153,15 @@ static void file_folder_job_free(file_folder_job_t * job) {
 static void * file_folder_job_worker(void * argument) {
     file_folder_job_t * job = argument;
     if (job->action == GUI_FOLDER_ACTION_PLAYLIST_APPEND) {
-        job->ok = folder_playlist_write(job->source_dir, NULL, job->destination, NULL, 0,
+        job->ok = folder_playlist_write(job->source_dir, job->song_paths, job->song_path_count,
+                                        NULL, job->destination, NULL, 0,
                                         &job->cancel, &job->progress);
         atomic_store_explicit(&job->done, true, memory_order_release);
         return NULL;
     }
     if (job->action == GUI_FOLDER_ACTION_PLAYLIST_CREATE) {
-        job->ok = folder_playlist_write(job->source_dir, job->playlist_name, NULL,
+        job->ok = folder_playlist_write(job->source_dir, job->song_paths, job->song_path_count,
+                                        job->playlist_name, NULL,
                                         job->created_path, sizeof(job->created_path),
                                         &job->cancel, &job->progress);
         atomic_store_explicit(&job->done, true, memory_order_release);
@@ -271,11 +289,12 @@ static void file_folder_job_complete(void) {
     gui_playlist_target_copy(&target);
     bool same_picker_request = !stale && playlist_action &&
         job->playlist_target_generation == target.generation &&
-        strcmp(target.folder_path, job->source_dir) == 0;
+        (job->song_paths ? target.kind == GUI_PLAYLIST_TARGET_PATHS
+                         : strcmp(target.folder_path, job->source_dir) == 0);
     bool stale_storage_picker_request = stale && playlist_action &&
         job->picker_storage_invalidated &&
         job->picker_storage_invalidation_generation == target.generation &&
-        !target.folder_path[0] && !target.song_path[0];
+        target.kind == GUI_PLAYLIST_TARGET_NONE;
     bool dismiss_picker = (ok && same_picker_request) || stale_storage_picker_request;
     /* Covered pickers can be removed, but an active picker must use nav_pop
      * after busy dismissal; deleting the active LVGL screen is unsafe. */
@@ -335,8 +354,11 @@ static void file_folder_job_complete(void) {
     if (playlist_action) {
         if (!stale)
             show_error_toast(ok ? (job->action == GUI_FOLDER_ACTION_PLAYLIST_CREATE
-                                      ? TR("Playlist created") : TR("Added folder to playlist"))
-                                : TR("Failed to add folder to playlist"));
+                                      ? TR("Playlist created")
+                                      : (job->song_paths ? TR("Added to playlist")
+                                                         : TR("Added folder to playlist")))
+                                : (job->song_paths ? TR("Failed to add to playlist")
+                                                   : TR("Failed to add folder to playlist")));
         if (ok && same_picker_request)
             gui_playlist_target_clear_folder();
     } else if (!ok && !stale) {
@@ -362,12 +384,19 @@ static void file_folder_job_poll(lv_timer_t * timer) {
 }
 
 static bool file_folder_job_start(gui_folder_action_t action, const char * source_dir,
+                                  char ** song_paths, int song_path_count,
                                   const char * destination, const char * playlist_name,
                                   uint64_t target_generation, lv_obj_t * return_screen) {
-    if (file_folder_job) { show_info_toast(TR("Folder action is still running")); return false; }
+    if (file_folder_job) {
+        gui_playlist_paths_free(song_paths, song_path_count);
+        show_info_toast(TR("Folder action is still running"));
+        return false;
+    }
     file_folder_job_t * job = calloc(1, sizeof(*job));
-    if (!job) { show_error_toast(TR("Cannot start folder action")); return false; }
+    if (!job) { gui_playlist_paths_free(song_paths, song_path_count); show_error_toast(TR("Cannot start folder action")); return false; }
     job->action = action;
+    job->song_paths = song_paths;
+    job->song_path_count = song_path_count;
     snprintf(job->source_dir, sizeof(job->source_dir), "%s", source_dir ? source_dir : "");
     snprintf(job->destination, sizeof(job->destination), "%s", destination ? destination : "");
     snprintf(job->playlist_name, sizeof(job->playlist_name), "%s", playlist_name ? playlist_name : "");
@@ -377,16 +406,18 @@ static bool file_folder_job_start(gui_folder_action_t action, const char * sourc
     job->playback_intent_epoch = gui_player_playback_intent_epoch();
     job->playlist_target_generation = target_generation;
     job->return_screen = return_screen;
-    if (!job->source_dir[0]) {
+    if (!job->source_dir[0] && !job->song_paths) {
         file_folder_job_free(job);
         show_error_toast(TR("Cannot start folder action"));
         return false;
     }
     file_folder_job = job;
     const char * busy_title = action == GUI_FOLDER_ACTION_QUEUE ? TR("Adding folder to queue")
+        : song_paths ? TR("Add to playlist")
         : (action == GUI_FOLDER_ACTION_PLAYLIST_APPEND || action == GUI_FOLDER_ACTION_PLAYLIST_CREATE)
             ? TR("Adding folder to playlist") : TR("Preparing folder playback");
-    job->busy_handle = gui_busy_show(busy_title, TR("Scanning playable files"));
+    job->busy_handle = gui_busy_show(busy_title, song_paths ? TR("Working...")
+                                                            : TR("Scanning playable files"));
     gui_busy_set_progress(job->busy_handle, 0);
     file_folder_job_timer = lv_timer_create(file_folder_job_poll, 100, NULL);
     if (!file_folder_job_timer) {
@@ -411,7 +442,7 @@ static bool file_folder_job_start(gui_folder_action_t action, const char * sourc
 static bool file_folder_start_menu_job(gui_folder_action_t action, const char *source_dir) {
     gui_playlist_target_snapshot_t target;
     gui_playlist_target_copy(&target);
-    return file_folder_job_start(action, source_dir, NULL, NULL,
+    return file_folder_job_start(action, source_dir, NULL, 0, NULL, NULL,
                                  target.generation, lv_screen_active());
 }
 
@@ -420,7 +451,19 @@ bool gui_folder_actions_start_playlist_job(bool create, const char *source_dir,
                                            uint64_t target_generation, lv_obj_t *return_screen) {
     return file_folder_job_start(create ? GUI_FOLDER_ACTION_PLAYLIST_CREATE
                                         : GUI_FOLDER_ACTION_PLAYLIST_APPEND,
-                                 source_dir, destination, playlist_name,
+                                 source_dir, NULL, 0, destination, playlist_name,
+                                 target_generation, return_screen);
+}
+
+bool gui_folder_actions_start_paths_playlist_job(bool create, const char *const *paths, int count,
+                                                 const char *destination, const char *playlist_name,
+                                                 uint64_t target_generation, lv_obj_t *return_screen) {
+    char ** copy = gui_playlist_paths_copy(paths, count);
+    if (!copy) { show_error_toast(TR("Cannot start folder action")); return false; }
+    /* The job owns the copy from here, even when it fails to start. */
+    return file_folder_job_start(create ? GUI_FOLDER_ACTION_PLAYLIST_CREATE
+                                        : GUI_FOLDER_ACTION_PLAYLIST_APPEND,
+                                 NULL, copy, count, destination, playlist_name,
                                  target_generation, return_screen);
 }
 
@@ -451,13 +494,14 @@ void gui_folder_actions_invalidate_storage_targets(void) {
     invalidate_file_folder_menu();
     gui_playlist_target_snapshot_t target;
     gui_playlist_target_copy(&target);
-    if (!target.folder_path[0]) return;
+    if (target.kind != GUI_PLAYLIST_TARGET_FOLDER && target.kind != GUI_PLAYLIST_TARGET_PATHS) return;
     uint64_t invalidated_generation = target.generation + 1;
     if (file_folder_job &&
         (file_folder_job->action == GUI_FOLDER_ACTION_PLAYLIST_APPEND ||
          file_folder_job->action == GUI_FOLDER_ACTION_PLAYLIST_CREATE) &&
         file_folder_job->playlist_target_generation == target.generation &&
-        strcmp(target.folder_path, file_folder_job->source_dir) == 0) {
+        (file_folder_job->song_paths ? target.kind == GUI_PLAYLIST_TARGET_PATHS
+                                     : strcmp(target.folder_path, file_folder_job->source_dir) == 0)) {
         file_folder_job->picker_storage_invalidated = true;
         file_folder_job->picker_storage_invalidation_generation = invalidated_generation;
     }

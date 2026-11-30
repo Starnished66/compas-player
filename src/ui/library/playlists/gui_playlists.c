@@ -31,7 +31,7 @@ typedef enum {
     PLAYLIST_NAME_TARGET_NONE,
     PLAYLIST_NAME_TARGET_STANDALONE,
     PLAYLIST_NAME_TARGET_SONG,
-    PLAYLIST_NAME_TARGET_FOLDER,
+    PLAYLIST_NAME_TARGET_BULK, /* a folder or a list of songs, written by the folder job */
 } playlist_name_target_mode_t;
 
 static lv_obj_t *playlists_screen;
@@ -303,14 +303,32 @@ static lv_obj_t * build_playlists_screen(void) {
     return scr;
 }
 
+static bool playlist_target_is_bulk(gui_playlist_target_kind_t kind) {
+    return kind == GUI_PLAYLIST_TARGET_FOLDER || kind == GUI_PLAYLIST_TARGET_PATHS;
+}
+
+/* A folder or song-list target goes through the folder job: into the playlist at
+ * existing, or into a new one called name. */
+static void start_bulk_playlist_job(const gui_playlist_target_snapshot_t * target, const char * existing,
+                                    const char * name) {
+    bool create = name != NULL;
+    if (target->kind == GUI_PLAYLIST_TARGET_FOLDER)
+        (void)gui_folder_actions_start_playlist_job(create, target->folder_path, existing, name,
+                                                    target->generation, add_to_playlist_screen);
+    else
+        (void)gui_folder_actions_start_paths_playlist_job(create, target->paths, target->path_count,
+                                                          existing, name, target->generation,
+                                                          add_to_playlist_screen);
+}
+
 /* Whether the name was asked for the target that is still current. */
 static bool playlist_name_request_current(playlist_name_target_mode_t mode,
                                           const gui_playlist_target_snapshot_t * target) {
     bool mode_target_current =
-        (mode == PLAYLIST_NAME_TARGET_FOLDER && target->folder_path[0]) ||
+        (mode == PLAYLIST_NAME_TARGET_BULK && playlist_target_is_bulk(target->kind)) ||
         (mode == PLAYLIST_NAME_TARGET_SONG && target->song_path[0]) ||
         (mode == PLAYLIST_NAME_TARGET_STANDALONE &&
-         !target->folder_path[0] && !target->song_path[0]);
+         target->kind == GUI_PLAYLIST_TARGET_NONE);
     return playlist_name_target_generation == target->generation && mode_target_current;
 }
 
@@ -349,7 +367,7 @@ static void new_playlist_name_done_cb(const char *text, void *user_data) {
     gui_playlist_target_copy(&target);
     playlist_name_target_mode_t mode = playlist_name_target_mode;
     if (!playlist_name_request_current(mode, &target)) {
-        if (mode == PLAYLIST_NAME_TARGET_FOLDER && !target.folder_path[0] && !target.song_path[0]) {
+        if (mode == PLAYLIST_NAME_TARGET_BULK && target.kind == GUI_PLAYLIST_TARGET_NONE) {
             drop_add_to_playlist_screen();
         }
         show_error_toast(TR("Playlist selection expired"));
@@ -359,9 +377,8 @@ static void new_playlist_name_done_cb(const char *text, void *user_data) {
         show_error_toast(TR("Playlist name is too long"));
         return;
     }
-    if (mode == PLAYLIST_NAME_TARGET_FOLDER) {
-        (void)gui_folder_actions_start_playlist_job(true, target.folder_path, NULL, text,
-                                                    target.generation, add_to_playlist_screen);
+    if (mode == PLAYLIST_NAME_TARGET_BULK) {
+        start_bulk_playlist_job(&target, NULL, text);
         return;
     }
     create_named_playlist(text, mode, &target);
@@ -376,8 +393,8 @@ static void new_playlist_row_cb(lv_event_t *event) {
         playlist_name_target_mode = PLAYLIST_NAME_TARGET_STANDALONE;
     } else {
         gui_playlist_target_copy(&target);
-        if (target.kind == GUI_PLAYLIST_TARGET_FOLDER)
-            playlist_name_target_mode = PLAYLIST_NAME_TARGET_FOLDER;
+        if (playlist_target_is_bulk(target.kind))
+            playlist_name_target_mode = PLAYLIST_NAME_TARGET_BULK;
         else if (target.kind == GUI_PLAYLIST_TARGET_SONG)
             playlist_name_target_mode = PLAYLIST_NAME_TARGET_SONG;
         else {
@@ -395,9 +412,8 @@ static void existing_playlist_row_cb(lv_event_t *event) {
     gui_playlist_target_snapshot_t target;
     gui_playlist_target_copy(&target);
     if (target.kind == GUI_PLAYLIST_TARGET_NONE) return;
-    if (target.kind == GUI_PLAYLIST_TARGET_FOLDER) {
-        (void)gui_folder_actions_start_playlist_job(false, target.folder_path, path, NULL,
-                                                    target.generation, add_to_playlist_screen);
+    if (playlist_target_is_bulk(target.kind)) {
+        start_bulk_playlist_job(&target, path, NULL);
         return;
     }
     if (playlist_add_job) return;
@@ -495,6 +511,15 @@ void gui_playlists_open_for_song(const char *path) {
 
 void gui_playlists_open_for_folder(const char *path) {
     gui_playlist_target_begin_folder(path);
+    populate_add_to_playlist_screen();
+    nav_push(add_to_playlist_screen);
+}
+
+void gui_playlists_open_for_paths(const char *const *paths, int count) {
+    if (!gui_playlist_target_begin_paths(paths, count)) {
+        show_error_toast(TR("Failed to add to playlist"));
+        return;
+    }
     populate_add_to_playlist_screen();
     nav_push(add_to_playlist_screen);
 }

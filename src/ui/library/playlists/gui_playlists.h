@@ -32,6 +32,8 @@ void gui_playlists_open_saved_screen(void);
 bool gui_playlists_open_path(const char * path);
 void gui_playlists_open_for_song(const char *path);
 void gui_playlists_open_for_folder(const char *path);
+/* Add exactly these song paths (copied) to a playlist, e.g. an album's songs. */
+void gui_playlists_open_for_paths(const char *const *paths, int count);
 void gui_playlists_reset_name_target_mode(void);
 lv_obj_t *gui_playlists_get_saved_screen(void);
 void gui_playlists_poll(void);

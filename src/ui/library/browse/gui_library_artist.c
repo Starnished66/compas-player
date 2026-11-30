@@ -862,9 +862,8 @@ static void collection_add_random_cb(lv_event_t * e) {
         gui_player_queue_add(song.path);
 }
 
-static void collection_add_album_cb(lv_event_t * e) {
-    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    hide_collection_menu();
+/* Hands the menu album's songs (the rows the screen shows) to use(). */
+static void collection_with_album_paths(void (*use)(const char * const * paths, int count)) {
     int count = 0;
     group_song_entry_t * entries = load_album_entries_filtered(collection_menu_name,
                                                                 collection_menu_album_artist,
@@ -875,10 +874,22 @@ static void collection_add_album_cb(lv_event_t * e) {
     const char ** paths = malloc(sizeof(*paths) * (size_t) count);
     if (paths) {
         for (int i = 0; i < count; i++) paths[i] = entries[i].path;
-        gui_player_queue_add_many(paths, count);
+        use(paths, count);
         free(paths);
     }
     free_group_song_entries(entries, count);
+}
+
+static void collection_add_album_cb(lv_event_t * e) {
+    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    hide_collection_menu();
+    collection_with_album_paths(gui_player_queue_add_many);
+}
+
+static void collection_add_album_playlist_cb(lv_event_t * e) {
+    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    hide_collection_menu();
+    collection_with_album_paths(gui_playlists_open_for_paths);
 }
 
 static void collection_refresh_metadata_cb(lv_event_t * e) {
@@ -1071,6 +1082,7 @@ void build_collection_menus(void) {
         { TR("Play sequentially"), collection_play_sequential_cb, false },
         { TR("Add a random song to queue"), collection_add_random_cb, false },
         { TR("Add album to queue"), collection_add_album_cb, false },
+        { TR("Add to playlist"), collection_add_album_playlist_cb, false },
         { TR("Reload cover"), collection_reload_cover_cb, false },
         { TR("Refresh metadata"), collection_refresh_metadata_cb, false },
         { TR("Cancel"), collection_menu_backdrop_cb, false, true },

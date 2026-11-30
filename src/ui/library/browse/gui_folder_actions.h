@@ -37,3 +37,8 @@ bool gui_folder_actions_menu_visible(void);
 bool gui_folder_actions_start_playlist_job(bool create, const char *source_dir,
                                            const char *destination, const char *playlist_name,
                                            uint64_t target_generation, lv_obj_t *return_screen);
+
+/* Same job over an explicit list of song paths (an album); the paths are copied. */
+bool gui_folder_actions_start_paths_playlist_job(bool create, const char *const *paths, int count,
+                                                 const char *destination, const char *playlist_name,
+                                                 uint64_t target_generation, lv_obj_t *return_screen);
