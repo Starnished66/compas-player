@@ -144,10 +144,11 @@ static lv_obj_t * build_settings_screen(void) {
     }
 
     lv_obj_t * scr = build_pill_list_screen(TR("Settings"), generic_back_cb, items, 9, gui_theme_accent_style(), GUI_ROW_GAP, 100);
-    static const char * icons[] = {
+    const char * icons[] = {
         "settings/sound.png", "settings/playback.png", "settings/display.png",
         "submenu/themes.png", "settings/power.png", "settings/library.png", "settings/system.png",
-        "submenu/update_database.png", "settings/about.png",
+        /* Updates art ships with the firmware; a player-only update keeps the refresh icon. */
+        row_icon_or("settings/updates.png", "submenu/update_database.png"), "settings/about.png",
     };
     for (unsigned i = 0; i < 9; ++i) {
         if (category_rows[i]) decorate_category_row(category_rows[i], icons[i]);
