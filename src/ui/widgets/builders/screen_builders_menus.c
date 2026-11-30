@@ -82,6 +82,7 @@ void icon_grid_refresh_tile(lv_obj_t * tile) {
 
 typedef struct {
     lv_obj_t * img;
+    int32_t target_px;
     const char * normal_path;
     const char * selected_path;
 } icon_tile_press_ctx_t;
@@ -103,9 +104,9 @@ static void icon_tile_press_event_cb(lv_event_t * e) {
     icon_tile_press_ctx_t * ctx = (icon_tile_press_ctx_t *) lv_event_get_user_data(e);
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_PRESSED) {
-        lv_image_set_src(ctx->img, asset_path(ctx->selected_path));
+        scaled_icon_set_src(ctx->img, asset_path(ctx->selected_path), ctx->target_px, 100, true, NULL, NULL);
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-        lv_image_set_src(ctx->img, asset_path(ctx->normal_path));
+        scaled_icon_set_src(ctx->img, asset_path(ctx->normal_path), ctx->target_px, 100, true, NULL, NULL);
     }
 }
 
@@ -181,7 +182,7 @@ static void icon_grid_tile_content(lv_obj_t * tile, const icon_grid_item_t * ite
      * cannot be read. */
     int32_t target_icon_h;
     lv_obj_t * img_wrap = scaled_icon_create(tile, asset_path(item->icon_asset), target_icon_px,
-                                             100, &target_icon_h);
+                                             100, true, &target_icon_h);
     lv_obj_t * img = lv_obj_get_child(img_wrap, 0);
 
     lv_obj_t * label = lv_label_create(tile);
@@ -204,6 +205,7 @@ static void icon_grid_tile_content(lv_obj_t * tile, const icon_grid_item_t * ite
         icon_tile_press_ctx_t * ctx = malloc(sizeof(icon_tile_press_ctx_t));
         if (ctx) {
             ctx->img = img;
+            ctx->target_px = target_icon_px;
             ctx->normal_path = item->icon_asset;
             ctx->selected_path = item->icon_asset_selected;
             lv_obj_add_event_cb(tile, icon_tile_press_event_cb, LV_EVENT_PRESSED, ctx);

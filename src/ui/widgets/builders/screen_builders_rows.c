@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Native row builders: plugin icons, text rows, section headers, cover cards,
  * slider cards and the wide list row. */
@@ -23,23 +24,26 @@
   #define MUSIC_ROOT_DIR "/data/mnt/sd_0"
 #endif
 
-/* An image scaled to `target_px` on its longest edge, centred in a non-
- * interactive wrapper sized to the scaled image so layout math sees the real
- * on-screen size (lv_image_set_scale() alone leaves the widget bounds alone).
- * Taps fall through to the wrapper's parent; the image is the wrapper's only
- * child. `fallback_native_px` is the assumed square source size when the
- * decoder cannot read its header (a missing/corrupt file just renders at that
- * size rather than failing the row). *out_h receives the wrapper's height. */
-lv_obj_t * scaled_icon_create(lv_obj_t * parent, const char * src, int32_t target_px,
-                              int32_t fallback_native_px, int32_t * out_h) {
-    lv_obj_t * wrap = lv_obj_create(parent);
-    lv_obj_remove_style_all(wrap);
-    lv_obj_remove_flag(wrap, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(wrap, LV_OBJ_FLAG_CLICKABLE);
+/* The pre-scaled copy of a PNG ("x.png" -> "x.WxH.bin", made by the firmware's
+ * prescale_icons.py) when one sits beside it and holds an image of exactly
+ * w x h; drawing it needs no PNG decode and no scaling. */
+static bool prescaled_icon_src(const char * src, int32_t w, int32_t h, char * out, size_t size) {
+    size_t len = strlen(src);
+    if (len < 4 || strcmp(src + len - 4, ".png") != 0) return false;
+    int n = snprintf(out, size, "%.*s.%dx%d.bin", (int) (len - 4), src, (int) w, (int) h);
+    if (n < 0 || (size_t) n >= size) return false;
+    /* Past LVGL's "S:" drive letter, the plain file path. */
+    if (access(out[0] && out[1] == ':' ? out + 2 : out, R_OK) != 0) return false;
+    lv_image_header_t header;
+    return lv_image_decoder_get_info(out, &header) == LV_RESULT_OK && header.w == w && header.h == h;
+}
 
-    lv_obj_t * img = lv_image_create(wrap);
-    lv_image_set_src(img, src);
-
+/* Points `img` at `src` drawn at `target_px` on its longest edge: the PNG scaled
+ * by LVGL, or with `prescaled` its already-scaled copy at scale 1:1. Reports the
+ * drawn size. `fallback_native_px` is the assumed square source size when the
+ * decoder cannot read the header. */
+void scaled_icon_set_src(lv_obj_t * img, const char * src, int32_t target_px, int32_t fallback_native_px,
+                         bool prescaled, int32_t * out_w, int32_t * out_h) {
     lv_image_header_t header;
     int32_t scale = fallback_native_px > 0 ? (int32_t) (((int64_t) target_px * 256) / fallback_native_px) : 256;
     int32_t native_w = fallback_native_px, native_h = fallback_native_px;
@@ -49,11 +53,39 @@ lv_obj_t * scaled_icon_create(lv_obj_t * parent, const char * src, int32_t targe
         native_w = header.w;
         native_h = header.h;
     }
-    lv_image_set_scale(img, scale);
-    int32_t target_h = (int32_t) (((int64_t) native_h * scale) / 256);
-    lv_obj_set_size(wrap, (int32_t) (((int64_t) native_w * scale) / 256), target_h);
+    int32_t w = (int32_t) (((int64_t) native_w * scale) / 256);
+    int32_t h = (int32_t) (((int64_t) native_h * scale) / 256);
+    char copy[640];
+    if (prescaled && prescaled_icon_src(src, w, h, copy, sizeof(copy))) {
+        lv_image_set_src(img, copy);
+        lv_image_set_scale(img, 256);
+    } else {
+        lv_image_set_src(img, src);
+        lv_image_set_scale(img, scale);
+    }
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+}
+
+/* An image scaled to `target_px` on its longest edge, centred in a non-
+ * interactive wrapper sized to the scaled image so layout math sees the real
+ * on-screen size (lv_image_set_scale() alone leaves the widget bounds alone).
+ * Taps fall through to the wrapper's parent; the image is the wrapper's only
+ * child. A missing/corrupt file just renders at `fallback_native_px` rather
+ * than failing the row. *out_h receives the wrapper's height. */
+lv_obj_t * scaled_icon_create(lv_obj_t * parent, const char * src, int32_t target_px,
+                              int32_t fallback_native_px, bool prescaled, int32_t * out_h) {
+    lv_obj_t * wrap = lv_obj_create(parent);
+    lv_obj_remove_style_all(wrap);
+    lv_obj_remove_flag(wrap, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(wrap, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t * img = lv_image_create(wrap);
+    int32_t w, h;
+    scaled_icon_set_src(img, src, target_px, fallback_native_px, prescaled, &w, &h);
+    lv_obj_set_size(wrap, w, h);
     lv_obj_center(img);
-    if (out_h) *out_h = target_h;
+    if (out_h) *out_h = h;
     return wrap;
 }
 
@@ -81,7 +113,7 @@ void pill_row_apply_icon(lv_obj_t * row, lv_obj_t * label, const char * icon_pat
 
     /* A plugin icon is cosmetic: an unreadable header renders it at icon_px
      * (scale 256 = LV_SCALE_NONE) rather than failing the whole row. */
-    lv_obj_t * img_wrap = scaled_icon_create(row, src, icon_px, icon_px, NULL);
+    lv_obj_t * img_wrap = scaled_icon_create(row, src, icon_px, icon_px, false, NULL);
     lv_obj_align(img_wrap, align, x, y);
 
     /* Re-align, not re-inset -- label may already be non-default-aligned
