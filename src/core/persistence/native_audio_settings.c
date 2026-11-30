@@ -102,9 +102,9 @@ static void encode_mseb(const native_mseb_state_t * state, char * out, size_t si
 void native_audio_soundstage_preset(soundstage_config_t * c, int preset) {
     soundstage_defaults(c);
     static const double values[6][10] = {
-        {30,.6,0,0,150,0,5000,.15,.3,.6}, {30,1,0,0,150,0,5000,.25,.35,.5},
-        {30,.8,0,0,150,0,5000,.5,.3,.6}, {35,.8,0,0,150,0,5000,.8,1,.4},
-        {20,1,0,-6,150,0,5000,.1,.5,.5}, {50,1,3,0,150,2,5000,.2,.5,.5}
+        {30,0,-1,-10,480,0,5000,0,.3,.6}, {30,.5,0,0,150,0,5000,.25,.35,.5},
+        {30,.4,0,0,150,0,5000,.6,.25,.6}, {30,.3,0,0,150,0,5000,.7,1,.5},
+        {30,0,-3,-9,300,0,5000,.1,.5,.5}, {30,0,3,-4,200,0,6000,0,.5,.5}
     };
     if (preset < 1 || preset > 6) return;
     for (size_t i = 0; i < soundstage_field_count; i++)
@@ -114,10 +114,11 @@ void native_audio_soundstage_preset(soundstage_config_t * c, int preset) {
 void native_audio_get_mseb(native_mseb_state_t * state) { parse_mseb(current_settings.native_mseb, state); }
 void native_audio_get_soundstage(soundstage_config_t * c, int * preset) {
     const char * text = current_settings.native_soundstage;
-    native_audio_soundstage_preset(c, 1);
-    c->enabled = number(text, "enabled", 0, 0, 1) == 1;
     double stored = number(text, "preset", 0, -1, 7);
     *preset = stored >= 0 && stored <= 6 ? (int)stored : 0; /* missing or unknown: Custom, like the plugin */
+    native_audio_soundstage_preset(c, *preset ? *preset : 1);
+    c->enabled = number(text, "enabled", 0, 0, 1) == 1;
+    if (*preset) return; /* a named preset is its table row, so retuned presets reach saved settings; editing a control saves Custom */
     for (size_t i = 0; i < soundstage_field_count; i++) {
         const soundstage_field_t * field = &soundstage_fields[i];
         double * v = (double *)((char *)c + field->offset);

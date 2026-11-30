@@ -53,6 +53,7 @@ void ss_room_init(ss_t * s) {
     ss_taps_max(s);
     s->blending = false;
     s->blend = 1.0f;
+    ss_tail_init(s);
 }
 
 /* A new room size crossfades from the old tap set over 20 ms. A change that
@@ -86,6 +87,7 @@ void ss_refl_clear(ss_t * s) {
     s->sm_cur = s->sd_cur = s->sm_next = s->sd_next = s->sm_step = s->sd_step = 0.0f;
     s->phase = 0;
     s->valid = 0;
+    ss_tail_clear(s);
 }
 
 void ss_room_clear(ss_t * s) {

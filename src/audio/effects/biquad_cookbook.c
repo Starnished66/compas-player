@@ -23,6 +23,13 @@ biquad_cookbook_t biquad_cookbook(biquad_cookbook_type_t type, double w0,
         a0 = (A + 1) - (A - 1) * cos_w0 + sqrt_A_2alpha;
         a1 = 2 * ((A - 1) - (A + 1) * cos_w0);
         a2 = (A + 1) - (A - 1) * cos_w0 - sqrt_A_2alpha;
+    } else if (type == BIQUAD_COOKBOOK_LOW_PASS) {
+        b0 = (1.0 - cos_w0) * 0.5;
+        b1 = 1.0 - cos_w0;
+        b2 = (1.0 - cos_w0) * 0.5;
+        a0 = 1.0 + alpha;
+        a1 = -2.0 * cos_w0;
+        a2 = 1.0 - alpha;
     } else {
         b0 = 1.0 + alpha * A;
         b1 = -2.0 * cos_w0;

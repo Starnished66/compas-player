@@ -113,9 +113,11 @@ void ss_flush_denormals(ss_t * s) {
     ss_flush((float *)s->shelf_hist, sizeof(s->shelf_hist) / (sizeof(float)));
     ss_flush((float *)&s->hn_hist, sizeof(s->hn_hist) / (sizeof(float)));
     ss_flush((float *)&s->hf_hist, sizeof(s->hf_hist) / (sizeof(float)));
+    if (s->tail.live) ss_flush(&s->tail.dc, 1); /* the one tail state with no floor under it */
 }
 
-/* Energy compensation 1 / sqrt(1 + sum g^2) for reflections at level g. */
+/* Energy compensation 1 / sqrt(1 + sum g^2) for reflections at level g: the
+ * early taps hold 0.25, the tail SS_TAIL_ENERGY. */
 float ss_comp(float g) {
-    return 1.0f / sqrtf(1.0f + 0.25f * g * g);
+    return 1.0f / sqrtf(1.0f + (0.25f + (float)SS_TAIL_ENERGY) * g * g);
 }

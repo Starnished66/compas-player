@@ -96,11 +96,13 @@ static inline void ss_taps(const ss_t * s, const unsigned int taps[2][SS_REFL_TA
 }
 
 /* End of a block of decim frames: store its mean in the ring, then read the
- * taps one slot ahead. Frames of the next block interpolate linearly from the
- * previous sums to these. Mid and side are sum and difference of the feeds. */
+ * taps one slot ahead and add the late tail's step. Frames of the next block
+ * interpolate linearly from the previous sums to these. Mid and side are sum
+ * and difference of the feeds. */
 static inline void ss_refl_block_end(ss_t * s, const ss_seg_t * g) {
-    s->ring[0][s->wpos & SS_REFL_MASK] = s->acc[0] * s->inv_d;
-    s->ring[1][s->wpos & SS_REFL_MASK] = s->acc[1] * s->inv_d;
+    float in0 = s->acc[0] * s->inv_d, in1 = s->acc[1] * s->inv_d;
+    s->ring[0][s->wpos & SS_REFL_MASK] = in0;
+    s->ring[1][s->wpos & SS_REFL_MASK] = in1;
     s->acc[0] = s->acc[1] = 0.0f;
     s->wpos++;
     if (s->valid < SS_REFL_RING) s->valid++;
@@ -112,6 +114,10 @@ static inline void ss_refl_block_end(ss_t * s, const ss_seg_t * g) {
         sl = ol + g->blend * (sl - ol);
         sr = orr + g->blend * (sr - orr);
     }
+    float tl, tr;
+    ss_tail_block(s, in0, in1, &tl, &tr);
+    sl += tl;
+    sr += tr;
     s->sm_cur = s->sm_next;
     s->sd_cur = s->sd_next;
     s->sm_next = sl + sr;
@@ -120,10 +126,13 @@ static inline void ss_refl_block_end(ss_t * s, const ss_seg_t * g) {
     s->sd_step = (s->sd_next - s->sd_cur) * s->inv_d;
 }
 
-/* Early reflections added to the virtual-speaker feeds. The low-passed input
- * is averaged over decim frames, the taps are summed once per block, and the
- * sums are interpolated back to the full rate. */
-static inline void ss_pass_refl(ss_t * s, const ss_seg_t * g, float * m, float * d, unsigned int n) {
+/* Room added to the output of the speaker simulation: early reflections and
+ * the late tail. The input is the signal before the head (mid m, side din,
+ * which may be d itself), low-passed and averaged over decim frames; the taps
+ * and the tail are summed once per block and interpolated back to the full
+ * rate. */
+static inline void ss_pass_refl(ss_t * s, const ss_seg_t * g, float * m, const float * din,
+                                float * d, unsigned int n) {
     float lp0 = s->lp[0], lp1 = s->lp[1], sm = s->sm_cur, sd = s->sd_cur;
     float acc0 = s->acc[0], acc1 = s->acc[1];
     float stm = s->sm_step, std = s->sd_step;
@@ -131,7 +140,7 @@ static inline void ss_pass_refl(ss_t * s, const ss_seg_t * g, float * m, float *
     const unsigned int decim = s->decim;
     unsigned int phase = s->phase;
     for (unsigned int i = 0; i < n; i++) {
-        float mi = m[i], di = d[i];
+        float mi = m[i], di = din[i];
         lp0 += alpha * ((mi + di) - lp0);
         lp1 += alpha * ((mi - di) - lp1);
         if (float_abs_bits(lp0) < SS_TINY_BITS) lp0 = 0.0f;
@@ -139,7 +148,7 @@ static inline void ss_pass_refl(ss_t * s, const ss_seg_t * g, float * m, float *
         acc0 += lp0;
         acc1 += lp1;
         m[i] = mi + kref * sm;
-        d[i] = di + kref * sd;
+        d[i] += kref * sd;
         sm += stm;
         sd += std;
         if (++phase == decim) {

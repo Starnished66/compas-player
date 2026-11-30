@@ -29,7 +29,35 @@ typedef struct { float cur, tgt, step; } ss_ramp_t;
 
 /* Parameters that drive coefficients: smoothed by a one-pole per sub-block. */
 enum { SS_SM_LOW_DB, SS_SM_LOW_HZ, SS_SM_HIGH_DB, SS_SM_HIGH_HZ,
-       SS_SM_ANGLE, SS_SM_DAMPING, SS_SM_COUNT };
+       SS_SM_ANGLE, SS_SM_DAMPING, SS_SM_ROOM, SS_SM_COUNT };
+
+/* Late tail: an eight-line feedback delay network. It runs at the reflection
+ * ring rate divided by tdec, at most 12.5 kHz (the tail is damped and dark
+ * anyway; the R1 pays about 1000 ns per step), and the lines share one pool of
+ * 6144 floats (24 KB, static: pages are only touched while the tail runs). */
+#define SS_TAIL_LINES 8
+#define SS_TAIL_POOL 6144u
+#define SS_TAIL_MAX_HZ 12500.0
+/* Energy of the tail as a fraction of the dry signal at reflections == 1, for
+ * a mono input: about -8 dB. The early reflections are 0.25. */
+#define SS_TAIL_ENERGY 0.16
+
+typedef struct {
+    float pool[SS_TAIL_POOL];
+    float * start[SS_TAIL_LINES], * end[SS_TAIL_LINES], * cur[SS_TAIL_LINES]; /* ring of a line, read and write slot */
+    float lp[SS_TAIL_LINES];    /* damping low-pass state */
+    float pole[SS_TAIL_LINES];  /* damping low-pass pole and pass gain (1 - pole) */
+    float pass[SS_TAIL_LINES];
+    float loop[SS_TAIL_LINES];  /* loop gain per line, with the mixing matrix's normalisation */
+    ss_biquad_t aa[2];          /* anti-alias low-pass before the step-rate decimation */
+    ss_hist_t aa_hist[2];
+    float out, dc, dc_k;        /* output scale, input DC blocker state and rate */
+    float in, prev[2], next[2]; /* mono bus sum over this step, outputs of the last two steps */
+    float inv_tdec;
+    unsigned int tdec, phase, used; /* ring blocks per step, blocks into it, pool floats in use */
+    double rate, built_room, built_damping;
+    bool live;                  /* some state may be nonzero */
+} ss_tail_t;
 
 typedef struct {
     soundstage_config_t cfg;
@@ -53,6 +81,7 @@ typedef struct {
     bool blending;
     double room_applied;
     float ring[2][SS_REFL_RING];
+    ss_tail_t tail;
 
     ss_pole_t hn, hf;
     double built_angle, built_damping; /* smoothed values the filters were built for */
@@ -107,5 +136,11 @@ void ss_head_update(ss_t * s);
 void ss_room_clear(ss_t * s);
 void ss_refl_clear(ss_t * s);
 void ss_head_clear(ss_t * s);
+
+/* soundstage_tail.c: late reverb tail */
+void ss_tail_init(ss_t * s);
+void ss_tail_update(ss_t * s);
+void ss_tail_clear(ss_t * s);
+void ss_tail_block(ss_t * s, float in0, float in1, float * tl, float * tr);
 
 #endif

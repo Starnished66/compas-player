@@ -76,14 +76,18 @@ static void ss_guard_segment(ss_t * s, const float * lr, float * out, unsigned i
 
 void ss_run_segment(ss_t * s, float * lr, unsigned int n, float ceiling) {
     ss_seg_t g;
-    float m[SS_SEG], d[SS_SEG], out[2 * SS_SEG];
+    float m[SS_SEG], d[SS_SEG], dpre[SS_SEG], out[2 * SS_SEG];
     ss_seg_begin(s, &g, n);
     ss_pass_in(&g, lr, m, d, n);
     if (g.shelf0) ss_pass_shelf(&s->shelf[0], &s->shelf_hist[0], d, n);
     if (g.shelf1) ss_pass_shelf(&s->shelf[1], &s->shelf_hist[1], d, n);
-    if (g.refl_on) ss_pass_refl(s, &g, m, d, n);
+    /* The room hears the signal before the head and is added after it, so
+     * the head's bass cancellation does not touch the room. */
+    const float * pre = d;
+    if (g.refl_on && g.head_on) { memcpy(dpre, d, (size_t)n * sizeof(float)); pre = dpre; }
     if (g.head_on && g.moving) ss_pass_head(s, &g, d, n, true);
     else if (g.head_on) ss_pass_head(s, &g, d, n, false);
+    if (g.refl_on) ss_pass_refl(s, &g, m, pre, d, n);
     ss_pass_out(&g, lr, m, d, out, n);
     if (float_top_bits(out, 2 * n) > float_abs_bits(ceiling)) ss_guard_segment(s, lr, out, n, ceiling);
     memcpy(lr, out, 2 * (size_t)n * sizeof(float));

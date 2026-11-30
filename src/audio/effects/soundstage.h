@@ -5,9 +5,10 @@
 #include <stddef.h>
 
 /* Soundstage: a headphone spatial stage placed after stereo width in the PEQ
- * chain. Mid/side EQ, then early reflections, then a binaural virtual-speaker
- * head model (Brown and Duda spherical head, shuffler form). Disabled or
- * neutral, the stage is idle and the output is bit-identical. */
+ * chain. Mid/side EQ, then a binaural virtual-speaker head model (Brown and
+ * Duda spherical head, shuffler form), then the room added after it: early
+ * reflections and a late reverb tail. Disabled or neutral, the stage is idle
+ * and the output is bit-identical. */
 typedef struct {
     bool enabled;
     double speaker_angle_deg;   /* 10..60, default 30 */

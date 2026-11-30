@@ -92,6 +92,7 @@ static void ss_set_targets(ss_t * s, const soundstage_config_t * c) {
     s->sm_tgt[SS_SM_HIGH_HZ] = c->side_high_hz;
     s->sm_tgt[SS_SM_ANGLE] = c->speaker_angle_deg;
     s->sm_tgt[SS_SM_DAMPING] = c->damping;
+    s->sm_tgt[SS_SM_ROOM] = c->room_size;
 }
 
 /* One-pole step of every coefficient parameter toward its target; returns
@@ -119,6 +120,7 @@ static void ss_subblock(ss_t * s) {
      * them only when their own parameter moved. */
     if (dirty || s->sm[SS_SM_DAMPING] != s->built_damping) ss_reflections_update(s);
     if (dirty || s->sm[SS_SM_ANGLE] != s->built_angle) ss_head_update(s);
+    ss_tail_update(s);
     ss_room_update(s);
     s->sub_left = s->sub_len;
 }
