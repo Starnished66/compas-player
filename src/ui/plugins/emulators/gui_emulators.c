@@ -108,7 +108,7 @@ static char ** emulator_environment(const audio_route_env_t * audio) {
     static char protocol[] = "COMPAS_EMULATOR_PROTOCOL=1";
     size_t n = 0;
     while (environ && environ[n]) n++;
-    char ** env = malloc((n + 2 + audio->count) * sizeof(*env));
+    char ** env = malloc((n + 3 + audio->count) * sizeof(*env)); /* board, protocol, audio, NULL */
     if (!env) return NULL;
     size_t used = 0;
     for (size_t i = 0; i < n; i++)
