@@ -149,6 +149,10 @@ static uint32_t screen_wake_retry_tick;
 #define SCREEN_WAKE_RETRY_MS 100
 #define SCREEN_WAKE_TIMEOUT_MS 1000
 static bool screen_wake_power_menu = false;
+/* Key-down wake: the panel powers up dark and waits here for the press to
+ * resolve (tap, hold, or the timeout below if the release is lost). */
+static bool screen_wake_press_gate = false;
+static uint32_t screen_wake_press_gate_tick;
 static void request_screen_power(bool on);
 
 /* Restarts both clocks the wake phases are judged against. */
@@ -175,6 +179,7 @@ static void screen_wake_clear_state(void) {
     screen_wake_flush_seen = false;
     screen_wake_reveal_pending = false;
     screen_wake_power_menu = false;
+    screen_wake_press_gate = false;
     if (screen_wake_retained_fast)
         lv_display_enable_invalidation(lv_display_get_default(), true);
     screen_wake_retained_fast = false;
@@ -285,7 +290,12 @@ bool gui_button_bindings_allow_wake(const button_mapping_binding_t bindings[BUTT
     return false;
 }
 
+static void power_prewake_reset(void);
+
 void gui_apply_button_bindings(void) {
+    /* The hardware gesture state is dropped with the old bindings; so is any
+     * key-down wake waiting on that press. */
+    power_prewake_reset();
     /* Saved files can also be edited outside the UI; recover a wake action
      * there as well as preventing the unsafe assignment in the selector. */
     if (!gui_button_bindings_allow_wake(current_settings.button_bindings)) {
@@ -429,6 +439,17 @@ static bool prepare_screen_wake_scanout(void) {
         gui_lock_screen_set_wake_unlock_override(screen_wake_unlock_requested);
         plugin_manager_notify_screen_woke();
         gui_lock_screen_set_wake_unlock_override(false);
+    }
+    if (screen_wake_press_gate) {
+        /* Key-down wake: power the panel up dark. A frame that may still be
+         * reused stays on scanout; the rest waits for the press to resolve. */
+#ifndef HOST_BUILD
+        if (!reusable_before && !lv_linux_fbdev_clear_scanout(display)) return false;
+#endif
+        screen_wake_scanout_pending = false;
+        screen_wake_restart_phase();
+        backlight_prepare_screen_on();
+        return true;
     }
 #ifndef HOST_BUILD
     if (screen_wake_try_retained_fast(display, reusable_before)) return true;
@@ -649,6 +670,56 @@ static void physical_button_action(button_mapping_action_t action,
     lv_display_trigger_activity(NULL);
 }
 
+/* Power press that already started the wake (0 = none). Its release tap is spent. */
+static unsigned power_prewake_press_id = 0;
+
+/* Key-down on a dark screen: power the panel up now, but keep it dark and
+ * undecided until the press resolves (tap reveals, hold opens the power menu). */
+static void power_prewake_begin(unsigned press_id) {
+    power_prewake_press_id = 0;
+    if (backlight_screen_is_on() || screen_wake_pending || resumed_from_suspend_pending ||
+        hw_buttons_button_lock_is_locked()) return;
+    screen_wake_press_gate = true;
+    screen_wake_press_gate_tick = lv_tick_get();
+    request_screen_power(true);
+    inactivity_dimmed = false;
+    lv_display_trigger_activity(NULL);
+    power_prewake_press_id = press_id;
+}
+
+/* The press resolved (or timed out or bindings changed): choose the frame and reveal. */
+static void power_prewake_resolve(void) {
+    if (!screen_wake_press_gate) return;
+    screen_wake_press_gate = false;
+    screen_wake_scanout_pending = true;
+    if (prepare_screen_wake_scanout()) return;
+    fprintf(stderr, "Screen wake: waiting to clear stale scanout\n");
+}
+
+static void power_prewake_reset(void) {
+    power_prewake_press_id = 0;
+    power_prewake_resolve();
+}
+
+/* Returns true when the event was only a key-down notice or the spent release tap. */
+static bool power_prewake_filter_event(const hw_button_event_t *event) {
+    if (event->button != BUTTON_MAPPING_POWER) return false;
+    if (event->gesture == BUTTON_MAPPING_GESTURE_PRESS) {
+        power_prewake_begin(event->press_id);
+        return true;
+    }
+    if (!power_prewake_press_id) return false;
+    bool same_press = event->press_id == power_prewake_press_id;
+    power_prewake_press_id = 0;
+    /* Only the release tap of the press that woke the screen is spent; any
+     * gesture of a later press means that tap never came. */
+    if (same_press && event->gesture == BUTTON_MAPPING_GESTURE_TAP) {
+        power_prewake_resolve();
+        return true;
+    }
+    return false;
+}
+
 static void process_physical_button_events(void) {
     if (resumed_from_suspend_pending &&
         lv_tick_elaps(resumed_from_suspend_tick) >= RESUME_POWER_DRAIN_WINDOW_MS)
@@ -674,6 +745,7 @@ static void process_physical_button_events(void) {
     }
     hw_button_event_t event;
     while (hw_buttons_consume_event(&event)) {
+        if (power_prewake_filter_event(&event)) continue;
         /* Any key event ends a scroll-blit request in progress: key handling shows popups and moves state
          * through paths that were not audited against the pixel copy (belt and braces over the
          * foreign-invalidation rule). */
@@ -684,6 +756,8 @@ static void process_physical_button_events(void) {
         else
             button_mapping_event(&physical_button_mapping, event.button, event.gesture,
                                  event.count, event.timestamp_ms, physical_button_action, NULL);
+        /* A hold has now picked the power menu (or been dropped): reveal accordingly. */
+        if (event.button == BUTTON_MAPPING_POWER) power_prewake_resolve();
     }
     /* Drain source events before expiring singles: a busy GUI must still
      * recognize two rapid hardware presses using their original times. */
@@ -781,6 +855,12 @@ static void power_button_timer_cb(lv_timer_t * timer) {
             screen_wake_retry_tick = lv_tick_get();
             (void) prepare_screen_wake_scanout();
         }
+        return;
+    }
+    if (screen_wake_press_gate) {
+        /* A lost release must not leave the panel prepared but dark. */
+        if (lv_tick_elaps(screen_wake_press_gate_tick) >= SCREEN_WAKE_TIMEOUT_MS)
+            power_prewake_resolve();
         return;
     }
 #ifndef HOST_BUILD

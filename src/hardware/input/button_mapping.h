@@ -41,7 +41,10 @@ typedef enum {
     BUTTON_MAPPING_GESTURE_TAP = 0,
     BUTTON_MAPPING_GESTURE_DOUBLE,
     BUTTON_MAPPING_GESTURE_HOLD_FIRST,
-    BUTTON_MAPPING_GESTURE_HOLD_REPEAT
+    BUTTON_MAPPING_GESTURE_HOLD_REPEAT,
+    /* Power key went down on a dark screen and the press will wake it. Sent
+     * only by hw_buttons, never bound. */
+    BUTTON_MAPPING_GESTURE_PRESS
 } button_mapping_gesture_t;
 
 typedef struct {

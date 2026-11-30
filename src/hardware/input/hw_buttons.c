@@ -47,6 +47,7 @@ typedef struct {
     button_mapping_gesture_t gesture;
     unsigned count;
     uint32_t timestamp_ms;
+    unsigned press_id;
 } queued_button_event_t;
 
 typedef struct {
@@ -75,6 +76,9 @@ static bool screenshot_requested = false;
 static bool screenshot_combo_enabled = false;
 static bool screenshot_chord_used_for_power_hold = false;
 static bool volume_lock_screen_off = false;
+/* Id of the current or latest power press (never 0 once pressed); every power
+ * event carries it, so the GUI can tell one press's gestures from the next. */
+static unsigned power_press_id = 0;
 static bool button_lock_enabled = false;
 static bool button_locked = false;
 static bool button_lock_changed = false;
@@ -338,6 +342,7 @@ static void queue_button_event_locked(button_mapping_button_t button,
     event->gesture = gesture;
     event->count = count;
     event->timestamp_ms = timestamp_ms;
+    event->press_id = button == BUTTON_MAPPING_POWER ? power_press_id : 0;
 }
 
 static bool binding_has_custom_hold_locked(button_mapping_button_t button) {
@@ -372,6 +377,20 @@ static void latch_volume_hold_blocked_locked(button_mapping_button_t button,
     if (state->volume_hold_blocked || !hold_resolves_to_volume_locked(button)) return;
     state->volume_hold_blocked = true;
     remove_queued_volume_hold_events_locked(button);
+}
+
+/* True when a power press on a dark screen ends in a wake whatever follows:
+ * the default tap (screen toggle) and hold (power menu) both turn it on, and
+ * no chord or double tap can turn the press into something else (screenshot
+ * chords only count with the screen on). */
+static bool power_down_wakes_screen_locked(bool screen_on) {
+    const button_mapping_binding_t *power = &mapped_bindings[BUTTON_MAPPING_POWER];
+    return !screen_on && !button_lock_enabled &&
+           (power->tap == BUTTON_MAPPING_ACTION_DEFAULT ||
+            power->tap == BUTTON_MAPPING_ACTION_SCREEN_TOGGLE) &&
+           power->double_tap == BUTTON_MAPPING_ACTION_DEFAULT &&
+           (power->hold == BUTTON_MAPPING_ACTION_DEFAULT ||
+            power->hold == BUTTON_MAPPING_ACTION_POWER_MENU);
 }
 
 static void mapped_button_press_locked(button_mapping_button_t button,
@@ -543,16 +562,22 @@ static void handle_key_event(unsigned short code, int value) {
         switch (code) {
             case KEY_POWER: {
 #if SCREENSHOT_CHORD_PREV
-                bool reverse_screenshot = screenshot_combo_enabled && !lock_chord_active &&
+                bool reverse_screenshot = screenshot_combo_enabled && screen_on && !lock_chord_active &&
                     !screenshot_chord_used_for_power_hold &&
                     physical_key_held[KEY_PREVIOUSSONG] &&
+                    /* Only a partner press still waiting for the chord: one that
+                     * began on a dark screen has already run its own action. */
+                    mapped_button_states[BUTTON_MAPPING_PREVIOUS].tap_waiting_for_chord &&
                     !mapped_button_states[BUTTON_MAPPING_PREVIOUS].screenshot_chorded &&
                     within_chord_window_locked(now, physical_key_pressed_ms[KEY_PREVIOUSSONG],
                                                SCREENSHOT_CHORD_WINDOW_MS);
 #else
-                bool reverse_screenshot = screenshot_combo_enabled && !lock_chord_active &&
+                bool reverse_screenshot = screenshot_combo_enabled && screen_on && !lock_chord_active &&
                     !screenshot_chord_used_for_power_hold &&
                     physical_key_held[KEY_VOLUMEDOWN] &&
+                    /* Only a partner press still waiting for the chord: one that
+                     * began on a dark screen has already run its own action. */
+                    mapped_button_states[BUTTON_MAPPING_VOLUME_DOWN].tap_waiting_for_chord &&
                     !mapped_button_states[BUTTON_MAPPING_VOLUME_DOWN].screenshot_chorded &&
                     within_chord_window_locked(now, physical_key_pressed_ms[KEY_VOLUMEDOWN],
                                                SCREENSHOT_CHORD_WINDOW_MS);
@@ -564,6 +589,7 @@ static void handle_key_event(unsigned short code, int value) {
                      (!lock_chord_used_for_power_hold && volup_held &&
                       !mapped_button_states[BUTTON_MAPPING_VOLUME_UP].screenshot_chorded &&
                       within_chord_window_locked(now, volup_pressed, BUTTON_LOCK_CHORD_WINDOW_MS)));
+                if (++power_press_id == 0) power_press_id = 1;
                 mapped_button_press_locked(BUTTON_MAPPING_POWER, now, screen_on,
                                            POWER_LONG_PRESS_MS, 0, true, false,
                                            reverse_screenshot || reverse_lock);
@@ -589,6 +615,9 @@ static void handle_key_event(unsigned short code, int value) {
                     begin_lock_chord_locked(now);
                     DBG_LOG("hw_buttons: lock chord VolUp -> Power at t=%u\n", now);
                 } else {
+                    if (power_down_wakes_screen_locked(screen_on))
+                        queue_button_event_locked(BUTTON_MAPPING_POWER,
+                                                  BUTTON_MAPPING_GESTURE_PRESS, 1, now);
                     DBG_LOG("hw_buttons: KEY_POWER down at t=%u\n", now);
                 }
                 break;
@@ -616,10 +645,10 @@ static void handle_key_event(unsigned short code, int value) {
                                            0, 0, false, false, false);
                 break;
             case KEY_PREVIOUSSONG: {
-                bool chord = screenshot_combo_enabled && !lock_chord_active &&
+                bool chord = screenshot_combo_enabled && screen_on && !lock_chord_active &&
                     physical_key_held[KEY_POWER] &&
                     !mapped_button_states[BUTTON_MAPPING_POWER].hold_fired;
-                bool wait_for_chord = screenshot_combo_enabled;
+                bool wait_for_chord = screenshot_combo_enabled && screen_on;
                 mapped_button_press_locked(BUTTON_MAPPING_PREVIOUS, now, screen_on, 0, 0,
                                            wait_for_chord, wait_for_chord, chord);
                 if (chord) {
@@ -669,10 +698,10 @@ static void handle_key_event(unsigned short code, int value) {
                 break;
             }
             case KEY_VOLUMEDOWN: {
-                bool chord = SCREENSHOT_CHORD_VOLUME_DOWN && screenshot_combo_enabled &&
+                bool chord = SCREENSHOT_CHORD_VOLUME_DOWN && screenshot_combo_enabled && screen_on &&
                     !lock_chord_active &&
                     physical_key_held[KEY_POWER] && !mapped_button_states[BUTTON_MAPPING_POWER].hold_fired;
-                bool wait_for_chord = SCREENSHOT_CHORD_VOLUME_DOWN && screenshot_combo_enabled;
+                bool wait_for_chord = SCREENSHOT_CHORD_VOLUME_DOWN && screenshot_combo_enabled && screen_on;
                 if (chord) {
                     mapped_button_press_locked(BUTTON_MAPPING_VOLUME_DOWN, now, screen_on,
                                                VOLUME_REPEAT_INITIAL_DELAY_MS,
@@ -1135,6 +1164,7 @@ bool hw_buttons_consume_event(hw_button_event_t *event) {
     event->gesture = queued.gesture;
     event->count = queued.count;
     event->timestamp_ms = queued.timestamp_ms;
+    event->press_id = queued.press_id;
     pthread_mutex_unlock(&state_mutex);
     return true;
 }

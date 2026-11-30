@@ -13,6 +13,7 @@ typedef struct {
     button_mapping_gesture_t gesture;
     unsigned count;
     uint32_t timestamp_ms;
+    unsigned press_id; /* power events: the press they come from; 0 for other buttons */
 } hw_button_event_t;
 
 /* Starts a background thread reading the R1's physical volume/skip/play-pause
@@ -25,6 +26,11 @@ void hw_buttons_init(void);
  * cannot run under the new one. Call from the GUI thread. */
 void hw_buttons_set_bindings(const button_mapping_binding_t bindings[BUTTON_MAPPING_BUTTON_COUNT]);
 
+/* A BUTTON_MAPPING_GESTURE_PRESS event precedes the tap or hold of
+ * a power press that will wake a dark screen, so the GUI can power the panel
+ * up before the key is released. It is never queued with chords, button lock,
+ * a double tap or a non-wake binding. The GUI consumes it
+ * in order with that press's tap or hold. */
 /* Pop one normalized event in source order. The GUI should drain this queue
  * before polling its button_mapping_context_t, then use CLOCK_MONOTONIC for
  * button_mapping_poll(). This is the physical-button event source for mapped
@@ -32,9 +38,9 @@ void hw_buttons_set_bindings(const button_mapping_binding_t bindings[BUTTON_MAPP
 bool hw_buttons_consume_event(hw_button_event_t *event);
 
 /* True once for a Power + Volume Down screenshot chord (Power + Previous on
- * the R3II 2025, whose volume knob cannot be held), then reset. One
- * screenshot is accepted per Power hold; further presses of the second key
- * during that hold are ignored. */
+ * the R3II 2025, whose volume knob cannot be held), then reset. The chord
+ * only counts with the screen on. One screenshot is accepted per Power hold;
+ * further presses of the second key during that hold are ignored. */
 bool hw_buttons_consume_screenshot(void);
 #if defined(BOARD_R3II_2025)
   #define HW_BUTTONS_SCREENSHOT_CHORD_NAME "Power + Previous"
