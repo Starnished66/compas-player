@@ -1355,7 +1355,6 @@ const i18n_entry_t i18n_entries_fi[] = {
     {"Updating emulator", (const char * const[]){"Päivitetään emulaattoria"}, 1},
     {"Updating player", (const char * const[]){"Päivitetään soitinta"}, 1},
     {"Updating plugins", (const char * const[]){"Päivitetään liitännäisiä"}, 1},
-    {"Updating replaces bundled games and their saves. Games in SD/Games are kept.", (const char * const[]){"Päivitys korvaa mukana tulleet pelit ja niiden tallennukset. Kansion SD/Games pelit säilyvät."}, 1},
     {"Upside down screen", (const char * const[]){"Näyttö ylösalaisin"}, 1},
     {"Use Settings > Library > Update music database", (const char * const[]){"Valitse Asetukset > Kirjasto > Päivitä musiikkitietokanta"}, 1},
     {"Use Settings > Update Music Database", (const char * const[]){"Valitse Asetukset > Päivitä musiikkitietokanta"}, 1},

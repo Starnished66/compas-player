@@ -1355,7 +1355,6 @@ const i18n_entry_t i18n_entries_zh_CN[] = {
     {"Updating emulator", (const char * const[]){"正在更新模拟器"}, 1},
     {"Updating player", (const char * const[]){"正在更新播放器"}, 1},
     {"Updating plugins", (const char * const[]){"正在更新插件"}, 1},
-    {"Updating replaces bundled games and their saves. Games in SD/Games are kept.", (const char * const[]){"更新会替换内置游戏及其存档，SD/Games 中的游戏会保留。"}, 1},
     {"Upside down screen", (const char * const[]){"倒置屏幕"}, 1},
     {"Use Settings > Library > Update music database", (const char * const[]){"请使用 设置 > 媒体库 > 更新音乐数据库"}, 1},
     {"Use Settings > Update Music Database", (const char * const[]){"请使用 设置 > 更新音乐数据库"}, 1},

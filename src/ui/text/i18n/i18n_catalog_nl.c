@@ -1355,7 +1355,6 @@ const i18n_entry_t i18n_entries_nl[] = {
     {"Updating emulator", (const char * const[]){"Emulator bijwerken"}, 1},
     {"Updating player", (const char * const[]){"Speler bijwerken"}, 1},
     {"Updating plugins", (const char * const[]){"Plugins bijwerken"}, 1},
-    {"Updating replaces bundled games and their saves. Games in SD/Games are kept.", (const char * const[]){"Bijwerken vervangt meegeleverde games en hun opgeslagen voortgang. Games in SD/Games blijven behouden."}, 1},
     {"Upside down screen", (const char * const[]){"Scherm ondersteboven"}, 1},
     {"Use Settings > Library > Update music database", (const char * const[]){"Gebruik Instellingen > Bibliotheek > Muziekdatabase bijwerken"}, 1},
     {"Use Settings > Update Music Database", (const char * const[]){"Gebruik Instellingen > Muziekdatabase bijwerken"}, 1},

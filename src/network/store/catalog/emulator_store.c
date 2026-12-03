@@ -184,6 +184,38 @@ static bool remove_tree(const char * path, int depth) {
     return ok && rmdir(path) == 0;
 }
 
+/* Moves the files of folder from into folder to, creating folders as needed.
+ * A file that already exists in to stays and the one in from is left alone. */
+static bool move_missing(const char * from, const char * to, int depth) {
+    if (depth > 8) return false;
+    DIR * dir = opendir(from);
+    if (!dir) return false;
+    bool ok = true;
+    struct dirent * de;
+    while (ok && (de = readdir(dir)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        char src[PATH_MAX], dst[PATH_MAX];
+        struct stat st, dst_st;
+        if (snprintf(src, sizeof(src), "%s/%s", from, de->d_name) >= (int) sizeof(src) ||
+            snprintf(dst, sizeof(dst), "%s/%s", to, de->d_name) >= (int) sizeof(dst)) {
+            ok = false;
+        } else if (lstat(src, &st) != 0) {
+            ok = false;
+        } else if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
+            bool exists = lstat(dst, &dst_st) == 0;
+            if (!exists && errno != ENOENT) {
+                ok = false; /* unknown destination: keep the old install */
+            } else if (S_ISREG(st.st_mode)) {
+                ok = exists || rename(src, dst) == 0;
+            } else if (!exists || S_ISDIR(dst_st.st_mode)) {
+                ok = (exists || mkdir(dst, 0755) == 0) && move_missing(src, dst, depth + 1);
+            }
+        }
+    }
+    closedir(dir);
+    return ok;
+}
+
 static void aside_path(char * out, size_t size, const char * root, const char * id) {
     static unsigned counter;
     snprintf(out, size, "%s/" ASIDE_PREFIX "%.32s.%lu.%u", root, id, (unsigned long) time(NULL), ++counter);
@@ -200,10 +232,14 @@ bool emulator_store_commit_staged(const char * root, const char * stage, const c
     struct stat st;
     if (snprintf(final_path, sizeof(final_path), "%s/%s", root, id) >= (int) sizeof(final_path)) return false;
     bool had_old = lstat(final_path, &st) == 0;
+    if (had_old && S_ISDIR(st.st_mode) && !move_missing(final_path, stage, 0)) {
+        (void) move_missing(stage, final_path, 0);
+        return false;
+    }
     aside_path(aside, sizeof(aside), root, id);
     if (had_old && rename(final_path, aside) != 0) return false;
     if (rename(stage, final_path) != 0) {
-        if (had_old) (void) rename(aside, final_path);
+        if (had_old && rename(aside, final_path) == 0) (void) move_missing(stage, final_path, 0);
         return false;
     }
     if (had_old) (void) remove_tree(aside, 0);

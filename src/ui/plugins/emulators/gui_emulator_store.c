@@ -117,11 +117,7 @@ static void show_details(void) {
     lv_label_set_text(detail_title, row->name[0] ? row->name : row->id);
     bool incompatible = row->state == EMULATOR_STORE_INCOMPATIBLE;
     bool update = row->state == EMULATOR_STORE_UPDATE;
-    if (update)
-        lv_label_set_text_fmt(detail_body, "%s\n\n%s",
-                             TR("Updating replaces bundled games and their saves. Games in SD/Games are kept."), body);
-    else
-        lv_label_set_text(detail_body, body);
+    lv_label_set_text(detail_body, body);
 
     bool installed = result_is_installed(row);
     lv_obj_t * primary = lv_obj_get_child(detail_popup.popup, 2);

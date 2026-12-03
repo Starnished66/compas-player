@@ -1355,7 +1355,6 @@ const i18n_entry_t i18n_entries_it[] = {
     {"Updating emulator", (const char * const[]){"Aggiornamento dell’emulatore"}, 1},
     {"Updating player", (const char * const[]){"Aggiornamento del lettore"}, 1},
     {"Updating plugins", (const char * const[]){"Aggiornamento dei plugin"}, 1},
-    {"Updating replaces bundled games and their saves. Games in SD/Games are kept.", (const char * const[]){"L’aggiornamento sostituisce i giochi inclusi e i relativi salvataggi. I giochi in SD/Games vengono mantenuti."}, 1},
     {"Upside down screen", (const char * const[]){"Schermo capovolto"}, 1},
     {"Use Settings > Library > Update music database", (const char * const[]){"Usa Impostazioni > Libreria > Aggiorna database musicale"}, 1},
     {"Use Settings > Update Music Database", (const char * const[]){"Usa Impostazioni > Aggiorna database musicale"}, 1},
