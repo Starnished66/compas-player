@@ -29,8 +29,8 @@ static bool store_open_when_ready;  /* push the list once the catalog is in */
 static bool store_push_pending;     /* ...after the busy screen has slid away */
 static lv_obj_t * store_open_origin;
 static gui_busy_handle_t store_busy;
-static gui_popup_t detail_popup, remove_popup;
-static lv_obj_t * detail_title, * detail_body, * remove_title;
+static gui_popup_t detail_popup, remove_popup, error_popup;
+static lv_obj_t * detail_title, * detail_body, * remove_title, * error_title;
 
 static void populate_store_screen(void);
 
@@ -64,6 +64,7 @@ static void popup_backdrop_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     gui_popup_hide(&detail_popup);
     gui_popup_hide(&remove_popup);
+    gui_popup_hide(&error_popup);
 }
 
 static void build_popups(void) {
@@ -86,6 +87,12 @@ static void build_popups(void) {
     add_popup_action_row(remove_popup.popup, TR("Remove"), lv_color_hex(GUI_BREEZE_NEGATIVE), store_action_cb,
                          (void *) (intptr_t) ACTION_REMOVE);
     add_popup_action_row(remove_popup.popup, TR("Cancel"), lv_color_hex(GUI_BREEZE_NEGATIVE), store_action_cb,
+                         (void *) (intptr_t) ACTION_CANCEL);
+
+    /* A failed catalog load or install stays on screen until closed: the
+     * request can time out long after the user looked away. */
+    build_titled_popup(&error_popup, popup_backdrop_cb, &error_title, NULL);
+    add_popup_action_row(error_popup.popup, TR("Close"), accent_lv_color(), store_action_cb,
                          (void *) (intptr_t) ACTION_CANCEL);
 }
 
@@ -253,6 +260,7 @@ static void store_action_cb(lv_event_t * e) {
     if (action == ACTION_CANCEL) {
         gui_popup_hide(&detail_popup);
         gui_popup_hide(&remove_popup);
+        gui_popup_hide(&error_popup);
         return;
     }
     if (action == ACTION_REMOVE && gui_popup_is_visible(&detail_popup)) {
@@ -333,7 +341,8 @@ void poll_emulator_store(void) {
             store_ui_active = false;
             store_open_when_ready = false;
             populate_store_screen();
-            show_error_toast(status.error[0] ? status.error : TR("Emulator operation failed"));
+            lv_label_set_text(error_title, status.error[0] ? status.error : TR("Emulator operation failed"));
+            gui_popup_show(&error_popup);
             break;
         case PLUGIN_STORE_READY:
             gui_busy_hide(store_busy);
@@ -363,6 +372,7 @@ void gui_emulator_store_init(void) {
 void gui_emulator_store_teardown(void) {
     gui_popup_teardown(&detail_popup);
     gui_popup_teardown(&remove_popup);
+    gui_popup_teardown(&error_popup);
     if (store_screen) {
         lv_obj_delete(store_screen);
         store_screen = NULL;
