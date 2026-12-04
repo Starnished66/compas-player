@@ -1,5 +1,6 @@
 #include "transition_compositor.h"
 #include "../diagnostics/ui_frame_trace.h"
+#include "../widgets/builders/screen_builders.h"
 #include "src/draw/lv_draw_buf.h"
 #include <string.h>
 #include <stdlib.h>
@@ -54,6 +55,8 @@ static int32_t compositor_width;
 static int32_t compositor_height;
 static uint32_t compositor_fb_stride;
 static bool compositor_vertical;
+/* Rows at the top kept in place during a horizontal back slide (0: none). */
+static int32_t compositor_fixed_top;
 static uint8_t * compositor_vertical_base;
 static size_t compositor_vertical_base_size;
 static int32_t compositor_vertical_base_width;
@@ -236,6 +239,28 @@ bool transition_compositor_available(void) {
 #endif
 }
 
+#if !COMPOSITOR_DISABLED && LV_USE_LINUX_FBDEV
+/* True when the top `rows` rows of both frames show the same picture. The
+ * two snapshots render the status bar separately, so glyph edges can round
+ * one step apart per channel; that is accepted, anything larger is not. */
+static bool compositor_bands_match(const lv_draw_buf_t * a, const lv_draw_buf_t * b, int32_t w, int32_t rows) {
+    for (int32_t y = 0; y < rows; y++) {
+        const uint16_t * ra = (const uint16_t *) (a->data + (size_t) y * a->header.stride);
+        const uint16_t * rb = (const uint16_t *) (b->data + (size_t) y * b->header.stride);
+        if (memcmp(ra, rb, (size_t) w * 2U) == 0) continue;
+        for (int32_t x = 0; x < w; x++) {
+            uint16_t pa = ra[x], pb = rb[x];
+            if (pa == pb) continue;
+            int32_t dr = (int32_t) (pa >> 11) - (int32_t) (pb >> 11);
+            int32_t dg = (int32_t) ((pa >> 5) & 0x3F) - (int32_t) ((pb >> 5) & 0x3F);
+            int32_t db = (int32_t) (pa & 0x1F) - (int32_t) (pb & 0x1F);
+            if (dr < -1 || dr > 1 || dg < -3 || dg > 3 || db < -1 || db > 1) return false;
+        }
+    }
+    return true;
+}
+#endif
+
 bool transition_compositor_begin(const lv_draw_buf_t * from, const lv_draw_buf_t * to, int32_t to_offset, bool reveal) {
     return transition_compositor_begin_ex(from, to, to_offset, false, reveal);
 }
@@ -310,6 +335,13 @@ bool transition_compositor_begin_ex(const lv_draw_buf_t * from, const lv_draw_bu
     compositor_height = h;
     compositor_fb_stride = fb_stride;
     compositor_mode = vertical ? COMPOSITOR_MODE_VERTICAL : COMPOSITOR_MODE_HORIZONTAL;
+    /* A back slide keeps the status bar still when both screens draw the
+     * same top band; screens with different backgrounds there slide it. */
+    compositor_fixed_top = 0;
+    if (!vertical && to_offset < 0) {
+        int32_t band = STATUS_BAR_CLEARANCE < h ? STATUS_BAR_CLEARANCE : h;
+        if (compositor_bands_match(from, to, w, band)) compositor_fixed_top = band;
+    }
 #ifdef UI_PERF_TRACE
     compositor_perf_reset();
 #endif
@@ -443,13 +475,20 @@ bool transition_compositor_frame(int32_t v) {
                   ((uint64_t) (uint32_t) to_start * 2ULL + to_copy_bytes <= compositor_fb_stride));
 #endif
 
-        /* Every row, y=0 through height-1 -- no top/bottom margin is ever
-         * skipped or separately re-stamped (see this module's own header
-         * comment on why: both `from` and `to` are already complete, full-
-         * screen frames with the persistent status bar/home-indicator content
-         * baked in, so compositing the whole frame uniformly is what makes
-         * those bars slide correctly instead of staying stationary). */
-        for (int32_t y = 0; y < compositor_height; y++) {
+        /* Both `from` and `to` are complete full-screen frames with the
+         * persistent status bar/home-indicator content baked in, so every row
+         * is composited from them. Only a back slide whose two frames show a
+         * matching status band holds those top rows still (see begin_ex): the
+         * band is then copied in place from the destination frame. */
+        const uint8_t * fixed_row = (const uint8_t *) compositor_to->data;
+        for (int32_t y = 0; y < compositor_fixed_top; y++) {
+            memcpy(dest_row, fixed_row, (size_t) w * 2U);
+            fixed_row += compositor_to->header.stride;
+            from_row += compositor_from->header.stride;
+            to_row += compositor_to->header.stride;
+            dest_row += compositor_fb_stride;
+        }
+        for (int32_t y = compositor_fixed_top; y < compositor_height; y++) {
             if (to_copy_bytes)
                 memcpy(dest_row + (size_t) to_start * 2U, to_row, to_copy_bytes);
             if (from_copy_bytes)
