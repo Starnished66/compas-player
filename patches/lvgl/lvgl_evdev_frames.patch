@@ -1,5 +1,5 @@
 diff --git a/src/drivers/evdev/lv_evdev.c b/src/drivers/evdev/lv_evdev.c
-index 1b8319e..71b4e9c 100644
+index 1b8319e..be3ea1f 100644
 --- a/src/drivers/evdev/lv_evdev.c
 +++ b/src/drivers/evdev/lv_evdev.c
 @@ -45,6 +45,14 @@
@@ -17,7 +17,7 @@ index 1b8319e..71b4e9c 100644
  
  /**********************
   *      TYPEDEFS
-@@ -68,6 +76,34 @@ typedef struct {
+@@ -68,6 +76,36 @@ typedef struct {
      int key;
      lv_indev_state_t state;
      bool deleting;
@@ -42,6 +42,8 @@ index 1b8319e..71b4e9c 100644
 +    bool dropping; /* SYN_DROPPED: ignore events until the next SYN_REPORT */
 +    bool frame_lost; /* ABS_MT_TRACKING_ID -1 seen in this frame */
 +    lv_indev_state_t frame_state; /* state before the first -1 of the frame */
++    bool btn_touch_capable; /* the device reports BTN_TOUCH */
++    bool btn_touch_down; /* current BTN_TOUCH state */
 +    bool follow_valid;
 +    bool follow_has_id;
 +    bool ignoring; /* followed finger lifted: ignore the rest until release */
@@ -52,7 +54,7 @@ index 1b8319e..71b4e9c 100644
      /* Multi-touch support */
  #if LV_USE_GESTURE_RECOGNITION
      lv_indev_touch_data_t touch_data[MAX_TOUCH_POINTS]; /* Array of touch points for gesture recognition */
-@@ -156,6 +192,108 @@ static void _evdev_async_delete_cb(void * user_data)
+@@ -156,6 +194,132 @@ static void _evdev_async_delete_cb(void * user_data)
      lv_indev_delete(indev);
  }
  
@@ -69,6 +71,19 @@ index 1b8319e..71b4e9c 100644
 +        dsc->frame_count++;
 +    }
 +    dsc->pending_has_x = dsc->pending_has_y = dsc->pending_has_id = false;
++}
++
++/* Reads the BTN_TOUCH bit of a key bitmap: EVIOCGKEY gives whether it is
++ * held now, EVIOCGBIT(EV_KEY) whether the device reports it. False when the
++ * ioctl fails. */
++static bool _evdev_btn_touch_bit(int fd, bool capability, bool * set)
++{
++    unsigned long keys[(KEY_MAX + sizeof(unsigned long) * 8) / (sizeof(unsigned long) * 8)] = { 0 };
++    unsigned long request = capability ? EVIOCGBIT(EV_KEY, sizeof(keys)) : EVIOCGKEY(sizeof(keys));
++    if(ioctl(fd, request, keys) < 0) return false;
++    const unsigned bits_per_word = (unsigned)(sizeof(unsigned long) * 8);
++    *set = (keys[BTN_TOUCH / bits_per_word] & (1UL << (BTN_TOUCH % bits_per_word))) != 0;
++    return true;
 +}
 +
 +/* Resolve one type A frame so the pointer follows exactly one finger. The
@@ -94,6 +109,17 @@ index 1b8319e..71b4e9c 100644
 +        dsc->ignoring = false;
 +    }
 +    if(slotted || !type_a || up) return;
++
++    /* Some panels report a contact with no BTN_TOUCH right after waking: it
++     * is not a finger. */
++    if(dsc->btn_touch_capable && !dsc->btn_touch_down) {
++        dsc->state = LV_INDEV_STATE_RELEASED;
++        dsc->follow_valid = false;
++        dsc->ignoring = false;
++        dsc->root_x = dsc->follow_x;
++        dsc->root_y = dsc->follow_y;
++        return;
++    }
 +
 +    /* The -1 handling in _evdev_read released the pointer; while follow owns
 +     * the frame a lift is only a miss for the followed finger. */
@@ -161,7 +187,7 @@ index 1b8319e..71b4e9c 100644
  static void _evdev_read(lv_indev_t * indev, lv_indev_data_t * data)
  {
      lv_evdev_t * dsc = lv_indev_get_driver_data(indev);
-@@ -165,11 +303,46 @@ static void _evdev_read(lv_indev_t * indev, lv_indev_data_t * data)
+@@ -165,11 +329,50 @@ static void _evdev_read(lv_indev_t * indev, lv_indev_data_t * data)
      struct input_event in = { 0 };
      ssize_t br;
      while((br = read(dsc->fd, &in, sizeof(in))) > 0) {
@@ -178,7 +204,11 @@ index 1b8319e..71b4e9c 100644
 +            continue;
 +        }
 +        if(dsc->dropping) {
-+            if(in.type == EV_SYN && in.code == SYN_REPORT) dsc->dropping = false;
++            if(in.type == EV_SYN && in.code == SYN_REPORT) {
++                dsc->dropping = false;
++                bool held;
++                if(_evdev_btn_touch_bit(dsc->fd, false, &held)) dsc->btn_touch_down = held;
++            }
 +            continue;
 +        }
          if(in.type == EV_REL) {
@@ -208,11 +238,12 @@ index 1b8319e..71b4e9c 100644
  #if LV_USE_GESTURE_RECOGNITION
              if(in.code == ABS_MT_SLOT) {
                  if(in.value >= MAX_TOUCH_POINTS) {
-@@ -237,7 +410,10 @@ static void _evdev_read(lv_indev_t * indev, lv_indev_data_t * data)
+@@ -237,7 +440,11 @@ static void _evdev_read(lv_indev_t * indev, lv_indev_data_t * data)
          }
          else if(in.type == EV_KEY) {
              if(in.code == BTN_MOUSE || in.code == BTN_TOUCH) {
 -                if(in.value == 0) dsc->state = LV_INDEV_STATE_RELEASED;
++                if(in.code == BTN_TOUCH) dsc->btn_touch_down = in.value != 0;
 +                if(in.value == 0) {
 +                    dsc->state = LV_INDEV_STATE_RELEASED;
 +                    dsc->frame_up = true;
@@ -220,7 +251,7 @@ index 1b8319e..71b4e9c 100644
                  else if(in.value == 1) dsc->state = LV_INDEV_STATE_PRESSED;
              }
              else {
-@@ -305,6 +481,17 @@ static void _evdev_read(lv_indev_t * indev, lv_indev_data_t * data)
+@@ -305,6 +512,17 @@ static void _evdev_read(lv_indev_t * indev, lv_indev_data_t * data)
              }
          }
  #endif
@@ -238,7 +269,7 @@ index 1b8319e..71b4e9c 100644
      }
  
      if(!dsc->deleting && br == -1 && errno != EAGAIN) {
-@@ -344,6 +531,46 @@ static void _evdev_read(lv_indev_t * indev, lv_indev_data_t * data)
+@@ -344,6 +562,42 @@ static void _evdev_read(lv_indev_t * indev, lv_indev_data_t * data)
      }
  }
  
@@ -268,11 +299,7 @@ index 1b8319e..71b4e9c 100644
 +    dsc->dropping = false;
 +
 +    bool held = dsc->state == LV_INDEV_STATE_PRESSED;
-+    unsigned long keys[(KEY_MAX + sizeof(unsigned long) * 8) / (sizeof(unsigned long) * 8)] = { 0 };
-+    if(ioctl(dsc->fd, EVIOCGKEY(sizeof(keys)), keys) >= 0) {
-+        const unsigned bits_per_word = (unsigned)(sizeof(unsigned long) * 8);
-+        held = (keys[BTN_TOUCH / bits_per_word] & (1UL << (BTN_TOUCH % bits_per_word))) != 0;
-+    }
++    if(_evdev_btn_touch_bit(dsc->fd, false, &held)) dsc->btn_touch_down = held;
 +
 +    dsc->state = held ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 +    dsc->follow_valid = false;
@@ -285,6 +312,16 @@ index 1b8319e..71b4e9c 100644
  static void _evdev_indev_delete_cb(lv_event_t * e)
  {
      lv_indev_t * indev = lv_event_get_target(e);
+@@ -490,6 +744,9 @@ lv_indev_t * lv_evdev_create_fd(lv_indev_type_t indev_type, int fd)
+     dsc->st_dev = sb.st_dev;
+     dsc->st_ino = sb.st_ino;
+ 
++    (void)_evdev_btn_touch_bit(dsc->fd, true, &dsc->btn_touch_capable);
++    (void)_evdev_btn_touch_bit(dsc->fd, false, &dsc->btn_touch_down);
++
+     if(indev_type == LV_INDEV_TYPE_NONE) {
+         uint32_t rel_bits = 0;
+         if(ioctl(dsc->fd, EVIOCGBIT(EV_REL, sizeof(rel_bits)), &rel_bits) >= 0) {
 diff --git a/src/drivers/evdev/lv_evdev.h b/src/drivers/evdev/lv_evdev.h
 index ed00bb1..826543f 100644
 --- a/src/drivers/evdev/lv_evdev.h
