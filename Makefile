@@ -296,6 +296,9 @@ LVGL_FS_CORE := $(LVGL_DIR)/src/misc/lv_fs.c
 LVGL_BIN_DECODER_SAFETY_PATCH := patches/lvgl/lvgl_bin_decoder_safety.patch
 LVGL_BIN_DECODER := $(LVGL_DIR)/src/libs/bin_decoder/lv_bin_decoder.c
 LVGL_EVDEV_FRAMES_PATCH := patches/lvgl/lvgl_evdev_frames.patch
+# Continuous ("squircle") corners for rounded rects, enabled from main.c;
+# full circles and pills stay circular.
+LVGL_SQUIRCLE_CORNERS_PATCH := patches/lvgl/lvgl_squircle_corners.patch
 LVGL_EVDEV_C := $(LVGL_DIR)/src/drivers/evdev/lv_evdev.c
 LVGL_GENERATED_FONTS_DIR := patches/lvgl_generated_fonts
 LVGL_GENERATED_FONTS := lv_font_montserrat_12.c lv_font_montserrat_14.c lv_font_montserrat_16.c lv_font_montserrat_18.c lv_font_montserrat_20.c lv_font_montserrat_22.c lv_font_montserrat_24.c lv_font_montserrat_26.c lv_font_montserrat_28.c lv_font_montserrat_30.c lv_font_montserrat_32.c lv_font_montserrat_34.c lv_font_montserrat_40.c
@@ -1069,7 +1072,7 @@ $(LVGL_PATCH_STAMP): $(LVGL_FBDEV_C) $(LVGL_FBDEV_H) $(LVGL_PATCH) \
                      $(LVGL_TINY_TTF) $(LVGL_TJPGDCNF) $(LVGL_LRU_RB) $(LVGL_LODEPNG) $(LVGL_OBJ_POS) $(LVGL_DRAW_IMAGE) $(LVGL_SW_TRANSFORM) $(LVGL_RUNTIME_FIXES_PATCH) $(LVGL_UI_PERF_TRACE_PATCH) $(LVGL_SCROLL_BLIT_PATCH) $(LVGL_STYLE_REDRAW_PATCH) $(LVGL_MARQUEE_REDRAW_PATCH) $(LVGL_BLUR_WALK_SKIP_PATCH) $(LVGL_OPAQUE_LAYER_CULL_PATCH) $(LVGL_ANIM_IDLE_PAUSE_PATCH) $(LVGL_BAR_INDICATOR_CLIP_PATCH) $(LVGL_INVALIDATION_HOOK_PATCH) \
                      $(LVGL_EVDEV_C) $(LVGL_EVDEV_FRAMES_PATCH) $(LVGL_TEXTAREA_ARABIC_PATCH) $(LVGL_BIDI_LTR_FASTPATH_PATCH) \
                      $(LVGL_BINFONT_LOADER) $(LVGL_FS_CORE) $(LVGL_BINFONT_SAFETY_PATCH) \
-                     $(LVGL_BIN_DECODER) $(LVGL_BIN_DECODER_SAFETY_PATCH) scripts/tools/patches/apply-tracked-patch.sh \
+                     $(LVGL_BIN_DECODER) $(LVGL_BIN_DECODER_SAFETY_PATCH) $(LVGL_SQUIRCLE_CORNERS_PATCH) scripts/tools/patches/apply-tracked-patch.sh \
                      $(LVGL_FONT_TARGETS) $(LVGL_FONT_GOLDEN)
 	@set -e; \
 	actual_commit=$$(git -C $(LVGL_DIR) rev-parse HEAD 2>/dev/null || echo ""); \
@@ -1152,6 +1155,7 @@ $(LVGL_PATCH_STAMP): $(LVGL_FBDEV_C) $(LVGL_FBDEV_H) $(LVGL_PATCH) \
 	scripts/tools/patches/apply-tracked-patch.sh $(LVGL_DIR) $(LVGL_ANIM_IDLE_PAUSE_PATCH); \
 	scripts/tools/patches/apply-tracked-patch.sh $(LVGL_DIR) $(LVGL_BAR_INDICATOR_CLIP_PATCH); \
 	scripts/tools/patches/apply-tracked-patch.sh $(LVGL_DIR) $(LVGL_INVALIDATION_HOOK_PATCH); \
+	scripts/tools/patches/apply-tracked-patch.sh $(LVGL_DIR) $(LVGL_SQUIRCLE_CORNERS_PATCH); \
 	for f in $(LVGL_GENERATED_FONTS); do \
 	  target=$(LVGL_DIR)/src/font/$$f; golden=$(LVGL_GENERATED_FONTS_DIR)/$$f; \
 	  if cmp -s "$$target" "$$golden"; then \

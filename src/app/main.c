@@ -6,6 +6,7 @@
 #endif
 #include "lvgl/lvgl.h"
 #include "lvgl/src/display/lv_display_private.h"
+#include "lvgl/src/draw/sw/lv_draw_sw_mask.h"
 #include "../audio/engine/audio.h"
 #include "../audio/visualization/waveform.h"
 #include "../hardware/indicators/backlight.h"
@@ -720,6 +721,9 @@ int main(int argc, char ** argv) {
     boot_checkpoint("lv_init begin");
 #endif
     lv_init();
+    /* Continuous corners: the closest superellipse (exponent 3.4, 1.55x the
+     * style radius) to Apple's rounded rects. */
+    lv_draw_sw_mask_set_squircle(true, 34, 1550);
 
     /* Register the custom tick source */
     lv_tick_set_cb(custom_tick_get);

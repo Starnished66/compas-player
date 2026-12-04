@@ -283,4 +283,8 @@ uint32_t gui_anim_ms(uint32_t base_ms); /* src/ui/appearance/gui_theme.c */
   #define LV_LINUX_FBDEV_MMAP 1
 #endif
 
+/* Squircle corners double the corner profiles in use (inner and outer
+ * borders, shadows); a larger cache keeps them from being rebuilt. */
+#define LV_DRAW_SW_CIRCLE_CACHE_SIZE 8
+
 #endif /* LV_CONF_H */
