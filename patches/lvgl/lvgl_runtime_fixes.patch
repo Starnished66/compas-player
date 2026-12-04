@@ -55,10 +55,46 @@ index e5f33d4..09cacbd 100644
          {0, 0},
          {w, 0},
 diff --git a/src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.c b/src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.c
-index a2bcacd..741a75d 100644
+index a2bcacd..1453650 100644
 --- a/src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.c
 +++ b/src/draw/sw/blend/lv_draw_sw_blend_to_rgb565.c
-@@ -324,14 +324,14 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
+@@ -34,6 +34,18 @@
+  *      TYPEDEFS
+  **********************/
+ 
++/* Pixels are written as uint16_t and also accessed as uint32_t pairs, and mask
++ * bytes are read as uint16_t pairs. may_alias keeps the optimizer from
++ * reordering those accesses under strict aliasing; without it, newer GCC drops
++ * every other pixel of a semi-transparent fill. */
++#if defined(__GNUC__) || defined(__clang__)
++typedef uint32_t __attribute__((may_alias)) rgb565_u32_alias_t;
++typedef uint16_t __attribute__((may_alias)) rgb565_u16_alias_t;
++#else
++typedef uint32_t rgb565_u32_alias_t;
++typedef uint16_t rgb565_u16_alias_t;
++#endif
++
+ /**********************
+  *  STATIC PROTOTYPES
+  **********************/
+@@ -282,14 +294,14 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
+         if(LV_RESULT_INVALID == LV_DRAW_SW_COLOR_BLEND_TO_RGB565(dsc)) {
+             for(y = 0; y < h; y++) {
+                 uint16_t * dest_end_final = dest_buf_u16 + w;
+-                uint32_t * dest_end_mid = (uint32_t *)((uint16_t *) dest_buf_u16 + ((w - 1) & ~(0xF)));
++                rgb565_u32_alias_t * dest_end_mid = (rgb565_u32_alias_t *)((uint16_t *) dest_buf_u16 + ((w - 1) & ~(0xF)));
+                 if((lv_uintptr_t)&dest_buf_u16[0] & 0x3) {
+                     dest_buf_u16[0] = color16;
+                     dest_buf_u16++;
+                 }
+ 
+                 uint32_t c32 = (uint32_t)color16 + ((uint32_t)color16 << 16);
+-                uint32_t * dest32 = (uint32_t *)dest_buf_u16;
++                rgb565_u32_alias_t * dest32 = (rgb565_u32_alias_t *)dest_buf_u16;
+                 while(dest32 < dest_end_mid) {
+                     dest32[0] = c32;
+                     dest32[1] = c32;
+@@ -324,24 +336,24 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
              for(y = 0; y < h; y++) {
                  x = 0;
                  if((lv_uintptr_t)&dest_buf_u16[0] & 0x3) {
@@ -75,8 +111,11 @@ index a2bcacd..741a75d 100644
 +                        dest_buf_u16[x + 1] = lv_color_16_16_mix_internal(color16, dest_buf_u16[x + 1], opa);
                      }
                      else {
-                         volatile uint32_t * dest32 = (uint32_t *)&dest_buf_u16[x];
-@@ -341,7 +341,7 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
+-                        volatile uint32_t * dest32 = (uint32_t *)&dest_buf_u16[x];
++                        volatile rgb565_u32_alias_t * dest32 = (volatile rgb565_u32_alias_t *)&dest_buf_u16[x];
+                         if(last_dest32_color == *dest32) {
+                             *dest32 = last_res32_color;
+                         }
                          else {
                              last_dest32_color =  *dest32;
  
@@ -85,7 +124,7 @@ index a2bcacd..741a75d 100644
                              dest_buf_u16[x + 1] = dest_buf_u16[x];
  
                              last_res32_color = *dest32;
-@@ -350,7 +350,7 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
+@@ -350,7 +362,7 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
                  }
  
                  for(; x < w ; x++) {
@@ -94,7 +133,7 @@ index a2bcacd..741a75d 100644
                  }
                  dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
              }
-@@ -362,7 +362,7 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
+@@ -362,24 +374,24 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
              for(y = 0; y < h; y++) {
                  x = 0;
                  if((lv_uintptr_t)(mask) & 0x1) {
@@ -103,7 +142,11 @@ index a2bcacd..741a75d 100644
                      x++;
                  }
  
-@@ -373,13 +373,13 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
+                 for(; x <= w - 2; x += 2) {
+-                    uint16_t mask16 = *((uint16_t *)&mask[x]);
++                    uint16_t mask16 = *((const rgb565_u16_alias_t *)&mask[x]);
+                     if(mask16 == 0xFFFF) {
+                         dest_buf_u16[x + 0] = color16;
                          dest_buf_u16[x + 1] = color16;
                      }
                      else if(mask16 != 0) {
@@ -120,7 +163,7 @@ index a2bcacd..741a75d 100644
                  }
                  dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
                  mask += mask_stride;
-@@ -391,7 +391,7 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
+@@ -391,7 +403,7 @@ void LV_ATTRIBUTE_FAST_MEM lv_draw_sw_blend_color_to_rgb565(lv_draw_sw_blend_fil
          if(LV_RESULT_INVALID == LV_DRAW_SW_COLOR_BLEND_TO_RGB565_MIX_MASK_OPA(dsc)) {
              for(y = 0; y < h; y++) {
                  for(x = 0; x < w; x++) {
@@ -129,7 +172,7 @@ index a2bcacd..741a75d 100644
                  }
                  dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
                  mask += mask_stride;
-@@ -558,13 +558,13 @@ static void LV_ATTRIBUTE_FAST_MEM i1_image_blend(lv_draw_sw_blend_image_dsc_t *
+@@ -558,13 +570,13 @@ static void LV_ATTRIBUTE_FAST_MEM i1_image_blend(lv_draw_sw_blend_image_dsc_t *
                      dest_buf_u16[dest_x] = res;
                  }
                  else if(mask_buf == NULL && opa < LV_OPA_MAX) {
@@ -146,7 +189,7 @@ index a2bcacd..741a75d 100644
                  }
              }
  
-@@ -677,14 +677,14 @@ static void LV_ATTRIBUTE_FAST_MEM al88_image_blend(lv_draw_sw_blend_image_dsc_t
+@@ -677,14 +689,14 @@ static void LV_ATTRIBUTE_FAST_MEM al88_image_blend(lv_draw_sw_blend_image_dsc_t
                          return;
                  }
                  if(mask_buf == NULL && opa >= LV_OPA_MAX) {
@@ -165,7 +208,7 @@ index a2bcacd..741a75d 100644
                                                                                                                src_buf_al88[src_x].alpha));
                  }
              }
-@@ -801,11 +801,11 @@ static void LV_ATTRIBUTE_FAST_MEM l8_image_blend(lv_draw_sw_blend_image_dsc_t *
+@@ -801,11 +813,11 @@ static void LV_ATTRIBUTE_FAST_MEM l8_image_blend(lv_draw_sw_blend_image_dsc_t *
                      dest_buf_u16[dest_x] = res;
                  }
                  else if(mask_buf == NULL && opa < LV_OPA_MAX) {
@@ -180,7 +223,7 @@ index a2bcacd..741a75d 100644
                  }
              }
  
-@@ -848,7 +848,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_image_blend(lv_draw_sw_blend_image_dsc_
+@@ -848,7 +860,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_image_blend(lv_draw_sw_blend_image_dsc_
              if(LV_RESULT_INVALID == LV_DRAW_SW_RGB565_BLEND_NORMAL_TO_RGB565_WITH_OPA(dsc)) {
                  for(y = 0; y < h; y++) {
                      for(x = 0; x < w; x++) {
@@ -189,7 +232,7 @@ index a2bcacd..741a75d 100644
                      }
                      dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
                      src_buf_u16 = drawbuf_next_row(src_buf_u16, src_stride);
-@@ -859,7 +859,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_image_blend(lv_draw_sw_blend_image_dsc_
+@@ -859,7 +871,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_image_blend(lv_draw_sw_blend_image_dsc_
              if(LV_RESULT_INVALID == LV_DRAW_SW_RGB565_BLEND_NORMAL_TO_RGB565_WITH_MASK(dsc)) {
                  for(y = 0; y < h; y++) {
                      for(x = 0; x < w; x++) {
@@ -198,7 +241,7 @@ index a2bcacd..741a75d 100644
                      }
                      dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
                      src_buf_u16 = drawbuf_next_row(src_buf_u16, src_stride);
-@@ -871,7 +871,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_image_blend(lv_draw_sw_blend_image_dsc_
+@@ -871,7 +883,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_image_blend(lv_draw_sw_blend_image_dsc_
              if(LV_RESULT_INVALID == LV_DRAW_SW_RGB565_BLEND_NORMAL_TO_RGB565_MIX_MASK_OPA(dsc)) {
                  for(y = 0; y < h; y++) {
                      for(x = 0; x < w; x++) {
@@ -207,7 +250,7 @@ index a2bcacd..741a75d 100644
                      }
                      dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
                      src_buf_u16 = drawbuf_next_row(src_buf_u16, src_stride);
-@@ -916,11 +916,11 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_image_blend(lv_draw_sw_blend_image_dsc_
+@@ -916,11 +928,11 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_image_blend(lv_draw_sw_blend_image_dsc_
                  }
  
                  if(mask_buf == NULL) {
@@ -222,7 +265,7 @@ index a2bcacd..741a75d 100644
                  }
              }
  
-@@ -963,7 +963,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_swapped_image_blend(lv_draw_sw_blend_im
+@@ -963,7 +975,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_swapped_image_blend(lv_draw_sw_blend_im
              if(LV_RESULT_INVALID == LV_DRAW_SW_RGB565_SWAPPED_BLEND_NORMAL_TO_RGB565_WITH_OPA(dsc)) {
                  for(y = 0; y < h; y++) {
                      for(x = 0; x < w; x++) {
@@ -231,7 +274,7 @@ index a2bcacd..741a75d 100644
                      }
                      dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
                      src_buf_u16 = drawbuf_next_row(src_buf_u16, src_stride);
-@@ -974,7 +974,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_swapped_image_blend(lv_draw_sw_blend_im
+@@ -974,7 +986,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_swapped_image_blend(lv_draw_sw_blend_im
              if(LV_RESULT_INVALID == LV_DRAW_SW_RGB565_SWAPPED_BLEND_NORMAL_TO_RGB565_WITH_MASK(dsc)) {
                  for(y = 0; y < h; y++) {
                      for(x = 0; x < w; x++) {
@@ -240,7 +283,7 @@ index a2bcacd..741a75d 100644
                      }
                      dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
                      src_buf_u16 = drawbuf_next_row(src_buf_u16, src_stride);
-@@ -986,7 +986,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_swapped_image_blend(lv_draw_sw_blend_im
+@@ -986,7 +998,7 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_swapped_image_blend(lv_draw_sw_blend_im
              if(LV_RESULT_INVALID == LV_DRAW_SW_RGB565_SWAPPED_BLEND_NORMAL_TO_RGB565_MIX_MASK_OPA(dsc)) {
                  for(y = 0; y < h; y++) {
                      for(x = 0; x < w; x++) {
@@ -249,7 +292,7 @@ index a2bcacd..741a75d 100644
                      }
                      dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
                      src_buf_u16 = drawbuf_next_row(src_buf_u16, src_stride);
-@@ -1036,11 +1036,11 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_swapped_image_blend(lv_draw_sw_blend_im
+@@ -1036,11 +1048,11 @@ static void LV_ATTRIBUTE_FAST_MEM rgb565_swapped_image_blend(lv_draw_sw_blend_im
                  }
  
                  if(mask_buf == NULL) {
@@ -264,7 +307,7 @@ index a2bcacd..741a75d 100644
                  }
              }
  
-@@ -1153,11 +1153,11 @@ static void LV_ATTRIBUTE_FAST_MEM rgb888_image_blend(lv_draw_sw_blend_image_dsc_
+@@ -1153,11 +1165,11 @@ static void LV_ATTRIBUTE_FAST_MEM rgb888_image_blend(lv_draw_sw_blend_image_dsc_
                  }
  
                  if(mask_buf == NULL) {
@@ -279,7 +322,7 @@ index a2bcacd..741a75d 100644
                  }
              }
              dest_buf_u16 = drawbuf_next_row(dest_buf_u16, dest_stride);
-@@ -1271,14 +1271,14 @@ static void LV_ATTRIBUTE_FAST_MEM argb8888_image_blend(lv_draw_sw_blend_image_ds
+@@ -1271,14 +1283,14 @@ static void LV_ATTRIBUTE_FAST_MEM argb8888_image_blend(lv_draw_sw_blend_image_ds
                  }
  
                  if(mask_buf == NULL && opa >= LV_OPA_MAX) {
@@ -298,7 +341,7 @@ index a2bcacd..741a75d 100644
                                                                                                                src_buf_u8[src_x + 3]));
                  }
              }
-@@ -1437,17 +1437,17 @@ static void LV_ATTRIBUTE_FAST_MEM argb8888_premultiplied_image_blend(lv_draw_sw_
+@@ -1437,17 +1449,17 @@ static void LV_ATTRIBUTE_FAST_MEM argb8888_premultiplied_image_blend(lv_draw_sw_
  
                  if(mask_buf == NULL && opa >= LV_OPA_MAX) {
                      /* Blending premultiplied ARGB8888 to RGB565 with no mask and full opacity */
