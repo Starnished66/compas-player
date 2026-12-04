@@ -211,7 +211,7 @@ lv_obj_t * build_header_refresh_action(lv_obj_t * scr, lv_event_cb_t click_cb) {
     /* Match the shared header controls' large touch target; keep the glyph
      * centered so this remains easy to hit on a small display. */
     lv_obj_t * button = header_button_create(scr, LV_ALIGN_TOP_RIGHT, click_cb);
-    align_screen_header_action(button, V1_SCALE_PX(20));
+    align_screen_header_action(button, 0);
 
     const char * breeze = asset_path_plain("titlebar/breeze_refresh.png");
     if (breeze && access(breeze, R_OK) == 0) {

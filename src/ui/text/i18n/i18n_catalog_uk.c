@@ -47,6 +47,7 @@ const i18n_entry_t i18n_entries_uk[] = {
     {"About play through", (const char * const[]){"Про наскрізне відтворення"}, 1},
     {"Accent Options", (const char * const[]){"Параметри акцентного кольору"}, 1},
     {"Accent color", (const char * const[]){"Акцентний колір"}, 1},
+    {"Active", (const char * const[]){"Використовується"}, 1},
     {"Add .txt files to the Books folder, then refresh the library.", (const char * const[]){"Додайте файли .txt до папки Books, а потім оновіть бібліотеку."}, 1},
     {"Add a random song to queue", (const char * const[]){"Додати випадкову композицію до черги"}, 1},
     {"Add album to queue", (const char * const[]){"Додати альбом до черги"}, 1},

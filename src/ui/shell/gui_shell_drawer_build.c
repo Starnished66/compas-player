@@ -292,6 +292,7 @@ static void quick_drawer_build_toggle_icons(void) {
         lv_obj_align(icon, LV_ALIGN_TOP_LEFT, quick_drawer_toggle_icon_x(quick_drawer_toggle_column_x(i, 4)),
                      quick_drawer_row1_top());
         lv_obj_add_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_style(icon, &icon_press_style, LV_STATE_PRESSED);
         lv_obj_add_event_cb(icon, quick_drawer_row1[i].click_cb, quick_drawer_row1[i].click_code, NULL);
         lv_obj_add_event_cb(icon, quick_drawer_row1[i].long_press_cb, LV_EVENT_LONG_PRESSED, NULL);
         if (quick_drawer_row1[i].pressed_cb)

@@ -743,6 +743,10 @@ static void compact_list_update_window(lv_obj_t * list, compact_list_virtual_dat
         lv_obj_t * trailing = data->trailing_images[slot];
         if (trailing_asset && trailing_asset[0]) {
             lv_idem_image_set_src(trailing, compact_trailing_src(trailing_asset));
+            /* The stock menu icon sits quieter than action icons; write only on change. */
+            lv_opa_t trailing_opa = strcmp(trailing_asset, "navigation/more.png") == 0 ? LV_OPA_70 : LV_OPA_COVER;
+            if (lv_obj_get_style_image_opa(trailing, LV_PART_MAIN) != trailing_opa)
+                lv_obj_set_style_image_opa(trailing, trailing_opa, 0);
             /* Known width, no layout pass: this runs for every row while scrolling. */
             int32_t trailing_w = lv_image_get_src_width(trailing);
 #if defined(BOARD_TEMPOTEC_V1)

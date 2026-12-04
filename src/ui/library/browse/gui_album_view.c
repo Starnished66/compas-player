@@ -190,7 +190,7 @@ static void build_info(gui_album_view_t * v, lv_obj_t * top, const gui_album_vie
     text_label(v->info, p->album && p->album[0] ? p->album : TR("Unknown album"),
                GUI_FONT_ROLE_TITLE, &style_theme_text_primary, v->info_w, 2);
     if (p->artist && p->artist[0])
-        text_label(v->info, p->artist, GUI_FONT_ROLE_ROW, gui_theme_accent_style(), v->info_w, 1);
+        text_label(v->info, p->artist, GUI_FONT_ROLE_ROW, &style_theme_text_primary, v->info_w, 1);
     if (p->meta && p->meta[0])
         text_label(v->info, p->meta, GUI_FONT_ROLE_BODY, &style_theme_text_muted, v->info_w, 1);
     lv_obj_t * spacer = plain(v->info);

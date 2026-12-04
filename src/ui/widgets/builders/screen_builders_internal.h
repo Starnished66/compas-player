@@ -11,7 +11,7 @@ void compact_list_refresh_font_layout(lv_obj_t * list);
 
 /* Private bridges between the screen_builders*.c files. */
 /* The hairline frame of Breeze cards: tiles, rows and popup surfaces. */
-#define ICON_GRID_TILE_BORDER BOARD_SCALE_PX(2)
+#define ICON_GRID_TILE_BORDER BOARD_SCALE_PX_MIN(1, 1)
 /* An image scaled to a target size inside a sized wrapper (rows, icon tiles).
  * `prescaled` uses a ready-scaled copy of a stock PNG when one exists. */
 lv_obj_t * scaled_icon_create(lv_obj_t * parent, const char * src, int32_t target_px,

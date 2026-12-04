@@ -47,6 +47,7 @@ const i18n_entry_t i18n_entries_nl[] = {
     {"About play through", (const char * const[]){"Over Doorblijven spelen"}, 1},
     {"Accent Options", (const char * const[]){"Accentkleuropties"}, 1},
     {"Accent color", (const char * const[]){"Accentkleur"}, 1},
+    {"Active", (const char * const[]){"Actief"}, 1},
     {"Add .txt files to the Books folder, then refresh the library.", (const char * const[]){"Voeg .txt-bestanden toe aan de map Books en werk daarna de bibliotheek bij."}, 1},
     {"Add a random song to queue", (const char * const[]){"Willekeurig nummer aan wachtrij toevoegen"}, 1},
     {"Add album to queue", (const char * const[]){"Album aan wachtrij toevoegen"}, 1},

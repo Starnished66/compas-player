@@ -47,6 +47,7 @@ const i18n_entry_t i18n_entries_ja[] = {
     {"About play through", (const char * const[]){"連続再生について"}, 1},
     {"Accent Options", (const char * const[]){"アクセント設定"}, 1},
     {"Accent color", (const char * const[]){"アクセントカラー"}, 1},
+    {"Active", (const char * const[]){"使用中"}, 1},
     {"Add .txt files to the Books folder, then refresh the library.", (const char * const[]){"Booksフォルダーに.txtファイルを追加し、ライブラリを更新してください。"}, 1},
     {"Add a random song to queue", (const char * const[]){"ランダムな曲をキューに追加"}, 1},
     {"Add album to queue", (const char * const[]){"アルバムをキューに追加"}, 1},

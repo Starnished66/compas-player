@@ -28,7 +28,14 @@ static void icon_tile_place_caption(lv_obj_t * img_wrap, lv_obj_t * label, int32
                                     int32_t available_h) {
     bool one_line = lv_label_get_long_mode(label) == LV_LABEL_LONG_SCROLL_CIRCULAR;
     int32_t line_h = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_BODY));
-    int32_t label_h = one_line ? line_h : line_h * 2;
+    int32_t label_h = line_h;
+    if (!one_line) {
+        /* A caption that fits on one line does not reserve the second. */
+        lv_point_t text_size;
+        lv_text_get_size(&text_size, lv_label_get_text(label), gui_theme_font(GUI_FONT_ROLE_BODY), 0, 0,
+                         lv_obj_get_content_width(lv_obj_get_parent(label)), LV_TEXT_FLAG_NONE);
+        label_h = LV_CLAMP(line_h, text_size.y, line_h * 2);
+    }
     int32_t label_gap = one_line ? BOARD_SCALE_PX(12) : ICON_GRID_ICON_LABEL_GAP;
     int32_t content_h = icon_h + label_gap + label_h;
     int32_t top = (available_h - content_h) / 2;

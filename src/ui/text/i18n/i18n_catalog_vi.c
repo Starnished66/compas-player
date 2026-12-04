@@ -47,6 +47,7 @@ const i18n_entry_t i18n_entries_vi[] = {
     {"About play through", (const char * const[]){"Giới thiệu Phát nối tiếp"}, 1},
     {"Accent Options", (const char * const[]){"Tùy chọn màu nhấn"}, 1},
     {"Accent color", (const char * const[]){"Màu nhấn"}, 1},
+    {"Active", (const char * const[]){"Đang dùng"}, 1},
     {"Add .txt files to the Books folder, then refresh the library.", (const char * const[]){"Thêm tệp .txt vào thư mục Books, sau đó làm mới thư viện."}, 1},
     {"Add a random song to queue", (const char * const[]){"Thêm ngẫu nhiên một bài hát vào hàng đợi"}, 1},
     {"Add album to queue", (const char * const[]){"Thêm album vào hàng đợi"}, 1},

@@ -226,15 +226,18 @@ lv_obj_t * add_pill_row_base(lv_obj_t * parent, const char * label_text) {
 lv_obj_t * add_pill_summary_label(lv_obj_t * row) {
     lv_obj_update_layout(row);
     lv_obj_t * title = lv_obj_get_child(row, 0);
-    lv_obj_align(title, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(24), -BOARD_SCALE_PX(16));
+    /* Title and summary centred as one group around the row's middle. */
+    const int32_t body_h = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_BODY));
+    const int32_t sub_h = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT));
+    const int32_t gap = BOARD_SCALE_PX(4);
+    lv_obj_align(title, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(24), -(gap + sub_h) / 2);
     lv_obj_t * label = lv_label_create(row);
     lv_obj_add_style(label, &style_theme_text_muted, 0);
     lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
     lv_obj_set_width(label, lv_obj_get_width(row) - BOARD_SCALE_PX(84));
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-    lv_obj_align(label, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(24), BOARD_SCALE_PX(20));
-    int32_t needed = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_BODY)) +
-                     lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)) + BOARD_SCALE_PX(48);
+    lv_obj_align(label, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(24), (body_h + gap) / 2);
+    int32_t needed = LV_MAX(ui_list_row_height(), body_h + sub_h + gap + BOARD_SCALE_PX(32));
     if (lv_obj_get_height(row) < needed) lv_obj_set_height(row, needed);
     return label;
 }

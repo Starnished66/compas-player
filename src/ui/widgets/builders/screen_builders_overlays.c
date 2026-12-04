@@ -360,7 +360,7 @@ lv_obj_t * build_popup_surface(lv_event_cb_t backdrop_cb, lv_obj_t ** out_backdr
 void style_popup_action_row(lv_obj_t * row) {
     lv_obj_set_width(row, lv_pct(100));
     lv_obj_set_height(row, LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(row, BOARD_SCALE_PX(88), 0);
+    lv_obj_set_style_min_height(row, BOARD_SCALE_PX(76), 0);
     lv_obj_set_style_pad_all(row, BOARD_SCALE_PX(14), 0);
     lv_obj_add_style(row, &pill_row_bg_style, 0);
     lv_obj_set_style_radius(row, BOARD_SCALE_PX(12), 0);

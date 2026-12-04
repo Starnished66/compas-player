@@ -1256,7 +1256,7 @@ static lv_obj_t * build_qwerty_keyboard(lv_obj_t * parent) {
     lv_obj_add_style(kb, gui_theme_accent_outline_style(), LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_add_style(kb, &style_theme_text_primary, LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_set_style_bg_opa(kb, LV_OPA_COVER, LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_border_width(kb, BOARD_SCALE_PX(3), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_border_width(kb, BOARD_SCALE_PX(2), LV_PART_ITEMS | LV_STATE_CHECKED);
 
     lv_obj_t * overlay = lv_obj_create(parent);
     text_entry_variant_overlay = overlay;
@@ -1546,6 +1546,13 @@ static lv_obj_t * build_text_entry_screen(void) {
     text_entry_textarea = lv_textarea_create(scr);
     /* Configure font based on active theme role to respect user font settings. */
     lv_obj_set_style_text_font(text_entry_textarea, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
+    /* Themed field: opaque card fill with its frame colour, primary text and caret. */
+    lv_obj_add_style(text_entry_textarea, &style_theme_card_bg, 0);
+    lv_obj_add_style(text_entry_textarea, &style_theme_text_primary, 0);
+    lv_obj_add_style(text_entry_textarea, &style_theme_text_primary, LV_PART_CURSOR);
+    lv_obj_set_style_bg_opa(text_entry_textarea, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(text_entry_textarea, BOARD_SCALE_PX(12), 0);
+    lv_obj_set_style_border_width(text_entry_textarea, BOARD_SCALE_PX(2), 0);
     lv_obj_set_size(text_entry_textarea, lv_pct(78), text_entry_field_height());
     lv_obj_align(text_entry_textarea, LV_ALIGN_TOP_MID, 0, STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT + 8);
     lv_textarea_set_one_line(text_entry_textarea, true);

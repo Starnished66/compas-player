@@ -47,6 +47,7 @@ const i18n_entry_t i18n_entries_fi[] = {
     {"About play through", (const char * const[]){"Tietoja jatkuvasta toistosta"}, 1},
     {"Accent Options", (const char * const[]){"Korostusvärin asetukset"}, 1},
     {"Accent color", (const char * const[]){"Korostusväri"}, 1},
+    {"Active", (const char * const[]){"Käytössä"}, 1},
     {"Add .txt files to the Books folder, then refresh the library.", (const char * const[]){"Lisää .txt-tiedostot Kirjat-kansioon ja päivitä sitten kirjasto."}, 1},
     {"Add a random song to queue", (const char * const[]){"Lisää satunnainen kappale jonoon"}, 1},
     {"Add album to queue", (const char * const[]){"Lisää albumi jonoon"}, 1},

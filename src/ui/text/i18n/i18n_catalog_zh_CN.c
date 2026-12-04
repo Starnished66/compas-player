@@ -47,6 +47,7 @@ const i18n_entry_t i18n_entries_zh_CN[] = {
     {"About play through", (const char * const[]){"关于连续播放"}, 1},
     {"Accent Options", (const char * const[]){"强调色选项"}, 1},
     {"Accent color", (const char * const[]){"强调色"}, 1},
+    {"Active", (const char * const[]){"使用中"}, 1},
     {"Add .txt files to the Books folder, then refresh the library.", (const char * const[]){"将 .txt 文件放入 Books 文件夹，然后刷新媒体库。"}, 1},
     {"Add a random song to queue", (const char * const[]){"添加随机歌曲到队列"}, 1},
     {"Add album to queue", (const char * const[]){"将专辑加入队列"}, 1},

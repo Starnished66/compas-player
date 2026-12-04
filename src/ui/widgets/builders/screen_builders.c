@@ -754,7 +754,7 @@ lv_obj_t * build_music_list_row(lv_obj_t * parent, const char * title, const cha
     else lv_label_set_text(primary, title ? title : "");
 
     lv_obj_t * secondary = music_row_label(row, &style_theme_text_muted,
-                                           gui_theme_font(GUI_FONT_ROLE_BODY), label_width);
+                                           gui_theme_font(GUI_FONT_ROLE_SUBTEXT), label_width);
     lv_label_set_text(secondary, subtitle ? subtitle : "");
     if (!subtitle || !subtitle[0]) lv_obj_add_flag(secondary, LV_OBJ_FLAG_HIDDEN);
     layout_music_list_row(row);

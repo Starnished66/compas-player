@@ -1096,7 +1096,6 @@ void library_search_register(search_binding_id_t id, const library_search_config
     lv_obj_set_pos(bar, 0, SEARCH_BAR_Y);
     lv_obj_add_style(bar, &style_theme_screen_bg, 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_image_src(bar, asset_path("sub_back/bg_search.png"), 0);
     lv_obj_set_style_border_width(bar, 0, 0);
     /* lv_obj_create() pulls in the default theme's "card" style, which sets
      * pad_all to a nonzero default -- every lv_obj_set_pos() below for this
@@ -1111,6 +1110,7 @@ void library_search_register(search_binding_id_t id, const library_search_config
 
     lv_obj_t * close_btn = lv_image_create(bar);
     lv_image_set_src(close_btn, asset_path("sub_back/close.png"));
+    lv_obj_add_style(close_btn, &style_theme_text_primary, 0);
     lv_obj_set_size(close_btn, SEARCH_BAR_CLOSE_SIZE, SEARCH_BAR_CLOSE_SIZE);
     lv_image_set_inner_align(close_btn, LV_IMAGE_ALIGN_CONTAIN);
     lv_obj_align(close_btn, LV_ALIGN_RIGHT_MID, -SEARCH_BAR_EDGE_INSET, 0);

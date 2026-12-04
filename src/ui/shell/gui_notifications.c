@@ -323,6 +323,7 @@ lv_obj_t * build_menu_popup(const menu_popup_row_t * rows, int row_count, lv_eve
     lv_obj_set_style_border_width(body, 0, 0);
     lv_obj_set_style_radius(body, 0, 0);
     lv_obj_set_style_pad_all(body, 0, 0);
+    lv_obj_set_style_pad_right(body, BOARD_SCALE_PX(8), 0); /* scrollbar gutter beside the action cards */
     int32_t popup_border = lv_obj_get_style_border_width(popup, LV_PART_MAIN);
     int32_t popup_pad = lv_obj_get_style_pad_top(popup, LV_PART_MAIN);
     lv_obj_set_style_max_height(body,

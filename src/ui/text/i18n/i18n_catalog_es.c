@@ -47,6 +47,7 @@ const i18n_entry_t i18n_entries_es[] = {
     {"About play through", (const char * const[]){"Acerca de Reproducción continua"}, 1},
     {"Accent Options", (const char * const[]){"Opciones del color de acento"}, 1},
     {"Accent color", (const char * const[]){"Color de acento"}, 1},
+    {"Active", (const char * const[]){"Activo"}, 1},
     {"Add .txt files to the Books folder, then refresh the library.", (const char * const[]){"Agrega archivos .txt a la carpeta Libros y refresca la biblioteca."}, 1},
     {"Add a random song to queue", (const char * const[]){"Agregar una canción al azar a la cola"}, 1},
     {"Add album to queue", (const char * const[]){"Agregar álbum a la cola"}, 1},

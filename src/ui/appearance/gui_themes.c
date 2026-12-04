@@ -1394,6 +1394,15 @@ static void populate_theme_picker_grid(lv_obj_t * list) {
             }
         }
 
+        if (is_selected) {
+            lv_obj_t * active = lv_label_create(card);
+            lv_label_set_text(active, TR("Active"));
+            lv_obj_add_style(active, &style_theme_text_muted, 0);
+            lv_obj_set_style_text_font(active, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+            lv_obj_set_style_text_align(active, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_width(active, lv_pct(100));
+        }
+
         lv_obj_set_style_radius(card, BOARD_SCALE_PX(10), 0);
         lv_obj_set_style_outline_width(card, is_selected ? BOARD_SCALE_PX(2) : 0, 0);
         lv_obj_set_style_outline_color(card, accent_lv_color(), 0);
