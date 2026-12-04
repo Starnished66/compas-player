@@ -319,7 +319,7 @@ static void create_info(page_t * p, lv_obj_t * top, int32_t info_w) {
     lv_obj_set_style_pad_row(info, BOARD_SCALE_PX(4), 0);
     lv_obj_set_flex_flow(info, LV_FLEX_FLOW_COLUMN);
     p->name_label = text_label(info, p->name, GUI_FONT_ROLE_TITLE, &style_theme_text_primary, info_w, 2);
-    p->counts_label = text_label(info, "", GUI_FONT_ROLE_BODY, gui_theme_accent_style(), info_w, 2);
+    p->counts_label = text_label(info, "", GUI_FONT_ROLE_BODY, &style_theme_text_muted, info_w, 2);
     p->genre_label = text_label(info, "", GUI_FONT_ROLE_BODY, &style_theme_text_muted, info_w, 1);
     lv_obj_add_flag(p->genre_label, LV_OBJ_FLAG_HIDDEN);
     p->chips = plain(info);
@@ -343,14 +343,14 @@ static void create_songs_labels(page_t * p, lv_obj_t * row, int32_t row_w, int32
     lv_obj_align(title, LV_ALIGN_LEFT_MID, title_x, 0);
     lv_point_t title_size;
     lv_text_get_size(&title_size, TR("Songs"), row_font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    p->songs_all_w = row_w - pad - (title_x + title_size.x + BOARD_SCALE_PX(12));
+    p->songs_all_w = row_w - BOARD_SCALE_PX(56) - (title_x + title_size.x + BOARD_SCALE_PX(12));
     p->songs_all_label = lv_label_create(row);
     lv_obj_add_style(p->songs_all_label, &style_theme_text_muted, 0);
-    lv_obj_set_style_text_font(p->songs_all_label, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
+    lv_obj_set_style_text_font(p->songs_all_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
     lv_obj_set_style_text_align(p->songs_all_label, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(p->songs_all_label, LV_LABEL_LONG_DOT);
     lv_obj_set_width(p->songs_all_label, p->songs_all_w > 0 ? p->songs_all_w : 0);
-    lv_obj_align(p->songs_all_label, LV_ALIGN_RIGHT_MID, -pad, 0);
+    lv_obj_align(p->songs_all_label, LV_ALIGN_RIGHT_MID, -BOARD_SCALE_PX(56), 0);
     lv_obj_remove_flag(title, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(p->songs_all_label, LV_OBJ_FLAG_CLICKABLE);
 }
@@ -375,6 +375,7 @@ static void create_songs_row(page_t * p, int32_t row_w) {
     lv_obj_align(icon, LV_ALIGN_LEFT_MID, pad, 0);
     lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
     create_songs_labels(p, row, row_w, pad, row_font);
+    build_navigation_chevron(row, BOARD_SCALE_PX(20), false, 0);
 }
 
 static void create_header(page_t * p) {
@@ -400,8 +401,8 @@ static void create_header(page_t * p) {
 
         create_songs_row(p, row_w);
     }
-    lv_obj_t * section = text_label(p->root, TR("Albums"), GUI_FONT_ROLE_BODY, &style_theme_text_muted, row_w, 1);
-    lv_obj_set_style_pad_left(section, BOARD_SCALE_PX(8), 0);
+    lv_obj_t * section = add_section_header(p->root, TR("Albums"));
+    lv_obj_set_style_pad_top(section, 0, 0);
     lv_obj_set_width(section, row_w);
 }
 
@@ -418,12 +419,10 @@ static void apply_params(page_t * p) {
     if (p->songs_all_label) {
         /* Long translations collide with the row's title: fall back to the bare count. */
         snprintf(text, sizeof(text), TR_N("All %d song", "All %d songs", p->params.songs), p->params.songs);
-        len = strlen(text);
-        snprintf(text + len, sizeof(text) - len, "  " LV_SYMBOL_RIGHT);
         lv_point_t size;
-        lv_text_get_size(&size, text, gui_theme_font(GUI_FONT_ROLE_BODY), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        lv_text_get_size(&size, text, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
         if (size.x > p->songs_all_w)
-            snprintf(text, sizeof(text), "%d  " LV_SYMBOL_RIGHT, p->params.songs);
+            snprintf(text, sizeof(text), "%d", p->params.songs);
         lv_label_set_text(p->songs_all_label, text);
     }
 }

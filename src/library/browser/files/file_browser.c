@@ -182,9 +182,9 @@ static void set_path_label(file_browser_t *fb) {
     }
 
     if (relative && !*relative) {
-        snprintf(friendly, sizeof(friendly), "%s/", fb->root_label);
+        snprintf(friendly, sizeof(friendly), "%s", fb->root_label);
     } else if (relative) {
-        snprintf(friendly, sizeof(friendly), "%s/%.*s", fb->root_label,
+        snprintf(friendly, sizeof(friendly), "%s / %.*s", fb->root_label,
                  (int)(current_len - (size_t)(relative - current)), relative);
     } else {
         snprintf(friendly, sizeof(friendly), "%.*s", (int)current_len, current);
@@ -1730,13 +1730,14 @@ file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
     lv_obj_add_event_cb(parent, browser_screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, fb);
 
     fb->path_label = lv_label_create(parent);
-    lv_obj_set_style_text_color(fb->path_label, lv_color_make(180, 180, 180), 0);
+    lv_obj_add_style(fb->path_label, &style_theme_text_muted, 0);
     lv_obj_set_width(fb->path_label, lv_display_get_horizontal_resolution(lv_display_get_default()) -
-                                     BOARD_SCALE_PX(20));
+                                     BOARD_SCALE_PX(68));
     lv_label_set_long_mode(fb->path_label, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(fb->path_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
     lv_obj_set_height(fb->path_label, lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)));
-    lv_obj_align(fb->path_label, LV_ALIGN_TOP_LEFT, 10, STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT + 4);
+    lv_obj_align(fb->path_label, LV_ALIGN_TOP_LEFT, BOARD_SCALE_PX(34),
+                 STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT + BOARD_SCALE_PX(4));
     set_path_label(fb);
 
     /* Plain flex-column container, not lv_list -- rows are hand-built pill
@@ -1754,11 +1755,7 @@ file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
     /* Vertical-only scrolling so horizontal back-swipe gestures can escalate
      * to LV_EVENT_GESTURE instead of being consumed as scroll events. */
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(list, BOARD_SCALE_PX(3), LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(list, BOARD_SCALE_PX(2), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(list, LV_OPA_50, LV_PART_SCROLLBAR);
-    lv_obj_add_style(list, gui_theme_accent_style(), LV_PART_SCROLLBAR);
+    screen_builders_configure_content_scrollbar(list);
     /* Clear default theme padding so rows center properly without edge clipping. */
     lv_obj_set_style_pad_all(list, 0, 0);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);

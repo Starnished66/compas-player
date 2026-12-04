@@ -309,7 +309,7 @@ static void picker_build_sliders(color_picker_t * st, lv_obj_t * parent, int32_t
     lv_obj_add_event_cb(row, picker_hex_row_event_cb, LV_EVENT_CLICKED, st);
     gui_card_text(row, TR("Hex code"), GUI_FONT_ROLE_BODY, true);
     st->hex_value = gui_card_text(row, "", GUI_FONT_ROLE_BODY, false);
-    lv_obj_add_style(st->hex_value, gui_theme_accent_style(), 0);
+    lv_obj_add_style(st->hex_value, &style_theme_text_primary, 0);
 
     lv_obj_remove_flag(st->card, LV_OBJ_FLAG_GESTURE_BUBBLE);
     register_swipe_dead_zone(st->card);

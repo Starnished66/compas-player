@@ -359,7 +359,7 @@ void gui_pill_option_row_set_selected(lv_obj_t * row, bool selected) {
     bool standard_row_label = lv_label_get_long_mode(text) == LV_LABEL_LONG_SCROLL_CIRCULAR;
     if (selected) {
         lv_obj_add_style(row, gui_theme_accent_outline_style(), 0);
-        lv_obj_set_style_border_width(row, BOARD_SCALE_PX(3), 0);
+        lv_obj_set_style_border_width(row, BOARD_SCALE_PX_MIN(2, 1), 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
         if (standard_row_label)
             lv_obj_set_width(text, pill_row_default_width() - GUI_TEXT_INSET - BOARD_SCALE_PX(64));
@@ -438,29 +438,25 @@ lv_obj_t * add_section_header(lv_obj_t * parent, const char * text) {
     lv_label_set_text(label, text);
     lv_obj_add_style(label, &style_theme_text_muted, 0);
     lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-#if defined(BOARD_TEMPOTEC_V1)
-    /* Section captions can be longer than the entire narrow display. Give
-     * them the list's content width so LVGL wraps instead of centering a
-     * source-sized label beyond both edges of the viewport. */
+    /* Section captions can be longer than the whole display. Give them the
+     * list's content width so LVGL wraps instead of centering a source-sized
+     * label beyond both edges of the viewport, capped at the row width so a
+     * centered list places the caption text on the rows' text column. */
     lv_obj_set_width(label, lv_pct(100));
+    lv_obj_set_style_max_width(label, LIST_ROW_WIDTH, 0);
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_pad_top(label, BOARD_SCALE_PX(12), 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
     lv_obj_set_style_pad_left(label, BOARD_SCALE_PX(24), 0);
     lv_obj_set_style_pad_right(label, BOARD_SCALE_PX(24), 0);
-#else
-    lv_obj_set_style_pad_top(label, 12, 0);
-    lv_obj_set_style_pad_left(label, BOARD_SCALE_PX(24), 0);
-#endif
+    lv_obj_set_style_pad_top(label, BOARD_SCALE_PX(12), 0);
+    lv_obj_set_style_pad_bottom(label, BOARD_SCALE_PX(4), 0);
     return label;
 }
 
-/* Muted explanatory paragraph that wraps to the full list width. */
+/* Muted explanatory paragraph; every section header already wraps to the
+ * full list width, so this is the same builder under its descriptive name. */
 lv_obj_t * add_wrapped_section_header(lv_obj_t * parent, const char * text) {
-    lv_obj_t * header = add_section_header(parent, text);
-    lv_obj_set_width(header, lv_pct(100));
-    lv_obj_set_style_pad_right(header, BOARD_SCALE_PX(24), 0);
-    lv_label_set_long_mode(header, LV_LABEL_LONG_WRAP);
-    return header;
+    return add_section_header(parent, text);
 }
 
 void configure_cover_card_grid(lv_obj_t * list, int columns) {
@@ -587,7 +583,10 @@ lv_obj_t * add_cover_card(lv_obj_t * list, const char * label,
     lv_obj_add_style(title, &style_theme_text_primary, 0);
     lv_obj_set_style_text_font(title, font, 0);
     lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_size(title, card_w, lv_font_get_line_height(font) * 2);
+    lv_point_t title_size;
+    lv_text_get_size(&title_size, lv_label_get_text(title), font, 0, 0, card_w, LV_TEXT_FLAG_NONE);
+    int32_t title_lines = title_size.y > lv_font_get_line_height(font) ? 2 : 1;
+    lv_obj_set_size(title, card_w, lv_font_get_line_height(font) * title_lines);
     lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     if (on_click) {
         cover_card_event_ctx_t * ctx = lv_malloc(sizeof(*ctx));

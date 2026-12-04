@@ -51,7 +51,12 @@ static void populate_custom_font_screen(void) {
         lv_label_set_text(empty_note, TR("No .ttf fonts found in /Fonts"));
         lv_obj_add_style(empty_note, &style_theme_text_muted, 0);
         lv_obj_set_style_text_font(empty_note, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-        lv_obj_set_style_pad_top(empty_note, 12, 0);
+        lv_obj_set_width(empty_note, lv_pct(100));
+        lv_label_set_long_mode(empty_note, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(empty_note, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_style_pad_left(empty_note, BOARD_SCALE_PX(24), 0);
+        lv_obj_set_style_pad_right(empty_note, BOARD_SCALE_PX(24), 0);
+        lv_obj_set_style_pad_top(empty_note, BOARD_SCALE_PX(12), 0);
     }
 }
 
