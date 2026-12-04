@@ -1,6 +1,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "../../../core/time/monotonic.h"
 #include "../../../core/process/worker_thread.h"
 #include "http_stream.h"
 #include "../../../core/system/logging/debug_log.h"
@@ -15,7 +16,6 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
 
 #define STREAM_RING_CAPACITY (256 * 1024)
@@ -79,12 +79,6 @@ static uint64_t next_stream_id;
 static pthread_mutex_t cancel_mutex = PTHREAD_MUTEX_INITIALIZER;
 static http_stream_t * cancel_streams;
 static uint64_t cancelled_through_generation;
-
-static uint64_t stream_monotonic_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
-}
 
 static void register_cancel_stream(http_stream_t * s) {
     pthread_mutex_lock(&cancel_mutex);
@@ -576,7 +570,7 @@ http_stream_t * http_stream_open(const char * url, bool verify_tls,
     http_cancel_token_init(&s->cancel);
     register_cancel_stream(s);
     response_t r;
-    uint64_t deadline = stream_monotonic_ms() + STREAM_OPEN_TIMEOUT_MS;
+    uint64_t deadline = monotonic_ms() + STREAM_OPEN_TIMEOUT_MS;
     /* First negotiate Range: 0-. Live servers commonly ignore it and still
    * return 200/chunked, preserving the established radio behavior. */
     bool negotiated =
@@ -681,7 +675,7 @@ static bool open_seek_response(http_stream_t *s, uint64_t dest, response_t *cand
     bool if_range_is_etag = if_range && s->etag[0] && if_range == s->etag;
     if (!open_response(s->final_url, s->verify_tls, STREAM_MAX_REDIRECTS, true,
                        dest, if_range, false, &s->cancel,
-                       stream_monotonic_ms() + STREAM_OPEN_TIMEOUT_MS, candidate))
+                       monotonic_ms() + STREAM_OPEN_TIMEOUT_MS, candidate))
         return false;
     if ((candidate->status != 206 || candidate->range_total != s->length ||
          candidate->icy_interval || !candidate->range_valid || candidate->range_start != dest ||

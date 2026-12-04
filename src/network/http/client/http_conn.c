@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #endif
 
+#include "../../../core/time/monotonic.h"
 #include "../../../core/process/worker_thread.h"
 #include "http_conn.h"
 #include "http_client.h" /* for struct http_cancel_token's real definition */
@@ -23,12 +24,6 @@
 #include <sys/types.h>
 #include <netdb.h>
 #include <unistd.h>
-
-static uint64_t monotonic_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) ts.tv_nsec / 1000000ULL;
-}
 
 static bool cancel_requested_conn(struct http_cancel_token * cancel) {
     if (!cancel) return false;
@@ -194,7 +189,7 @@ static int dns_resolve_bounded(const char * host, const char * port, uint32_t ti
 
 static uint32_t conn_remaining_ms(uint32_t requested, uint64_t deadline) {
     if (!deadline) return requested;
-    uint64_t now = monotonic_now_ms();
+    uint64_t now = monotonic_ms();
     if (now >= deadline) return 1;
     uint64_t remaining = deadline - now;
     if (requested && remaining > requested) return requested;
@@ -218,7 +213,7 @@ static http_conn_error_t net_connect_timeout(mbedtls_net_context * ctx, const ch
 
     http_conn_error_t result = HTTP_CONN_ERR_CONNECT;
     for (cur = addr_list; cur != NULL; cur = cur->ai_next) {
-        if (deadline && monotonic_now_ms() >= deadline) { result = HTTP_CONN_ERR_CONNECT_TIMEOUT; break; }
+        if (deadline && monotonic_ms() >= deadline) { result = HTTP_CONN_ERR_CONNECT_TIMEOUT; break; }
         int fd = socket(cur->ai_family, cur->ai_socktype, cur->ai_protocol);
         if (fd < 0) { result = HTTP_CONN_ERR_SOCKET; continue; }
 
@@ -308,7 +303,7 @@ static bool conn_tls_configure(http_conn_t *conn, bool verify_tls) {
 }
 
 static bool conn_tls_handshake(http_conn_t *conn, bool verify_tls, http_conn_error_t *error) {
-    uint64_t deadline = conn->read_timeout_ms ? monotonic_now_ms() + conn->read_timeout_ms : 0;
+    uint64_t deadline = conn->read_timeout_ms ? monotonic_ms() + conn->read_timeout_ms : 0;
     if (conn->deadline_ms && (!deadline || conn->deadline_ms < deadline)) deadline = conn->deadline_ms;
     for (;;) {
         if (!conn_apply_deadline(conn)) { *error = HTTP_CONN_ERR_TLS_HANDSHAKE_TIMEOUT; return false; }
@@ -317,7 +312,7 @@ static bool conn_tls_handshake(http_conn_t *conn, bool verify_tls, http_conn_err
         if (ret == 0) break;
         bool would_block = ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE ||
                            errno == EAGAIN || errno == EWOULDBLOCK;
-        if (ret == MBEDTLS_ERR_SSL_TIMEOUT || (deadline && monotonic_now_ms() >= deadline)) {
+        if (ret == MBEDTLS_ERR_SSL_TIMEOUT || (deadline && monotonic_ms() >= deadline)) {
             *error = HTTP_CONN_ERR_TLS_HANDSHAKE_TIMEOUT;
             return false;
         }
@@ -388,7 +383,7 @@ void http_conn_end_deadline(http_conn_t *conn, uint32_t body_timeout_ms) {
 
 static bool conn_apply_deadline(http_conn_t *conn) {
     if (!conn->deadline_ms) return true;
-    uint64_t now = monotonic_now_ms();
+    uint64_t now = monotonic_ms();
     if (now >= conn->deadline_ms) {
         conn->last_read_timed_out = true;
         errno = ETIMEDOUT;

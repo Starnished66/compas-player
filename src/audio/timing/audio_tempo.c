@@ -2,6 +2,9 @@
 #include "sonic.h"
 #include <math.h>
 #include <stdlib.h>
+
+enum { AUDIO_TEMPO_MAX_BUFFER_FRAMES = 8192 };
+
 struct audio_tempo {
     sonicStream stream;
     float speed;
@@ -26,7 +29,7 @@ void audio_tempo_destroy(audio_tempo_t * t) {
 }
 bool audio_tempo_feed(audio_tempo_t * t, const int16_t * pcm, size_t frames) {
     /* Feed only after draining available output, bounding Sonic's queues. */
-    if (!t || t->flushed || !pcm || frames > 8192 || sonicSamplesAvailable(t->stream) != 0) return false;
+    if (!t || t->flushed || !pcm || frames > AUDIO_TEMPO_MAX_BUFFER_FRAMES || sonicSamplesAvailable(t->stream) != 0) return false;
     if (!sonicWriteShortToStream(t->stream, pcm, (int) frames)) return false;
     t->source_fed += frames;
     return true;
@@ -39,7 +42,7 @@ bool audio_tempo_flush(audio_tempo_t * t) {
     return true;
 }
 size_t audio_tempo_read(audio_tempo_t * t, int16_t * pcm, size_t capacity) {
-    if (!t || !pcm || capacity > 8192) return 0;
+    if (!t || !pcm || capacity > AUDIO_TEMPO_MAX_BUFFER_FRAMES) return 0;
     return (size_t) sonicReadShortFromStream(t->stream, pcm, (int) capacity);
 }
 bool audio_tempo_drained(const audio_tempo_t * t) {

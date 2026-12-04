@@ -1,9 +1,10 @@
 #ifndef GUI_RATING_LIFECYCLE_H
 #define GUI_RATING_LIFECYCLE_H
 #include "gui_library_internal.h"
+#include "../../../library/metadata/db/song_rating.h"
 
 typedef struct {
-    int *ranks, count, sections[6];
+    int *ranks, count, sections[SONG_RATING_SECTION_COUNT];
     int32_t generation;
     uint32_t incarnation;
     unsigned revision;

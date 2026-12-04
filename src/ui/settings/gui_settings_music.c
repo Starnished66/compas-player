@@ -233,12 +233,6 @@ static void apply_dac_preferences(void) {
 
 static void populate_dac_settings_screen(void);
 
-static void wrapped_label_size_changed(lv_event_t * e) {
-    lv_obj_t * label = lv_event_get_target(e);
-    lv_obj_t * row = lv_obj_get_parent(label);
-    lv_obj_set_height(row, LV_MAX(ui_list_row_height(), lv_obj_get_height(label) + BOARD_SCALE_PX(32)));
-}
-
 /* Wraps the first-child label of a pill row at 78% width so a long option
  * never runs under the row's accessory. */
 void wrap_row_label(lv_obj_t * row) {
@@ -251,9 +245,9 @@ void wrap_row_label(lv_obj_t * row) {
     lv_obj_remove_flag(label, LV_OBJ_FLAG_USER_3);
     lv_obj_set_height(label, LV_SIZE_CONTENT);
     lv_obj_set_style_pad_top(label, 0, 0);
-    lv_obj_add_event_cb(label, wrapped_label_size_changed, LV_EVENT_SIZE_CHANGED, NULL);
+    lv_obj_add_event_cb(label, row_fit_wrapped_label_cb, LV_EVENT_SIZE_CHANGED, NULL);
     lv_obj_update_layout(row);
-    lv_obj_set_height(row, LV_MAX(ui_list_row_height(), lv_obj_get_height(label) + BOARD_SCALE_PX(32)));
+    lv_obj_set_height(row, LV_MAX(ui_list_row_height(), lv_obj_get_height(label) + LIST_ROW_TEXT_VERTICAL_PADDING));
 }
 
 static bool native_dac_nos_supported(void) {

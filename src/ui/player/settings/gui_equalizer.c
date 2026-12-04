@@ -765,7 +765,7 @@ static void populate_eq_profiles_screen(void) {
         lv_obj_t * label = lv_label_create(eq_profiles_list);
         lv_label_set_text(label, TR("No saved profiles"));
         lv_obj_add_style(label, &style_theme_text_muted, 0);
-        lv_obj_set_style_pad_left(label, BOARD_SCALE_PX(24), 0);
+        lv_obj_set_style_pad_left(label, GUI_TEXT_INSET, 0);
         /* Preserve the default 16 px primary face and add multilingual fallback.
          * Constrain long translations to the list content width. */
         lv_obj_set_style_text_font(label, fallback_font_fixed(16), 0);

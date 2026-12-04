@@ -492,8 +492,7 @@ void gui_track_info_init(void) {
      * No pill rows, no marquee.  The list stays vertically scrollable for a
      * long local path or a larger font size. */
     lv_obj_set_flex_align(info_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_left(info_list, BOARD_SCALE_PX(24), 0);
-    lv_obj_set_style_pad_right(info_list, BOARD_SCALE_PX(24), 0);
+    lv_obj_set_style_pad_hor(info_list, GUI_TEXT_INSET, 0);
     lv_obj_set_style_pad_top(info_list, BOARD_SCALE_PX(12), 0);
     lv_obj_set_style_pad_bottom(info_list, BOARD_SCALE_PX(8), 0);
 }

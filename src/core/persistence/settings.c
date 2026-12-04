@@ -87,6 +87,10 @@ static const pfield_t plain_fields[] = {
     PF("native_gain_mode", PF_INT, native_gain_mode),
     PF("native_mseb", PF_STR, native_mseb),
     PF("native_soundstage", PF_STR, native_soundstage),
+    PF("file_sort_reverse", PF_BOOL, file_sort_reverse),
+    PF("all_songs_sort_reverse", PF_BOOL, all_songs_sort_reverse),
+    PF("artist_albums_sort_reverse", PF_BOOL, artist_albums_sort_reverse),
+    PF("album_artist_albums_sort_reverse", PF_BOOL, album_artist_albums_sort_reverse),
     PF("mono_audio", PF_BOOL, mono_audio),
     PF("setup_complete", PF_BOOL, setup_complete),
     PF("setup_intro_played", PF_BOOL, setup_intro_played),
@@ -810,25 +814,17 @@ bool settings_load(player_settings_t * out) {
             uint32_t parsed;
             if (parse_u32_setting(value, &parsed) && parsed <= TOPBAR_CLOCK_RIGHT)
                 out->topbar_clock_position = (int)parsed;
-        } else if (strcmp(key, "file_sort_reverse") == 0) {
-            out->file_sort_reverse = strcmp(value, "1") == 0;
         } else if (strcmp(key, "file_sort_mode") == 0) {
             out->file_sort_mode = strcmp(value, "1") == 0 ? 1 : 0;
         } else if (strcmp(key, "album_sort_reverse") == 0) {
             out->album_sort_reverse = strcmp(value, "1") == 0;
         } else if (strcmp(key, "album_sort_mode") == 0) {
             out->album_sort_mode = parse_album_sort_setting(value);
-        } else if (strcmp(key, "artist_albums_sort_reverse") == 0) {
-            out->artist_albums_sort_reverse = strcmp(value, "1") == 0;
-        } else if (strcmp(key, "all_songs_sort_reverse") == 0) {
-            out->all_songs_sort_reverse = strcmp(value, "1") == 0;
         } else if (strcmp(key, "all_songs_sort_mode") == 0) {
             out->all_songs_sort_mode = strcmp(value, "1") == 0;
         } else if (strcmp(key, "artist_albums_sort_mode") == 0) {
             out->artist_albums_sort_mode = strcmp(value, "1") == 0 ? 1 : (strcmp(value, "2") == 0 ? 2 : 0);
             artist_albums_sort_seen = true;
-        } else if (strcmp(key, "album_artist_albums_sort_reverse") == 0) {
-            out->album_artist_albums_sort_reverse = strcmp(value, "1") == 0;
         } else if (strcmp(key, "album_artist_albums_sort_mode") == 0) {
             out->album_artist_albums_sort_mode = strcmp(value, "1") == 0 ? 1 : (strcmp(value, "2") == 0 ? 2 : 0);
             album_artist_albums_sort_seen = true;
@@ -1022,15 +1018,11 @@ static bool settings_write_file(const player_settings_t * settings) {
             settings->topbar_clock_position <= TOPBAR_CLOCK_RIGHT
                 ? settings->topbar_clock_position : TOPBAR_CLOCK_CENTER);
     fprintf(f, "file_sort_mode=%d\n", settings->file_sort_mode == 1 ? 1 : 0);
-    fprintf(f, "file_sort_reverse=%d\n", settings->file_sort_reverse ? 1 : 0);
     fprintf(f, "album_sort_mode=%d\n", album_sort_mode_valid(settings->album_sort_mode) ? settings->album_sort_mode : 0);
     fprintf(f, "album_sort_reverse=%d\n", album_sort_mode_has_reverse(settings->album_sort_mode) && settings->album_sort_reverse ? 1 : 0);
-    fprintf(f, "all_songs_sort_reverse=%d\n", settings->all_songs_sort_reverse ? 1 : 0);
     fprintf(f, "all_songs_sort_mode=%d\n", settings->all_songs_sort_mode == 1);
     fprintf(f, "artist_albums_sort_mode=%d\n", settings->artist_albums_sort_mode >= 0 && settings->artist_albums_sort_mode <= 2 ? settings->artist_albums_sort_mode : 0);
-    fprintf(f, "artist_albums_sort_reverse=%d\n", settings->artist_albums_sort_reverse ? 1 : 0);
     fprintf(f, "album_artist_albums_sort_mode=%d\n", settings->album_artist_albums_sort_mode >= 0 && settings->album_artist_albums_sort_mode <= 2 ? settings->album_artist_albums_sort_mode : 0);
-    fprintf(f, "album_artist_albums_sort_reverse=%d\n", settings->album_artist_albums_sort_reverse ? 1 : 0);
     fprintf(f, "genre_view_mode=%d\n", settings->genre_view_mode >= 0 && settings->genre_view_mode <= 3 ? settings->genre_view_mode : 0);
     fprintf(f, "music_order=%s\n", settings->ui_customization.music_order_text);
     if (strcmp(settings->ui_customization.drawer_order_text, ui_defaults.drawer_order_text) != 0)

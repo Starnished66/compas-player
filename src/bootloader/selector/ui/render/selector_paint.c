@@ -4,21 +4,13 @@
 #include "../../assets/logos/selector_logos.h"
 #include "selector_style.h"
 #include "selector_ui.h"
+#include "../controller/selector_menu.h"
 
 #include <stdio.h>
 #include <string.h>
 
 static const char * const selector_detail[] = {
     "Compás player", "Rockbox player", "ADB, scripts and system options"
-};
-static const char * const tool_titles[] = {
-    "ADB", "Run script", "Remount SD", "Repair SD card",
-    "Restart", "Shutdown", "Recovery"
-};
-static const selector_icon_id_t tool_icons[] = {
-    SELECTOR_ICON_ADB, SELECTOR_ICON_SCRIPT, SELECTOR_ICON_MOUNT,
-    SELECTOR_ICON_REPAIR, SELECTOR_ICON_REBOOT, SELECTOR_ICON_SHUTDOWN,
-    SELECTOR_ICON_RECOVERY
 };
 
 static uint32_t mix_rgb(uint32_t a, uint32_t b, unsigned amount_a) {
@@ -55,9 +47,9 @@ static int icon_h(selector_icon_id_t id) {
     return icon && icon->pixels ? icon->height : 0;
 }
 
-static int icon_w(selector_icon_id_t id) {
-    const selector_logo_a8_t * icon = selector_icon(id);
-    return icon && icon->pixels ? icon->width : 0;
+static int next_icon_width(void) {
+    const selector_logo_a8_t * icon = selector_icon(SELECTOR_ICON_NEXT);
+    return icon && icon->pixels && icon->width > 0 ? icon->width : selector_next_icon();
 }
 
 static void blit_icon_row(selector_icon_id_t id, int x, int y, int row_h, uint32_t color) {
@@ -190,8 +182,7 @@ void selector_paint_selector(int selected, bool rockbox_available,
                 blit_icon_row(SELECTOR_ICON_UTILITIES, inner, y, card_h, icon_color);
             else
                 sel_draw_tools_icon(inner, y + (card_h - tools_icon) / 2, tools_icon, icon_color);
-            int nxt_w = icon_w(SELECTOR_ICON_NEXT);
-            int nxt_x = x + w - inset - (nxt_w > 0 ? nxt_w : selector_next_icon());
+            int nxt_x = x + w - inset - next_icon_width();
             blit_icon_row(SELECTOR_ICON_NEXT, nxt_x, y, card_h, icon_color);
             int title_px = selector_row_title_px(sel_canvas_width);
             int sub_px = selector_row_sub_px(sel_canvas_width);
@@ -248,7 +239,7 @@ void selector_paint_starting(bool rockbox) {
 
 void selector_paint_tools(int selected, int scroll_pixels, bool adb_enabled) {
     if (!sel_canvas) return;
-    if (selected != SELECTOR_UI_HIT_BACK && (selected < 0 || selected > 6)) selected = 0;
+    if (selected != SELECTOR_UI_HIT_BACK && (selected < 0 || selected >= SELECTOR_TOOLS_MENU_COUNT)) selected = 0;
     sel_fill_rect(0, 0, sel_canvas_width, sel_canvas_height, BREEZE_WINDOW_NORMAL);
     draw_back_header("Tools", selected == SELECTOR_UI_HIT_BACK);
 
@@ -262,28 +253,27 @@ void selector_paint_tools(int selected, int scroll_pixels, bool adb_enabled) {
     sel_clip_top = list_top;
     sel_clip_bottom = sel_canvas_height;
     int title_px = selector_row_title_px(sel_canvas_width);
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < SELECTOR_TOOLS_MENU_COUNT; i++) {
         int y = list_top + i * (row_h + gap) - scroll_pixels;
         if (y + row_h <= list_top || y >= sel_canvas_height) continue;
         bool is_selected = i == selected;
         draw_card(x, y, w, row_h, is_selected);
         uint32_t col = is_selected ? BREEZE_SELECTION_NORMAL : BREEZE_WINDOW_FOREGROUND;
         int icon_x = x + inset;
-        if (icon_h(tool_icons[i]) > 0)
-            blit_icon_row(tool_icons[i], icon_x, y, row_h, col);
+        if (icon_h(selector_tools_menu[i].icon) > 0)
+            blit_icon_row(selector_tools_menu[i].icon, icon_x, y, row_h, col);
         int tw_y = y + (row_h - title_px) / 2;
         if (is_selected)
-            sel_draw_text_medium(icon_x + 32 + BREEZE_LARGE_SPACING, tw_y, tool_titles[i],
+            sel_draw_text_medium(icon_x + 32 + BREEZE_LARGE_SPACING, tw_y, selector_tools_menu[i].title,
                              title_px, BREEZE_WINDOW_FOREGROUND);
         else
-            sel_draw_text(icon_x + 32 + BREEZE_LARGE_SPACING, tw_y, tool_titles[i],
+            sel_draw_text(icon_x + 32 + BREEZE_LARGE_SPACING, tw_y, selector_tools_menu[i].title,
                       title_px, BREEZE_WINDOW_FOREGROUND);
-        if (i == 0) {
+        if (selector_tools_menu[i].action == SELECTOR_ACTION_ADB) {
             int sw = selector_switch_w(sel_canvas_width), sh = selector_switch_h(sel_canvas_width);
             draw_switch(x + w - inset - sw, y + (row_h - sh) / 2, sw, sh, adb_enabled);
         } else if (is_selected) {
-            int nxt_w = icon_w(SELECTOR_ICON_NEXT);
-            blit_icon_row(SELECTOR_ICON_NEXT, x + w - inset - (nxt_w > 0 ? nxt_w : 22),
+            blit_icon_row(SELECTOR_ICON_NEXT, x + w - inset - next_icon_width(),
                           y, row_h, BREEZE_SELECTION_NORMAL);
         }
     }
@@ -319,8 +309,8 @@ void selector_paint_list(const char * title, const char * const * items,
         draw_card(m, y, w, row_h, is_selected);
         char safe_item[128];
         int item_x = m + inset;
-        int nxt_w = icon_w(SELECTOR_ICON_NEXT);
-        int max_text_width = w - inset - (nxt_w > 0 ? nxt_w : 22) - BREEZE_LARGE_SPACING - inset;
+        int next_x = m + w - inset - next_icon_width();
+        int max_text_width = next_x - BREEZE_LARGE_SPACING - item_x;
         sel_fit_text(safe_item, items ? items[i] : "", max_text_width, item_px, is_selected);
         int tw_y = y + (row_h - item_px) / 2;
         if (is_selected)
@@ -328,7 +318,7 @@ void selector_paint_list(const char * title, const char * const * items,
         else
             sel_draw_text(item_x, tw_y, safe_item, item_px, BREEZE_WINDOW_FOREGROUND);
         if (is_selected)
-            blit_icon_row(SELECTOR_ICON_NEXT, m + w - inset - (nxt_w > 0 ? nxt_w : 22),
+            blit_icon_row(SELECTOR_ICON_NEXT, next_x,
                           y, row_h, BREEZE_SELECTION_NORMAL);
     }
     sel_clip_top = previous_clip_top;

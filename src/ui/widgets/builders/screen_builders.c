@@ -420,7 +420,7 @@ static void refresh_icon_caption_geometry_recursive(lv_obj_t * obj) {
         if (row && lv_obj_get_user_data(row)) {
             int32_t label_left = lv_obj_get_x(obj);
             int32_t base_height = (int32_t)(intptr_t)lv_obj_get_user_data(row);
-            lv_obj_set_height(row, LV_MAX(base_height, label_height + BOARD_SCALE_PX(32)));
+            lv_obj_set_height(row, LV_MAX(base_height, label_height + LIST_ROW_TEXT_VERTICAL_PADDING));
             lv_obj_align(obj, LV_ALIGN_LEFT_MID, label_left, 0);
         }
     }

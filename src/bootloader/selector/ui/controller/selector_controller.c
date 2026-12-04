@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "selector_controller.h"
 #include "selector_request.h"
+#include "selector_menu.h"
 #include "../render/selector_ui.h"
 #include "selector_input.h"
 #include "../../../app/compas_loader.h"
@@ -28,7 +29,9 @@
 enum screen { SCREEN_SELECTOR, SCREEN_TOOLS, SCREEN_SCRIPTS, SCREEN_NOTICE, SCREEN_CONFIRM_REPAIR };
 struct selector {
     enum screen screen;
-    int selected, scroll, pending;
+    int selected, scroll;
+    selector_action_t pending_action;
+    size_t pending_script_index;
     bool rockbox, cancelled, dirty, done, choose_rockbox, contact, dragged;
     int touch_x, touch_y, last_y, hit;
     uint64_t deadline;
@@ -114,7 +117,7 @@ static void progress(const char *title, const char *message) {
 }
 static int count(const struct selector *s) {
     if (s->screen == SCREEN_SELECTOR) return s->rockbox ? 3 : 2;
-    if (s->screen == SCREEN_TOOLS) return 7;
+    if (s->screen == SCREEN_TOOLS) return SELECTOR_TOOLS_MENU_COUNT;
     if (s->screen == SCREEN_SCRIPTS) return (int)s->script_count;
     return 1;
 }
@@ -149,12 +152,15 @@ static void activate(struct selector *s, int item) {
             s->done = true; s->choose_rockbox = item == 1;
         } else { s->screen = SCREEN_TOOLS; s->selected = 0; s->scroll = 0; }
     } else if (s->screen == SCREEN_NOTICE) back(s);
-    else if (s->screen == SCREEN_CONFIRM_REPAIR) s->pending = 8;
-    else s->pending = s->screen == SCREEN_SCRIPTS ? 100 + item : item + 1;
+    else if (s->screen == SCREEN_CONFIRM_REPAIR) s->pending_action = SELECTOR_ACTION_REPAIR_SD;
+    else if (s->screen == SCREEN_SCRIPTS) {
+        s->pending_script_index = (size_t)item;
+        s->pending_action = SELECTOR_ACTION_RUN_SCRIPT;
+    } else if (s->screen == SCREEN_TOOLS) s->pending_action = selector_tools_menu[item].action;
 }
 static void input_event(const selector_input_event_t *event, void *context) {
     struct selector *s = context;
-    if (s->done || s->pending) return;
+    if (s->done || s->pending_action != SELECTOR_ACTION_NONE) return;
     /* Any intentional interaction irrevocably stops this boot's countdown. */
     s->cancelled = true; s->dirty = true;
     if (event->type == SELECTOR_INPUT_CANCEL) { s->contact = false; return; }
@@ -314,27 +320,28 @@ static bool remount_card(void) {
     return sd_repair_current_readonly(&readonly) && !readonly;
 }
 static void action(struct selector *s) {
-    int pending = s->pending; s->pending = 0;
-    if (pending == 2) { scripts_load(s); return; }
-    if (pending == 4) { s->screen = SCREEN_CONFIRM_REPAIR; s->selected = 0; s->dirty = true; return; }
+    selector_action_t pending = s->pending_action;
+    s->pending_action = SELECTOR_ACTION_NONE;
+    if (pending == SELECTOR_ACTION_SCRIPTS) { scripts_load(s); return; }
+    if (pending == SELECTOR_ACTION_CONFIRM_REPAIR) { s->screen = SCREEN_CONFIRM_REPAIR; s->selected = 0; s->dirty = true; return; }
     /* Close/reopen input around blocking tools so queued repeats/releases
      * cannot activate another command after the tool returns. */
     selector_input_close(s->input);
     s->contact = false;
-    if (pending == 1) {
+    if (pending == SELECTOR_ACTION_ADB) {
         bool before = adb_active();
         progress("ADB", before ? "Stopping ADB…" : "Starting ADB…");
         if (set_adb(!before)) { s->screen = SCREEN_TOOLS; s->selected = 0; s->dirty = true; }
         else notice(s, "ADB did not change state. Check Settings > System > Advanced.");
-    } else if (pending == 3) {
+    } else if (pending == SELECTOR_ACTION_REMOUNT_SD) {
         progress("Remount SD", "Mounting the SD card…");
         notice(s, remount_card() ? "SD card mounted successfully." : "SD card could not be remounted.");
-    } else if (pending == 8) repair(s);
-    else if (pending >= 100 && (size_t)(pending - 100) < s->script_count) {
+    } else if (pending == SELECTOR_ACTION_REPAIR_SD) repair(s);
+    else if (pending == SELECTOR_ACTION_RUN_SCRIPT && s->pending_script_index < s->script_count) {
         progress("Run script", "Running the selected script…");
-        notice(s, script_run(s->scripts[pending - 100]) ? "Script finished." : "Script failed or timed out.");
-    } else if (pending == 5 || pending == 6 || pending == 7) {
-        if (pending == 7) {
+        notice(s, script_run(s->scripts[s->pending_script_index]) ? "Script finished." : "Script failed or timed out.");
+    } else if (pending == SELECTOR_ACTION_RESTART || pending == SELECTOR_ACTION_SHUTDOWN || pending == SELECTOR_ACTION_RECOVERY) {
+        if (pending == SELECTOR_ACTION_RECOVERY) {
             char *argv[] = { "/usr/bin/bootmode.sh", "Recovery", NULL };
             int code;
             if (!subprocess_run_checked_group(argv, NULL, 0, 5000, &code) || code) {
@@ -343,7 +350,7 @@ static void action(struct selector *s) {
             }
         }
         selector_ui_shutdown(); fb_close();
-        if (pending == 6) compas_loader_poweroff();
+        if (pending == SELECTOR_ACTION_SHUTDOWN) compas_loader_poweroff();
         else compas_loader_restart();
     }
 reopen:
@@ -385,7 +392,7 @@ bool selector_controller_run(bool rockbox_available) {
     while (!s->done) {
         int polled = selector_input_poll(s->input, 50, input_event, s);
         if (polled < 0) break;
-        if (s->pending) action(s);
+        if (s->pending_action != SELECTOR_ACTION_NONE) action(s);
         /* A bounded drain that still has pending input cannot auto-boot. */
         if (!polled && !s->cancelled && now_ms() >= s->deadline) s->done = true;
         uint64_t now = now_ms();

@@ -1,3 +1,4 @@
+#include "../../../core/time/monotonic.h"
 #include "http_client.h"
 #include "http_conn.h"
 #include "../../../core/system/logging/debug_log.h"
@@ -8,7 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <time.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -360,14 +360,6 @@ bool http_get_to_file_redirects(const char * url, bool verify_tls, const char * 
 
 #define HTTP_REQUEST_DEFAULT_MAX_RESPONSE (2U * 1024U * 1024U)
 
-/* Deliberately a separate copy of http_conn.c's own monotonic_now_ms()
- * rather than a new cross-file dependency for one 4-line helper. */
-static uint64_t monotonic_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) ts.tv_nsec / 1000000ULL;
-}
-
 void http_cancel_token_init(http_cancel_token_t * tok) {
     pthread_mutex_init(&tok->mutex, NULL);
     tok->fd = -1;
@@ -493,7 +485,7 @@ static void http_apply_redirect_method_semantics(http_request_t * req, int statu
 /* Clamps per-stage timeout to remaining total_timeout_ms deadline. */
 static uint32_t http_effective_timeout_ms(uint32_t requested_ms, uint64_t absolute_deadline_ms) {
     if (absolute_deadline_ms == 0) return requested_ms;
-    uint64_t now = monotonic_now_ms();
+    uint64_t now = monotonic_ms();
     if (now >= absolute_deadline_ms) return 1;
     uint64_t remaining = absolute_deadline_ms - now;
     if (requested_ms == 0 || (uint64_t) requested_ms > remaining) {
@@ -547,7 +539,7 @@ static bool total_timeout_progress_cb(uint64_t downloaded, uint64_t total, void 
     (void) downloaded;
     (void) total;
     const total_timeout_ctx_t * ctx = (const total_timeout_ctx_t *) user_data;
-    return ctx->deadline_ms == 0 || monotonic_now_ms() < ctx->deadline_ms;
+    return ctx->deadline_ms == 0 || monotonic_ms() < ctx->deadline_ms;
 }
 
 /* Builds and sends the request line + headers (+ body, if any) on an
@@ -677,7 +669,7 @@ static bool http_request_ex_internal(http_request_t * req, http_cancel_token_t *
         resp->error = HTTP_ERR_CANCELLED;
         return false;
     }
-    if (absolute_deadline_ms != 0 && monotonic_now_ms() >= absolute_deadline_ms) {
+    if (absolute_deadline_ms != 0 && monotonic_ms() >= absolute_deadline_ms) {
         resp->error = HTTP_ERR_TIMEOUT;
         return false;
     }
@@ -738,7 +730,7 @@ static bool http_request_ex_internal(http_request_t * req, http_cancel_token_t *
          * to signal "the progress callback said stop" distinctly from a
          * real I/O error. */
         if (cancel_requested(cancel)) resp->error = HTTP_ERR_CANCELLED;
-        else if (absolute_deadline_ms != 0 && monotonic_now_ms() >= absolute_deadline_ms) resp->error = HTTP_ERR_TIMEOUT;
+        else if (absolute_deadline_ms != 0 && monotonic_ms() >= absolute_deadline_ms) resp->error = HTTP_ERR_TIMEOUT;
         return false;
     }
 
@@ -836,7 +828,7 @@ bool http_request_ex(const http_request_t * req_in, http_cancel_token_t * cancel
     if (req.redirect_limit > HTTP_REQUEST_MAX_REDIRECTS) req.redirect_limit = HTTP_REQUEST_MAX_REDIRECTS;
     if (req.redirect_limit < 0) req.redirect_limit = 0;
 
-    uint64_t deadline = req.total_timeout_ms > 0 ? monotonic_now_ms() + req.total_timeout_ms : 0;
+    uint64_t deadline = req.total_timeout_ms > 0 ? monotonic_ms() + req.total_timeout_ms : 0;
     return http_request_ex_internal(&req, cancel, resp, req.url, req.redirect_limit, deadline);
 }
 
@@ -859,7 +851,7 @@ typedef struct {
 
 static bool file_transfer_active(file_transfer_t *t) {
     if (http_cancel_token_is_cancelled(t->cancel)) t->result->error = HTTP_ERR_CANCELLED;
-    else if (t->deadline && monotonic_now_ms() >= t->deadline) t->result->error = HTTP_ERR_TIMEOUT;
+    else if (t->deadline && monotonic_ms() >= t->deadline) t->result->error = HTTP_ERR_TIMEOUT;
     else return true;
     return false;
 }
@@ -1018,7 +1010,7 @@ bool http_get_to_open_file(const http_file_request_t *request, FILE *file,
     }
     file_transfer_t transfer = { .file = file, .request = request, .result = result,
         .cancel = cancel, .progress = progress, .user = user,
-        .deadline = request->total_timeout_ms ? monotonic_now_ms() + request->total_timeout_ms : 0 };
+        .deadline = request->total_timeout_ms ? monotonic_ms() + request->total_timeout_ms : 0 };
     char current[2048], location[2048];
     memcpy(current, request->url, strlen(request->url) + 1);
     for (unsigned hop = 0;; hop++) {

@@ -35,7 +35,7 @@ lv_obj_t * gui_network_dac_screen_create(const char * title, lv_obj_t ** content
     int32_t top = STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT;
     lv_obj_set_pos(*content, 0, top);
     lv_obj_set_height(*content, BOARD_SCREEN_HEIGHT - top - HOME_INDICATOR_CONTENT_INSET);
-    lv_obj_set_style_pad_hor(*content, BOARD_SCALE_PX(24), 0);
+    lv_obj_set_style_pad_hor(*content, GUI_TEXT_INSET, 0);
     lv_obj_set_style_pad_ver(*content, BOARD_SCALE_PX(20), 0);
     finalize_screen_navigation(screen);
     return screen;

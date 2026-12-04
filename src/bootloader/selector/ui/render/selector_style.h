@@ -28,24 +28,24 @@
 #define BREEZE_LIST_NOTICE_BAND 40
 
 static inline int selector_is_compact(int width) { return width < 400; }
-static inline int selector_margin(int width) { return width >= 400 ? 24 : 16; }
-static inline int selector_header_title_y(int width) { return width >= 400 ? 38 : 24; }
-static inline int selector_header_title_px(int width) { return width >= 400 ? 28 : 24; }
-static inline int selector_header_sub_y(int width) { return width >= 400 ? 80 : 64; }
-static inline int selector_list_top(int width) { return width >= 400 ? 142 : 120; }
-static inline int selector_card_h(int width) { return width >= 400 ? 112 : 90; }
-static inline int selector_gap(int width) { return width >= 400 ? 14 : 10; }
-static inline int selector_logo_inset(int width) { return width >= 400 ? 22 : 16; }
-static inline int selector_row_icon(int width) { return width >= 400 ? 40 : 32; }
-static inline int selector_row_title_px(int width) { return width >= 400 ? 22 : 20; }
-static inline int selector_row_sub_px(int width) { return width >= 400 ? 16 : 14; }
-static inline int selector_tool_list_top(int width) { return width >= 400 ? 128 : 68; }
-static inline int selector_tool_row_h(int width) { return width >= 400 ? 76 : 52; }
-static inline int selector_tool_gap(int width) { return width >= 400 ? 10 : 6; }
+static inline int selector_margin(int width) { return selector_is_compact(width) ? 16 : 24; }
+static inline int selector_header_title_y(int width) { return selector_is_compact(width) ? 24 : 38; }
+static inline int selector_header_title_px(int width) { return selector_is_compact(width) ? 24 : 28; }
+static inline int selector_header_sub_y(int width) { return selector_is_compact(width) ? 64 : 80; }
+static inline int selector_list_top(int width) { return selector_is_compact(width) ? 120 : 142; }
+static inline int selector_card_h(int width) { return selector_is_compact(width) ? 90 : 112; }
+static inline int selector_gap(int width) { return selector_is_compact(width) ? 10 : 14; }
+static inline int selector_logo_inset(int width) { return selector_is_compact(width) ? 16 : 22; }
+static inline int selector_row_icon(int width) { return selector_is_compact(width) ? 32 : 40; }
+static inline int selector_row_title_px(int width) { return selector_is_compact(width) ? 20 : 22; }
+static inline int selector_row_sub_px(int width) { return selector_is_compact(width) ? 14 : 16; }
+static inline int selector_tool_list_top(int width) { return selector_is_compact(width) ? 68 : 128; }
+static inline int selector_tool_row_h(int width) { return selector_is_compact(width) ? 52 : 76; }
+static inline int selector_tool_gap(int width) { return selector_is_compact(width) ? 6 : 10; }
 static inline int selector_back_icon(int width) { (void)width; return 32; }
 static inline int selector_next_icon(void) { return 22; }
-static inline int selector_switch_w(int width) { return width >= 400 ? 52 : 46; }
-static inline int selector_switch_h(int width) { return width >= 400 ? 32 : 28; }
+static inline int selector_switch_w(int width) { return selector_is_compact(width) ? 46 : 52; }
+static inline int selector_switch_h(int width) { return selector_is_compact(width) ? 28 : 32; }
 static inline int selector_footer_y(int height) { return height - 34; }
 
 #endif /* BOOTLOADER_SELECTOR_STYLE_H */

@@ -67,6 +67,16 @@ int32_t ui_list_row_width(void);
 #define LIST_ROW_BG_COLOR lv_color_hex(GUI_COLOR_ROW)
 #define LIST_ROW_FONT app_font_22 /* see fallback_font.h -- same metrics as lv_font_montserrat_22, plus a non-Latin fallback */
 #define LIST_ROW_LABEL_INSET GUI_TEXT_INSET
+#define LIST_ROW_ICON_DESIGN_PX 44
+#define LIST_ROW_ICON_SIZE BOARD_SCALE_PX(LIST_ROW_ICON_DESIGN_PX)
+#define LIST_ROW_ICON_INSET BOARD_SCALE_PX(28)
+#define LIST_ROW_LABEL_WITH_ICON_INSET BOARD_SCALE_PX(96)
+#define LIST_ROW_CHEVRON_RESERVE BOARD_SCALE_PX(60)
+/* Space above and below the text when a row grows to fit wrapped text. */
+#define LIST_ROW_TEXT_VERTICAL_PADDING BOARD_SCALE_PX(32)
+/* LV_EVENT_SIZE_CHANGED handler for a wrapped label: grows its parent row to
+ * fit the text, never below the standard row height. */
+void row_fit_wrapped_label_cb(lv_event_t * e);
 
 /* Shared lv_style_t for row-of-text lists (build_compact_list_screen,
  * show_group_songs, populate_indexed_list). Using a shared style and
@@ -417,6 +427,12 @@ typedef struct {
 #define PILL_ROW_HEIGHT_MAX BOARD_SCALE_PX(220)
 #define PILL_ROW_WIDTH_MIN BOARD_SCALE_PX(240)
 #define PILL_ROW_WIDTH_MAX (ui_list_row_width())
+
+static inline int32_t pill_row_clamp_width(int32_t width) {
+    int32_t max_width = PILL_ROW_WIDTH_MAX;
+    if (width < PILL_ROW_WIDTH_MIN) width = PILL_ROW_WIDTH_MIN;
+    return width > max_width ? max_width : width;
+}
 
 /* Native width derived from the active display. */
 static inline int32_t pill_row_default_width(void) { return ui_list_row_width(); }

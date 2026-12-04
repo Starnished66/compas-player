@@ -817,7 +817,7 @@ static bool album_order_ensure(void) {
     if (album_order_valid && album_order_incarnation == incarnation &&
         album_order_generation == generation && album_order_revision == revision) return true;
     free(album_order_ranks); album_order_ranks = NULL; album_order_valid = false;
-    int sections[6];
+    int sections[SONG_RATING_SECTION_COUNT];
     if (!metadata_db_load_album_rating_order(&album_order_ranks, sections,
                                              &album_order_count, &album_order_generation)) return false;
     METADATA_DB_GUARD;

@@ -353,11 +353,7 @@ static void pill_row_size(const pill_list_item_t * item, int32_t * out_width, in
          * touch target or the space required by the current font. */
         height = LV_MAX(height, LV_MAX(ui_list_row_height(), font_min));
     }
-    if (item->row_width > 0) {
-        width = item->row_width;
-        if (width < PILL_ROW_WIDTH_MIN) width = PILL_ROW_WIDTH_MIN;
-        if (width > PILL_ROW_WIDTH_MAX) width = PILL_ROW_WIDTH_MAX;
-    }
+    if (item->row_width > 0) width = pill_row_clamp_width(item->row_width);
     *out_width = width;
     *out_height = height;
 }
@@ -373,7 +369,7 @@ static void pill_row_add_label(lv_obj_t * row, const pill_list_item_t * item, in
      * before this field existed -- see pill_row_resolve_text_size()'s own comment. */
     lv_obj_set_style_text_font(label, pill_row_resolve_text_size(item->text_size), 0);
     if (item->has_text_color) lv_obj_set_style_text_color(label, lv_color_hex(item->text_color), 0);
-    int32_t label_inset = BOARD_SCALE_PX(24);
+    int32_t label_inset = LIST_ROW_LABEL_INSET;
     lv_obj_align(label, LV_ALIGN_LEFT_MID, label_inset, 0);
     pill_row_apply_icon(row, label, item->icon_asset, icon_px, LV_ALIGN_LEFT_MID, label_inset, 0);
 
@@ -383,7 +379,7 @@ static void pill_row_add_label(lv_obj_t * row, const pill_list_item_t * item, in
      * becomes a single-line marquee only when it does not. */
     int32_t label_left = label_inset + (item->icon_asset ? icon_px + 12 : 0);
     int32_t accessory_space = item->accessory == PILL_ACCESSORY_TOGGLE ? BOARD_SCALE_PX(112)
-                              : item->accessory == PILL_ACCESSORY_CHEVRON ? BOARD_SCALE_PX(60)
+                              : item->accessory == PILL_ACCESSORY_CHEVRON ? LIST_ROW_CHEVRON_RESERVE
                               : label_inset;
     int32_t label_width = width - label_left - accessory_space;
     /* configure_scrolling_row_label() (gui_plugins.c) is the one shared
@@ -671,9 +667,9 @@ static void category_row_fit(lv_obj_t * row, category_row_context_t * context) {
     int32_t height = lv_obj_get_height(row);
     if (width <= 0 || height <= 0) return;
     if ((context->icon || context->plugin_icon) && context->label) {
-        int32_t left = BOARD_SCALE_PX(96);
+        int32_t left = LIST_ROW_LABEL_WITH_ICON_INSET;
         /* Same right reserve build_pill_list_screen() gives a chevron row. */
-        int32_t available = width - left - BOARD_SCALE_PX(60);
+        int32_t available = width - left - LIST_ROW_CHEVRON_RESERVE;
         if (available < BOARD_SCALE_PX(40)) available = BOARD_SCALE_PX(40);
         if (lv_obj_get_width(context->label) != available) {
             lv_obj_set_width(context->label, available);
@@ -713,13 +709,13 @@ static void decorate_category_row_impl(lv_obj_t * row, const char * icon_asset,
     context->label = lv_obj_get_child(row, 0);
     context->icon = category_create_retained_image(row, icon_asset);
     if (context->icon) {
-        lv_obj_set_size(context->icon, BOARD_SCALE_PX(44), BOARD_SCALE_PX(44));
-        lv_obj_align(context->icon, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(28), 0);
+        lv_obj_set_size(context->icon, LIST_ROW_ICON_SIZE, LIST_ROW_ICON_SIZE);
+        lv_obj_align(context->icon, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
     }
     if (plugin_icon && context->label) {
         uint32_t children = lv_obj_get_child_count(row);
-        pill_row_apply_icon(row, context->label, plugin_icon, BOARD_SCALE_PX(44), LV_ALIGN_LEFT_MID,
-                            BOARD_SCALE_PX(28), 0);
+        pill_row_apply_icon(row, context->label, plugin_icon, LIST_ROW_ICON_SIZE, LV_ALIGN_LEFT_MID,
+                            LIST_ROW_ICON_INSET, 0);
         context->plugin_icon = lv_obj_get_child_count(row) > children;
     }
     lv_obj_add_event_cb(row, category_row_event_cb, LV_EVENT_SIZE_CHANGED, context);

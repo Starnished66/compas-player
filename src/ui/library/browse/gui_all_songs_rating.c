@@ -32,9 +32,7 @@ bool all_songs_rating_active(void) {
 }
 
 static int rating_total(void) {
-    int total = order.count;
-    for (int s = 0; s < 6; s++) total += order.sections[s] > 0;
-    return total;
+    return rating_visible_row_count(order.count, order.sections);
 }
 
 int all_songs_paged_total(void) {

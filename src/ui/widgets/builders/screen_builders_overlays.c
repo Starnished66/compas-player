@@ -757,10 +757,10 @@ static void option_selected(lv_event_t * e) {
     gui_option_menu_close();
     if (callback) callback(selected);
 }
-static void option_label_resized(lv_event_t * e) {
+void row_fit_wrapped_label_cb(lv_event_t * e) {
     lv_obj_t * label = lv_event_get_target(e);
     lv_obj_set_height(lv_obj_get_parent(label),
-        LV_MAX(ui_list_row_height(), lv_obj_get_height(label) + BOARD_SCALE_PX(32)));
+        LV_MAX(ui_list_row_height(), lv_obj_get_height(label) + LIST_ROW_TEXT_VERTICAL_PADDING));
 }
 void gui_option_menu_open(lv_obj_t * row) {
     option_menu_row_t * ctx = lv_obj_get_user_data(row);
@@ -789,7 +789,7 @@ void gui_option_menu_open(lv_obj_t * row) {
         lv_obj_set_width(option_label, lv_pct(78));
         lv_obj_set_height(option_label, LV_SIZE_CONTENT);
         lv_obj_set_style_pad_top(option_label, 0, 0);
-        lv_obj_add_event_cb(option_label, option_label_resized, LV_EVENT_SIZE_CHANGED, NULL);
+        lv_obj_add_event_cb(option_label, row_fit_wrapped_label_cb, LV_EVENT_SIZE_CHANGED, NULL);
         lv_free(label);
         if (i == ctx->selected) checked = row;
     }

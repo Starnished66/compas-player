@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "selector_ui.h"
+#include "../controller/selector_menu.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -757,7 +758,7 @@ void selector_ui_draw_starting(bool rockbox) {
 
 int selector_ui_tools_max_scroll(void) {
     if (!sel_canvas) return 0;
-    int total = 7 * tool_row_h() + 6 * tool_gap();
+    int total = SELECTOR_TOOLS_MENU_COUNT * tool_row_h() + (SELECTOR_TOOLS_MENU_COUNT - 1) * tool_gap();
     int viewport = sel_canvas_height - tool_list_top();
     return total > viewport ? total - viewport : 0;
 }
@@ -783,7 +784,7 @@ static int ensure_visible(int count, int selected, int scroll_pixels,
 
 int selector_ui_ensure_visible_tools(int selected, int scroll_pixels) {
     if (!sel_canvas) return 0;
-    return ensure_visible(7, selected, scroll_pixels, tool_list_top(),
+    return ensure_visible(SELECTOR_TOOLS_MENU_COUNT, selected, scroll_pixels, tool_list_top(),
                           tool_row_h(), tool_gap(), sel_canvas_height);
 }
 
@@ -832,7 +833,7 @@ int selector_ui_hit_test_tools(int x, int y, int scroll_pixels) {
     int max_scroll = selector_ui_tools_max_scroll();
     if (scroll_pixels < 0) scroll_pixels = 0;
     if (scroll_pixels > max_scroll) scroll_pixels = max_scroll;
-    return hit_row(x, y, tool_list_top(), tool_row_h(), tool_gap(), 7, scroll_pixels,
+    return hit_row(x, y, tool_list_top(), tool_row_h(), tool_gap(), SELECTOR_TOOLS_MENU_COUNT, scroll_pixels,
                    sel_canvas_height);
 }
 

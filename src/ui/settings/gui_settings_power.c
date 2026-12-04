@@ -374,7 +374,7 @@ static lv_obj_t * build_settings_power_screen(void) {
         lv_obj_set_style_pad_top(label, 0, 0);
         lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
         lv_obj_set_height(label, LV_SIZE_CONTENT);
-        lv_obj_align(label, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(24), 0);
+        lv_obj_align(label, LV_ALIGN_LEFT_MID, GUI_TEXT_INSET, 0);
     }
 #endif
     pill_list_item_t plugins[PLUGIN_MAX_POWER_LIST_ITEMS + PLUGIN_MAX_MUSIC_TIMERS_LIST_ITEMS];

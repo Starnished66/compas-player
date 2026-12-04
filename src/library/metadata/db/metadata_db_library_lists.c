@@ -22,17 +22,18 @@ static void free_paths(char ** paths, int n) {
 /* Match the rating-order loader's bounded guard holds. */
 #define RATING_ORDER_BATCH 64
 
-static void rating_ranks(const uint8_t *stars, int count, const int sections[6], int *ranks) {
-    int positions[6], offset = 0;
-    for (int s = 5; s >= 0; s--) {
+static void rating_ranks(const uint8_t *stars, int count, const int sections[SONG_RATING_SECTION_COUNT], int *ranks) {
+    int positions[SONG_RATING_SECTION_COUNT], offset = 0;
+    for (int s = SONG_RATING_MAX_STARS; s >= 0; s--) {
         positions[s] = offset;
         offset += sections[s];
     }
     for (int rank = 0; rank < count; rank++) ranks[positions[stars[rank]]++] = rank;
 }
-typedef bool (*rating_bucket_fn)(uint8_t *, int, int, int *, void *);
+typedef bool (*rating_bucket_fn)(uint8_t *, int, int,
+                                 int [SONG_RATING_SECTION_COUNT], void *);
 
-static int *build_rating_ranks(int count, int sections[6], rating_bucket_fn page, void *context) {
+static int *build_rating_ranks(int count, int sections[SONG_RATING_SECTION_COUNT], rating_bucket_fn page, void *context) {
     int *ranks = malloc(sizeof(*ranks) * (size_t)(count ? count : 1));
     uint8_t *stars = malloc((size_t)(count ? count : 1));
     bool ok = ranks && stars;
@@ -41,7 +42,7 @@ static int *build_rating_ranks(int count, int sections[6], rating_bucket_fn page
         ok = page(stars, first, end, sections, context);
     }
     if (ok) rating_ranks(stars, count, sections, ranks);
-    else { free(ranks); ranks = NULL; memset(sections, 0, sizeof(int) * 6); }
+    else { free(ranks); ranks = NULL; memset(sections, 0, sizeof(int) * SONG_RATING_SECTION_COUNT); }
     free(stars);
     return ranks;
 }
@@ -75,7 +76,8 @@ static int album_rating_identity_cmp(const void *a, const void *b) {
     return cmp ? cmp : strcmp(x->album, y->album);
 }
 
-static bool album_rating_bucket_page(uint8_t *stars, int first, int end, int *sections, void *context) {
+static bool album_rating_bucket_page(uint8_t *stars, int first, int end,
+                                     int sections[SONG_RATING_SECTION_COUNT], void *context) {
     album_rating_order_context_t *ctx = context;
     album_rating_key_row_t rows[RATING_ORDER_BATCH];
     if (!album_rating_group_page(rows, first, end, ctx->generation, ctx->incarnation)) return false;
@@ -91,18 +93,18 @@ static bool album_rating_bucket_page(uint8_t *stars, int first, int end, int *se
         rated_album_t *found = ctx->rating_count ? bsearch(&key, ctx->ratings, (size_t)ctx->rating_count,
             sizeof(*ctx->ratings), album_rating_identity_cmp) : NULL;
         int rating = rating_writer_effective_stars(path, found ? found->stars : 0);
-        stars[rank] = (uint8_t)(rating < 0 ? 0 : rating > 5 ? 5 : rating);
+        stars[rank] = (uint8_t)(rating < 0 ? 0 : rating > SONG_RATING_MAX_STARS ? SONG_RATING_MAX_STARS : rating);
         sections[stars[rank]]++;
     }
     return true;
 }
 
-bool metadata_db_load_album_rating_order(int **out_ranks, int out_sections[6],
+bool metadata_db_load_album_rating_order(int **out_ranks, int out_sections[SONG_RATING_SECTION_COUNT],
                                          int *out_count, int32_t *out_generation) {
     if (!out_ranks || !out_sections || !out_count || !out_generation) return false;
     *out_ranks = NULL;
     *out_count = 0;
-    memset(out_sections, 0, sizeof(int) * 6);
+    memset(out_sections, 0, sizeof(int) * SONG_RATING_SECTION_COUNT);
     unsigned revision = remote_state_revision();
     int count;
     uint32_t incarnation;
@@ -134,7 +136,7 @@ bool metadata_db_load_album_rating_order(int **out_ranks, int out_sections[6],
     valid = valid && remote_state_revision() == revision;
     if (!valid) {
         free(ranks);
-        memset(out_sections, 0, sizeof(int) * 6);
+        memset(out_sections, 0, sizeof(int) * SONG_RATING_SECTION_COUNT);
         return false;
     }
     *out_ranks = ranks;
@@ -753,7 +755,7 @@ bool metadata_db_walk_song_identities(bool (*visit)(const char * path, int32_t m
     return ok;
 }
 
-static bool rating_bucket_page(uint8_t *stars, int first, int end, int sections[6],
+static bool rating_bucket_page(uint8_t *stars, int first, int end, int sections[SONG_RATING_SECTION_COUNT],
                                 void *context) {
     int32_t generation = *(int32_t *)context;
     METADATA_DB_GUARD;
@@ -783,11 +785,11 @@ static bool rating_order_size(int *count, int32_t *generation) {
 }
 
 
-bool metadata_db_load_rating_order(int **out_ranks, int out_sections[6],
+bool metadata_db_load_rating_order(int **out_ranks, int out_sections[SONG_RATING_SECTION_COUNT],
                                    int *out_count, int32_t *out_generation) {
     *out_ranks = NULL;
     *out_count = 0;
-    memset(out_sections, 0, sizeof(int) * 6);
+    memset(out_sections, 0, sizeof(int) * SONG_RATING_SECTION_COUNT);
     int count;
     if (!rating_order_size(&count, out_generation)) return false;
     if (count <= 0) return true;

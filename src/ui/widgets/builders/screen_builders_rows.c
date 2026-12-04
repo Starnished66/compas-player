@@ -230,14 +230,14 @@ lv_obj_t * add_pill_summary_label(lv_obj_t * row) {
     const int32_t body_h = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_BODY));
     const int32_t sub_h = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT));
     const int32_t gap = BOARD_SCALE_PX(4);
-    lv_obj_align(title, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(24), -(gap + sub_h) / 2);
+    lv_obj_align(title, LV_ALIGN_LEFT_MID, GUI_TEXT_INSET, -(gap + sub_h) / 2);
     lv_obj_t * label = lv_label_create(row);
     lv_obj_add_style(label, &style_theme_text_muted, 0);
     lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
     lv_obj_set_width(label, lv_obj_get_width(row) - BOARD_SCALE_PX(84));
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-    lv_obj_align(label, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(24), (body_h + gap) / 2);
-    int32_t needed = LV_MAX(ui_list_row_height(), body_h + sub_h + gap + BOARD_SCALE_PX(32));
+    lv_obj_align(label, LV_ALIGN_LEFT_MID, GUI_TEXT_INSET, (body_h + gap) / 2);
+    int32_t needed = LV_MAX(ui_list_row_height(), body_h + sub_h + gap + LIST_ROW_TEXT_VERTICAL_PADDING);
     if (lv_obj_get_height(row) < needed) lv_obj_set_height(row, needed);
     return label;
 }
@@ -275,7 +275,7 @@ int32_t configure_pill_toggle_row_wrap(lv_obj_t * row, lv_obj_t * label, lv_obj_
     lv_obj_set_style_pad_top(label, 0, 0);
     lv_obj_set_width(label, pill_row_toggle_label_width(row, label, toggle));
     int32_t label_height = set_wrapped_label_two_line_height(label);
-    int32_t row_height = LV_MAX(lv_obj_get_height(row), label_height + BOARD_SCALE_PX(32));
+    int32_t row_height = LV_MAX(lv_obj_get_height(row), label_height + LIST_ROW_TEXT_VERTICAL_PADDING);
     lv_obj_set_height(row, row_height);
     lv_obj_align(label, LV_ALIGN_LEFT_MID, label_left, 0);
     return row_height;
@@ -446,8 +446,7 @@ lv_obj_t * add_section_header(lv_obj_t * parent, const char * text) {
     lv_obj_set_style_max_width(label, LIST_ROW_WIDTH, 0);
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
-    lv_obj_set_style_pad_left(label, BOARD_SCALE_PX(24), 0);
-    lv_obj_set_style_pad_right(label, BOARD_SCALE_PX(24), 0);
+    lv_obj_set_style_pad_hor(label, GUI_TEXT_INSET, 0);
     lv_obj_set_style_pad_top(label, BOARD_SCALE_PX(12), 0);
     lv_obj_set_style_pad_bottom(label, BOARD_SCALE_PX(4), 0);
     return label;

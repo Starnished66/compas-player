@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 
+#define REMOTE_TRACK_PREFIX "remote://"
 #define STREAM_REQUEST_SLOTS 3
 #define STREAM_WAIT_MS 15000
 #define STREAM_DEFAULT_TTL 60
@@ -76,13 +77,16 @@ static uint64_t cond_clock_ms(void) {
 
 static int find_meta_locked(const char *path) {
     if (!remote_track_path_is_remote(path)) return -1;
-    const char *rest = path + 9, *slash = strchr(rest, '/');
+    const char *provider = path + (sizeof(REMOTE_TRACK_PREFIX) - 1);
+    const char *slash = strchr(provider, '/');
     if (!slash) return -1;
-    size_t pn = (size_t)(slash - rest);
-    for (int i = 0; i < remote_track_table_count; ++i)
-        if (strlen(remote_track_table[i].provider) == pn &&
-            !strncmp(remote_track_table[i].provider, rest, pn) &&
-            !strcmp(remote_track_table[i].track_id, slash + 1)) return i;
+    size_t provider_len = (size_t)(slash - provider);
+    for (int i = 0; i < remote_track_table_count; ++i) {
+        const remote_track_meta_t *entry = &remote_track_table[i];
+        if (strlen(entry->provider) == provider_len &&
+            strncmp(entry->provider, provider, provider_len) == 0 &&
+            strcmp(entry->track_id, slash + 1) == 0) return i;
+    }
     return -1;
 }
 
@@ -133,12 +137,12 @@ bool remote_track_make_key(const char * provider, const char * track_id, char * 
     for (const char * p = track_id; *p; p++) {
         if (*p == '/' || (unsigned char) *p < 0x20) return false;
     }
-    int n = snprintf(out, out_size, "remote://%s/%s", provider, track_id);
+    int n = snprintf(out, out_size, REMOTE_TRACK_PREFIX "%s/%s", provider, track_id);
     return n > 0 && (size_t) n < out_size;
 }
 
 bool remote_track_path_is_remote(const char * path) {
-    return path && strncmp(path, "remote://", 9) == 0;
+    return path && strncmp(path, REMOTE_TRACK_PREFIX, sizeof(REMOTE_TRACK_PREFIX) - 1) == 0;
 }
 
 bool remote_track_meta_set_all(const remote_track_meta_t * entries, int count) {
@@ -188,25 +192,12 @@ bool remote_track_meta_set_all(const remote_track_meta_t * entries, int count) {
 }
 
 bool remote_track_meta_copy_for_path(const char * path, remote_track_meta_t * out) {
-    if (!remote_track_path_is_remote(path)) return false;
-    const char * rest = path + 9; /* skip the "remote://" prefix already confirmed present */
-    const char * slash = strchr(rest, '/');
-    if (!slash) return false; /* malformed -- no provider/track_id separator */
-    size_t provider_len = (size_t) (slash - rest);
-    const char * track_id = slash + 1;
-    bool found = false;
+    if (!out || !remote_track_path_is_remote(path)) return false;
     pthread_mutex_lock(&remote_track_mutex);
-    for (int i = 0; i < remote_track_table_count; i++) {
-        if (strlen(remote_track_table[i].provider) == provider_len &&
-            strncmp(remote_track_table[i].provider, rest, provider_len) == 0 &&
-            strcmp(remote_track_table[i].track_id, track_id) == 0) {
-            *out = remote_track_table[i];
-            found = true;
-            break;
-        }
-    }
+    int index = find_meta_locked(path);
+    if (index >= 0) *out = remote_track_table[index];
     pthread_mutex_unlock(&remote_track_mutex);
-    return found;
+    return index >= 0;
 }
 
 bool remote_track_meta_copy_fresh_for_path(const char *path, remote_track_meta_t *out) {

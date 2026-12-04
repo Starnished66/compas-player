@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "song_rating.h"
 
 /* Must match tagcache's maximum metadata text field, including the NUL. */
 #define METADATA_DB_TEXT_MAX 600
@@ -437,7 +438,7 @@ int metadata_db_get_albums_page_sorted(const char * artist_filter, metadata_db_a
 int metadata_db_album_canonical_to_sorted(metadata_db_album_sort_t sort, int canonical_rank);
 /* Canonical album ranks grouped by rating 5..0, preserving canonical name order
  * inside each group. Sections are counts for stars 0..5. */
-bool metadata_db_load_album_rating_order(int **out_ranks, int out_sections[6],
+bool metadata_db_load_album_rating_order(int **out_ranks, int out_sections[SONG_RATING_SECTION_COUNT],
                                          int *out_count, int32_t *out_generation);
 int metadata_db_get_albums_at_canonical_ranks(const int *ranks, int count, group_row_t *out_rows);
 bool metadata_db_album_sort_available(metadata_db_album_sort_t sort);
@@ -576,7 +577,7 @@ void metadata_db_load_subsonic_servers(subsonic_server_row_t ** out_rows, int * 
  * database is busy too, so UI callers retry later. */
 bool metadata_db_try_rating_order_available(void);
 /* Rating buckets in descending order, title ranks stable within each bucket. */
-bool metadata_db_load_rating_order(int **out_ranks, int out_sections[6],
+bool metadata_db_load_rating_order(int **out_ranks, int out_sections[SONG_RATING_SECTION_COUNT],
                                    int *out_count, int32_t *out_generation);
 int metadata_db_get_songs_at_title_ranks(const int *ranks, int count,
                                         song_row_t *out_rows);

@@ -108,8 +108,7 @@ int rating_order_copy_page(const rating_order_t *order, int offset, int count,
                            compact_list_page_row_t rows[], int *ranks, int *item_count) {
     *item_count = 0;
     if (!order->loaded) return -1;
-    int total = order->count;
-    for (int s = 0; s < 6; s++) total += order->sections[s] > 0;
+    int total = rating_visible_row_count(order->count, order->sections);
     if (offset < 0 || count <= 0 || offset >= total) return 0;
     if (count > total - offset) count = total - offset;
     for (int i = 0; i < count; i++) {

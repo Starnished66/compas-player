@@ -693,11 +693,7 @@ int gui_plugin_show_list(const char * title, const char * const * labels, const 
         if (row_h > PILL_ROW_HEIGHT_MAX) row_h = PILL_ROW_HEIGHT_MAX;
     }
     int32_t row_w = LIST_ROW_WIDTH;
-    if (width > 0) {
-        row_w = width;
-        if (row_w < PILL_ROW_WIDTH_MIN) row_w = PILL_ROW_WIDTH_MIN;
-        if (row_w > PILL_ROW_WIDTH_MAX) row_w = PILL_ROW_WIDTH_MAX;
-    }
+    if (width > 0) row_w = pill_row_clamp_width(width);
 
     for (int i = 0; i < count; i++) {
         const char * icon = icon_paths ? icon_paths[i] : NULL;
@@ -731,7 +727,7 @@ int gui_plugin_show_list(const char * title, const char * const * labels, const 
         lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_style(row, &list_row_pressed_style, LV_STATE_PRESSED);
 
-        int32_t label_left = icon ? BOARD_SCALE_PX(96) : LIST_ROW_LABEL_INSET;
+        int32_t label_left = icon ? LIST_ROW_LABEL_WITH_ICON_INSET : LIST_ROW_LABEL_INSET;
         int32_t label_width = row_w - label_left - LIST_ROW_LABEL_INSET;
         const char * source = labels[i] ? labels[i] : "";
         const char * newline = wrap_labels && wrap_labels[i] ? strchr(source, '\n') : NULL;
@@ -762,7 +758,7 @@ int gui_plugin_show_list(const char * title, const char * const * labels, const 
             int32_t needed = metadata_y + lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)) +
                              BOARD_SCALE_PX(10);
             if (needed > lv_obj_get_height(row)) lv_obj_set_height(row, needed);
-            pill_row_apply_icon(row, title, icon, BOARD_SCALE_PX(44), LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(28), 0);
+            pill_row_apply_icon(row, title, icon, LIST_ROW_ICON_SIZE, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
             lv_obj_align(title, LV_ALIGN_TOP_LEFT, label_left, BOARD_SCALE_PX(10));
             lv_obj_align(metadata, LV_ALIGN_TOP_LEFT, label_left, metadata_y);
         } else {
@@ -773,7 +769,7 @@ int gui_plugin_show_list(const char * title, const char * const * labels, const 
              * including the user's font tier and custom font. */
             lv_obj_set_style_text_font(label, pill_row_resolve_text_size(text_size), 0);
             lv_obj_align(label, LV_ALIGN_LEFT_MID, label_left, 0);
-            pill_row_apply_icon(row, label, icon, BOARD_SCALE_PX(44), LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(28), 0);
+            pill_row_apply_icon(row, label, icon, LIST_ROW_ICON_SIZE, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
             /* The icon helper sets a compact default inset; match the native
              * category text column after installing the plugin's icon. */
             lv_obj_align(label, LV_ALIGN_LEFT_MID, label_left, 0);
@@ -1195,10 +1191,7 @@ static void apply_plugin_pill_row_resize(lv_obj_t * row_obj, int32_t row_height,
         lv_obj_set_height(row_obj, height);
     }
     if (row_width > 0) {
-        int32_t width = row_width;
-        if (width < PILL_ROW_WIDTH_MIN) width = PILL_ROW_WIDTH_MIN;
-        if (width > PILL_ROW_WIDTH_MAX) width = PILL_ROW_WIDTH_MAX;
-        lv_obj_set_width(row_obj, width);
+        lv_obj_set_width(row_obj, pill_row_clamp_width(row_width));
     }
     lv_obj_set_style_bg_image_src(row_obj, NULL, 0);
     lv_obj_set_style_radius(row_obj, LIST_ROW_RADIUS, 0);
@@ -1312,18 +1305,16 @@ static void populate_plugin_settings_list_screen(int slot) {
             lv_obj_add_event_cb(row_obj, plugin_settings_toggle_row_click_cb, LV_EVENT_CLICKED, packed);
             lv_obj_t * label = lv_obj_get_child(row_obj, 0); /* add_pill_row_base()'s own child-0-is-the-label layout */
             lv_obj_set_style_text_font(label, pill_row_resolve_text_size(text_size), 0);
-            pill_row_apply_icon(row_obj, label, icon, BOARD_SCALE_PX(44), LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(28), 0);
+            pill_row_apply_icon(row_obj, label, icon, LIST_ROW_ICON_SIZE, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
             apply_plugin_pill_row_resize(row_obj, st->row_height, st->row_width);
-            int32_t left = icon ? BOARD_SCALE_PX(96) : BOARD_SCALE_PX(24);
+            int32_t left = icon ? LIST_ROW_LABEL_WITH_ICON_INSET : LIST_ROW_LABEL_INSET;
             lv_obj_align(label, LV_ALIGN_LEFT_MID, left, 0);
             int32_t label_width = pill_row_toggle_label_width(row_obj, label, lv_obj_get_child(row_obj, 1));
             configure_plugin_row_label(row_obj, label, label_width, st->wrap);
         } else if (st->type == PLUGIN_SETTINGS_ROW_SLIDER) {
             lv_obj_t * card = add_pill_slider_row(list, st->label, st->slider_min, st->slider_max, st->slider_value,
                                                    plugin_settings_slider_event_cb, packed, icon, text_size);
-            int32_t row_width = st->row_width > 0 ? st->row_width : pill_row_default_width();
-            if (row_width < PILL_ROW_WIDTH_MIN) row_width = PILL_ROW_WIDTH_MIN;
-            if (row_width > PILL_ROW_WIDTH_MAX) row_width = PILL_ROW_WIDTH_MAX;
+            int32_t row_width = pill_row_clamp_width(st->row_width > 0 ? st->row_width : pill_row_default_width());
             lv_obj_set_width(card, row_width);
             if (plugin_settings_list_slider_card_count[slot] < PLUGIN_SETTINGS_LIST_MAX_SLIDERS) {
                 plugin_settings_list_slider_cards[slot][plugin_settings_list_slider_card_count[slot]++] = card;
@@ -1333,14 +1324,12 @@ static void populate_plugin_settings_list_screen(int slot) {
             lv_obj_add_event_cb(row_obj, plugin_settings_tap_row_click_cb, LV_EVENT_CLICKED, packed);
             lv_obj_t * label = lv_obj_get_child(row_obj, 0);
             lv_obj_set_style_text_font(label, pill_row_resolve_text_size(text_size), 0);
-            pill_row_apply_icon(row_obj, label, icon, BOARD_SCALE_PX(44), LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(28), 0);
+            pill_row_apply_icon(row_obj, label, icon, LIST_ROW_ICON_SIZE, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
             apply_plugin_pill_row_resize(row_obj, st->row_height, st->row_width);
-            int32_t row_width = st->row_width > 0 ? st->row_width : pill_row_default_width();
-            if (row_width < PILL_ROW_WIDTH_MIN) row_width = PILL_ROW_WIDTH_MIN;
-            if (row_width > PILL_ROW_WIDTH_MAX) row_width = PILL_ROW_WIDTH_MAX;
-            int32_t left = icon ? BOARD_SCALE_PX(96) : BOARD_SCALE_PX(24);
+            int32_t row_width = pill_row_clamp_width(st->row_width > 0 ? st->row_width : pill_row_default_width());
+            int32_t left = icon ? LIST_ROW_LABEL_WITH_ICON_INSET : LIST_ROW_LABEL_INSET;
             lv_obj_align(label, LV_ALIGN_LEFT_MID, left, 0);
-            configure_plugin_row_label(row_obj, label, row_width - left - BOARD_SCALE_PX(60), st->wrap);
+            configure_plugin_row_label(row_obj, label, row_width - left - LIST_ROW_CHEVRON_RESERVE, st->wrap);
         }
     }
 

@@ -400,8 +400,8 @@ static lv_obj_t * build_books_screen(void) {
 
     for (int i = 0; i < count; ++i) items[i].out_row = &native_rows[i];
     /* The builder scales PILL_ROW_ICON_PX_DEFAULT by BOARD_SCALE_PX itself, so
-     * the percent is the unscaled 44/64 ratio (rounded up). */
-    int icon_percent = (44 * 100 + PILL_ROW_ICON_PX_DEFAULT - 1) / PILL_ROW_ICON_PX_DEFAULT;
+     * round the unscaled icon-size ratio up to a whole percent. */
+    int icon_percent = (LIST_ROW_ICON_DESIGN_PX * 100 + PILL_ROW_ICON_PX_DEFAULT - 1) / PILL_ROW_ICON_PX_DEFAULT;
     lv_obj_t * scr = build_pill_list_screen(TR("Books"), generic_back_cb, items, count, gui_theme_accent_style(), GUI_ROW_GAP, icon_percent);
     if (native_rows[0]) decorate_category_row(native_rows[0], "submenu/books.png");
     if (native_rows[1]) decorate_category_row(native_rows[1], "submenu/favorites.png");
@@ -410,10 +410,10 @@ static lv_obj_t * build_books_screen(void) {
         if (items[i].icon_asset) {
             lv_obj_t * label = lv_obj_get_child(native_rows[i], 0);
             lv_obj_t * icon = lv_obj_get_child(native_rows[i], 1);
-            lv_obj_align(icon, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(28), 0);
-            lv_obj_align(label, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(96), 0);
+            lv_obj_align(icon, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
+            lv_obj_align(label, LV_ALIGN_LEFT_MID, LIST_ROW_LABEL_WITH_ICON_INSET, 0);
             lv_obj_update_layout(native_rows[i]);
-            configure_scrolling_row_label(label, lv_obj_get_width(native_rows[i]) - BOARD_SCALE_PX(96) - 60);
+            configure_scrolling_row_label(label, lv_obj_get_width(native_rows[i]) - LIST_ROW_LABEL_WITH_ICON_INSET - LIST_ROW_CHEVRON_RESERVE);
         }
     }
     for (int i = 0; i < count; ++i) items[i].out_row = NULL;

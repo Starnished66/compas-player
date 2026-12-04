@@ -64,7 +64,7 @@ lv_obj_t * add_network_explanation(lv_obj_t * list, const char * text) {
     lv_label_set_long_mode(explanation, LV_LABEL_LONG_WRAP);
     lv_obj_add_style(explanation, &style_theme_text_muted, 0);
     lv_obj_set_style_text_font(explanation, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-    lv_obj_set_style_pad_left(explanation, BOARD_SCALE_PX(24), 0);
+    lv_obj_set_style_pad_left(explanation, GUI_TEXT_INSET, 0);
     lv_obj_set_style_pad_top(explanation, BOARD_SCALE_PX(12), 0);
     return explanation;
 }

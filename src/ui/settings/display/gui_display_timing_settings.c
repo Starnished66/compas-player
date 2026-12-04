@@ -9,6 +9,8 @@
 
 #include <stdio.h>
 
+#define DISPLAY_TIMING_CARD_TOP_GAP BOARD_SCALE_PY(20)
+
 static lv_obj_t * screen_timeout_screen;
 static lv_obj_t * screen_dimming_screen;
 static setting_slider_t screen_timeout_ui;
@@ -82,7 +84,7 @@ static lv_obj_t * build_screen_timeout_screen(void) {
         .fmt = format_screen_timeout,
         .slider_cb = screen_timeout_slider_event_cb,
     });
-    lv_obj_align(screen_timeout_ui.card, LV_ALIGN_TOP_MID, 0, STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT + BOARD_SCALE_PY(20));
+    lv_obj_align(screen_timeout_ui.card, LV_ALIGN_TOP_MID, 0, STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT + DISPLAY_TIMING_CARD_TOP_GAP);
 
     finalize_screen_navigation(scr);
     return scr;
@@ -167,7 +169,7 @@ static lv_obj_t * build_screen_dimming_screen(void) {
         .fmt = format_screen_timeout,
         .slider_cb = screen_dim_delay_slider_event_cb,
     });
-    lv_obj_align(screen_dimming_ui.card, LV_ALIGN_TOP_MID, 0, STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT + BOARD_SCALE_PY(20));
+    lv_obj_align(screen_dimming_ui.card, LV_ALIGN_TOP_MID, 0, STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT + DISPLAY_TIMING_CARD_TOP_GAP);
 
     finalize_screen_navigation(scr);
     return scr;

@@ -54,8 +54,7 @@ static void populate_custom_font_screen(void) {
         lv_obj_set_width(empty_note, lv_pct(100));
         lv_label_set_long_mode(empty_note, LV_LABEL_LONG_WRAP);
         lv_obj_set_style_text_align(empty_note, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_style_pad_left(empty_note, BOARD_SCALE_PX(24), 0);
-        lv_obj_set_style_pad_right(empty_note, BOARD_SCALE_PX(24), 0);
+        lv_obj_set_style_pad_hor(empty_note, GUI_TEXT_INSET, 0);
         lv_obj_set_style_pad_top(empty_note, BOARD_SCALE_PX(12), 0);
     }
 }

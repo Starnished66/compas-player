@@ -44,9 +44,7 @@ int albums_rating_total(void) {
         metadata_db_get_group_counts(&artists, &album_artists, &albums);
         return albums;
     }
-    int total = order.count;
-    for (int s = 0; s < 6; s++) total += order.sections[s] > 0;
-    return total;
+    return rating_visible_row_count(order.count, order.sections);
 }
 
 bool albums_rating_resolve_row(int row, group_row_t *out) {

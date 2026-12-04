@@ -149,7 +149,7 @@ void populate_wifi_info_screen(void) {
         lv_obj_t * label = lv_label_create(wifi_info_list);
         lv_label_set_text(label, wifi_settings_snapshot_active ? TR("Loading...") : TR("Not connected"));
         lv_obj_add_style(label, &style_theme_text_muted, 0);
-        lv_obj_set_style_pad_left(label, BOARD_SCALE_PX(24), 0);
+        lv_obj_set_style_pad_left(label, GUI_TEXT_INSET, 0);
         return;
     }
 
@@ -170,8 +170,7 @@ void populate_wifi_info_screen(void) {
         lv_obj_set_width(label, lv_pct(100));
         lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
         lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
-        lv_obj_set_style_pad_left(label, BOARD_SCALE_PX(24), 0);
-        lv_obj_set_style_pad_right(label, BOARD_SCALE_PX(24), 0);
+        lv_obj_set_style_pad_hor(label, GUI_TEXT_INSET, 0);
         lv_obj_set_style_pad_top(label, BOARD_SCALE_PX(12), 0);
     }
 }

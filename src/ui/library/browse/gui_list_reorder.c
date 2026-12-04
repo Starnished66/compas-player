@@ -156,14 +156,15 @@ static void gui_list_reorder_timer_cb(lv_timer_t * timer) {
     state->pointer_y = p.y;
     lv_area_t list_area;
     lv_obj_get_coords(state->list, &list_area);
-    int32_t edge = BOARD_SCALE_PX(36);
+    const int32_t edge = BOARD_SCALE_PX(36);
+    const int32_t max_scroll_step = BOARD_SCALE_PX(24);
     if (p.y < list_area.y1 + edge) {
         int32_t scroll = list_area.y1 + edge - p.y;
-        if (scroll > BOARD_SCALE_PX(24)) scroll = BOARD_SCALE_PX(24);
+        if (scroll > max_scroll_step) scroll = max_scroll_step;
         lv_obj_scroll_by_bounded(state->list, 0, scroll, LV_ANIM_OFF);
     } else if (p.y > list_area.y2 - edge) {
         int32_t scroll = p.y - (list_area.y2 - edge);
-        if (scroll > BOARD_SCALE_PX(24)) scroll = BOARD_SCALE_PX(24);
+        if (scroll > max_scroll_step) scroll = max_scroll_step;
         lv_obj_scroll_by_bounded(state->list, 0, -scroll, LV_ANIM_OFF);
     }
     if (gui_list_reorder_rows(state, state->drag_id, state->pointer_y)) state->changed = true;
