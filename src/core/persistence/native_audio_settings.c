@@ -6,6 +6,8 @@
 #include "../../plugins/storage/plugin_storage.h"
 #include "../../plugins/lifecycle/plugin_disabled_list.h"
 #include "../../library/browser/paths/library_paths.h"
+#include "../../library/artwork/support/library_endian.h"
+#include <libgen.h>
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -221,7 +223,7 @@ static bool write_file(const char * path, const char * text) {
     if (fclose(f)) ok = false;
     if (ok) ok = rename(temp, path) == 0;
     if (!ok) unlink(temp);
-    return ok;
+    return ok && library_fsync_dir(dirname(temp));
 }
 
 bool native_mseb_preset_write(int slot, bool named, const native_mseb_state_t * state, const char * name) {
