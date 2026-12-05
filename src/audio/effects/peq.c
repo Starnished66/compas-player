@@ -1290,11 +1290,15 @@ bool peq_scan_profiles(const char * root, char *** out_paths, int * out_count) {
         if (stat(full_path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
 
         if (count == capacity) {
-            capacity = capacity ? capacity * 2 : 16;
-            paths = realloc(paths, sizeof(char *) * (size_t) capacity);
+            int new_capacity = capacity ? capacity * 2 : 16;
+            char ** new_paths = realloc(paths, sizeof(char *) * (size_t) new_capacity);
+            if (!new_paths) break;
+            paths = new_paths;
+            capacity = new_capacity;
         }
-        paths[count] = strdup(full_path);
-        count++;
+        char * path = strdup(full_path);
+        if (!path) break;
+        paths[count++] = path;
     }
     closedir(dir);
 
