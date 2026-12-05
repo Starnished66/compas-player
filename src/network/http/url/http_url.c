@@ -13,13 +13,20 @@ bool http_conn_parse_url(const char * url, bool * out_https, char * host, size_t
 
     const char * host_start = p;
     const char * host_end = p;
-    while (*host_end && *host_end != ':' && *host_end != '/') host_end++;
+    bool bracketed = *p == '[';
+    if (bracketed) {
+        host_start = p + 1;
+        host_end = strchr(host_start, ']');
+        if (!host_end || (host_end[1] && host_end[1] != ':' && host_end[1] != '/')) return false;
+    } else {
+        while (*host_end && *host_end != ':' && *host_end != '/') host_end++;
+    }
     size_t host_len = (size_t) (host_end - host_start);
     if (host_len == 0 || host_len >= host_size) return false;
     memcpy(host, host_start, host_len);
     host[host_len] = '\0';
 
-    p = host_end;
+    p = host_end + (bracketed ? 1 : 0);
     if (*p == ':') {
         p++;
         const char * port_start = p;
@@ -47,4 +54,15 @@ bool http_conn_parse_url(const char * url, bool * out_https, char * host, size_t
         snprintf(path, path_size, "%.*s", (int) p_len, p);
     }
     return true;
+}
+
+/* host is the unbracketed name/literal returned by http_conn_parse_url. */
+bool http_format_host(char * out, size_t out_size, const char * host, const char * port, bool https) {
+    bool ipv6 = strchr(host, ':') != NULL;
+    /* Leading zeroes do not make a default port non-default. */
+    while (port[0] == '0' && port[1]) port++;
+    bool default_port = strcmp(port, https ? "443" : "80") == 0;
+    int n = snprintf(out, out_size, "%s%s%s%s%s", ipv6 ? "[" : "", host, ipv6 ? "]" : "",
+                     default_port ? "" : ":", default_port ? "" : port);
+    return n >= 0 && (size_t) n < out_size;
 }

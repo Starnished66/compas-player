@@ -225,21 +225,23 @@ static bool read_stream_header(void * ctx, const char * name, char * value) {
     return true;
 }
 
-static bool send_stream_request(http_conn_t *conn, const char *host, const char *path,
+static bool send_stream_request(http_conn_t *conn, const char *host, const char *port, const char *path,
                                  bool range, uint64_t offset, const char *if_range, bool request_icy) {
+    char authority[280];
+    if (!http_format_host(authority, sizeof(authority), host, port, conn->is_https)) return false;
     char request[2800];
     int n = range ? snprintf(request, sizeof(request),
                              "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: "
                              "Compas/compas_player\r\nIcy-MetaData: %d\r\nRange: "
                              "bytes=%llu-\r\n%s%s%sConnection: close\r\n\r\n",
-                             path, host, request_icy ? 1 : 0, (unsigned long long)offset,
+                             path, authority, request_icy ? 1 : 0, (unsigned long long)offset,
                              if_range ? "If-Range: " : "",
                              if_range ? if_range : "", if_range ? "\r\n" : "")
                   : snprintf(request, sizeof(request),
                              "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: "
                              "Compas/compas_player\r\nIcy-MetaData: "
                              "%d\r\nConnection: close\r\n\r\n",
-                             path, host, request_icy ? 1 : 0);
+                             path, authority, request_icy ? 1 : 0);
     if (n < 0 || (size_t)n >= sizeof(request) ||
         !write_request(conn, request, (size_t)n))
         return false;
@@ -268,7 +270,7 @@ static bool open_response_raw(const char * url, bool verify_tls, int redirects_l
         return false;
     }
     r->reader.conn = r->conn;
-    if (!send_stream_request(r->conn, host, path, range, offset, if_range, request_icy)) goto fail;
+    if (!send_stream_request(r->conn, host, port, path, range, offset, if_range, request_icy)) goto fail;
     char location[2048] = "";
     http_head_t head = { .location = location, .location_size = sizeof(location),
                          .allow_header_eof = true };

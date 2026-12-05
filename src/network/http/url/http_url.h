@@ -11,4 +11,7 @@
 bool http_conn_parse_url(const char * url, bool * out_https, char * host, size_t host_size,
                          char * port, size_t port_size, char * path, size_t path_size);
 
+/* Formats a Host field value with IPv6 brackets and a non-default port. */
+bool http_format_host(char * out, size_t out_size, const char * host, const char * port, bool https);
+
 #endif

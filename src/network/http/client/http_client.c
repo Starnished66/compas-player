@@ -166,17 +166,22 @@ static bool do_request(const char * url, bool verify_tls, int * out_status, body
         return false;
     }
 
+    char authority[280];
+    if (!http_format_host(authority, sizeof(authority), host, port, is_https)) {
+        http_conn_close(&conn);
+        return false;
+    }
     char request[2560];
     int req_len;
     if (post) {
         req_len = snprintf(request, sizeof(request),
                            "POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Compas/compas_player\r\n"
                            "Content-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-                           path, host, content_type, body_size);
+                           path, authority, content_type, body_size);
     } else {
         req_len = snprintf(request, sizeof(request),
                            "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Compas/compas_player\r\nConnection: close\r\n\r\n",
-                           path, host);
+                           path, authority);
     }
     if (req_len < 0 || (size_t) req_len >= sizeof(request)) {
         DBG_LOG("http_client: request too long for path='%s'\n", path);
@@ -548,7 +553,7 @@ static bool total_timeout_progress_cb(uint64_t downloaded, uint64_t total, void 
  * over this function's own defaults for each -- checked case-
  * insensitively via http_headers_get() -- so a plugin that wants a custom
  * User-Agent isn't silently overridden. */
-static bool send_request_ex(http_conn_t * conn, const http_request_t * req, const char * host, const char * path) {
+static bool send_request_ex(http_conn_t * conn, const http_request_t * req, const char * host, const char * port, const char * path) {
     /* Defense in depth -- http_request_ex() already validates every
      * plugin-supplied header once at the top level (see its own comment),
      * so this should never actually trigger; kept here anyway as the
@@ -579,7 +584,11 @@ static bool send_request_ex(http_conn_t * conn, const http_request_t * req, cons
         pos += (size_t) n; \
     } while (0)
 
-    if (!has_host) APPEND_HDR("Host: %s\r\n", host);
+    if (!has_host) {
+        char authority[280];
+        if (!http_format_host(authority, sizeof(authority), host, port, conn->is_https)) return false;
+        APPEND_HDR("Host: %s\r\n", authority);
+    }
     if (!has_ua) APPEND_HDR("User-Agent: Compas/compas_player\r\n");
     if (!has_conn) APPEND_HDR("Connection: close\r\n");
     if (!has_ct && req->content_type && req->content_type[0]) APPEND_HDR("Content-Type: %s\r\n", req->content_type);
@@ -696,7 +705,7 @@ static bool http_request_ex_internal(http_request_t * req, http_cancel_token_t *
         return false;
     }
 
-    if (!send_request_ex(&conn, req, host, path)) {
+    if (!send_request_ex(&conn, req, host, port, path)) {
         http_conn_close(&conn);
         resp->error = cancel_requested(cancel) ? HTTP_ERR_CANCELLED : HTTP_ERR_IO;
         return false;
@@ -967,8 +976,14 @@ static bool file_get_hop(file_transfer_t *t, const char *url, char *location, si
         return false;
     }
     conn.deadline_ms = t->deadline;
+    char authority[280];
+    if (!http_format_host(authority, sizeof(authority), host, port, https)) {
+        t->result->error = HTTP_ERR_INVALID_URL;
+        http_conn_close(&conn);
+        return false;
+    }
     char request[2560];
-    int n = snprintf(request, sizeof(request), "GET %s HTTP/1.1\r\nHost: %s:%s\r\nUser-Agent: Compas/compas_player\r\nConnection: close\r\n\r\n", path, host, port);
+    int n = snprintf(request, sizeof(request), "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Compas/compas_player\r\nConnection: close\r\n\r\n", path, authority);
     bool ok = n > 0 && (size_t)n < sizeof(request) && write_all(&conn, (const uint8_t *)request, (size_t)n);
     if (ok) ok = file_read_response(&conn, t, location, location_size);
     if (!ok && !t->result->error[0])
