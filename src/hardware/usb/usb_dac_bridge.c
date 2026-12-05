@@ -308,12 +308,30 @@ static bool ring_buffer_init(ring_buffer_t * rb, size_t capacity) {
     rb->tail = 0;
     rb->count = 0;
     rb->producer_finished = false;
-    rb->initialized = true;
-    pthread_mutex_init(&rb->mutex, NULL);
-    pthread_cond_init(&rb->cond_data_available, NULL);
+    rb->initialized = false;
     rb->dropped_bytes_total = 0;
     rb->last_drop_log_ns = 0;
+    if (pthread_mutex_init(&rb->mutex, NULL) != 0) goto fail;
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) != 0) {
+        pthread_mutex_destroy(&rb->mutex);
+        goto fail;
+    }
+    int rc = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    if (rc == 0) rc = pthread_cond_init(&rb->cond_data_available, &attr);
+    pthread_condattr_destroy(&attr);
+    if (rc != 0) {
+        pthread_mutex_destroy(&rb->mutex);
+        goto fail;
+    }
+    rb->initialized = true;
     return true;
+
+fail:
+    free(rb->data);
+    rb->data = NULL;
+    rb->capacity = 0;
+    return false;
 }
 
 static void ring_buffer_signal_finished(ring_buffer_t * rb) {
@@ -417,7 +435,7 @@ static size_t ring_buffer_read(ring_buffer_t * rb, uint8_t * dst, size_t max_len
     pthread_mutex_lock(&rb->mutex);
     while (rb->count == 0 && !stop_requested && !rb->producer_finished) {
         struct timespec until;
-        clock_gettime(CLOCK_REALTIME, &until);
+        clock_gettime(CLOCK_MONOTONIC, &until);
         until.tv_nsec += 50000000L;
         if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
         int rc = pthread_cond_timedwait(&rb->cond_data_available, &rb->mutex, &until);
