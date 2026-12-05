@@ -3,6 +3,8 @@
 #include "../../lua/plugin_lua_runtime.h"
 #include "../../../ui/assets/assets.h"
 #include "../../../core/system/lifecycle/screenshot.h"
+#include "../../../library/artwork/support/library_endian.h"
+#include <libgen.h>
 #include <fcntl.h>
 #include <string.h>
 #include <stdlib.h>
@@ -161,11 +163,12 @@ static bool copy_file(const char * src_path, const char * dst_path) {
     }
     ok = ok && !ferror(in);
     fclose(in);
+    if (ok) ok = fflush(out) == 0 && fsync(fileno(out)) == 0;
     if (fclose(out) != 0) ok = false;
 
     if (ok) ok = rename(tmp_path, dst_path) == 0;
     if (!ok) remove(tmp_path);
-    return ok;
+    return ok && library_fsync_dir(dirname(tmp_path));
 }
 #endif
 
