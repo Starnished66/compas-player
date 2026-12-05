@@ -662,3 +662,9 @@ bool metadata_db_try_get_cached_song_by_path(const char *path, song_row_t *out_r
     pthread_mutex_unlock(&display_song_cache_mutex);
     return found;
 }
+
+void metadata_db_complete_tag_upgrade(void) {
+    metadata_query_lock();
+    tagcache_complete_tag_upgrade();
+    metadata_query_unlock();
+}

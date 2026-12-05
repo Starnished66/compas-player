@@ -84,24 +84,33 @@ static size_t utf8_encode(uint32_t cp, char * out) {
 }
 
 /* Decodes `len` bytes of ID3v2-encoded text into UTF-8. Handles ISO-8859-1/
- * UTF-8 (copied as-is) and UTF-16/UTF-16BE (converted, including surrogate
+ * UTF-8 and UTF-16/UTF-16BE (converted, including surrogate
  * pairs) -- the encodings actually used in practice. Unsynchronization is not
  * undone; this covers the common case (tags written by mainstream taggers),
- * not every ID3v2 edge case. */
-static void id3_decode_text(uint8_t encoding, const uint8_t * text, uint32_t len, char * out, size_t out_size) {
-    out[0] = '\0';
-    if (encoding == 0x00 || encoding == 0x03) {
-        copy_bounded(out, out_size, (const char *) text, len);
-        return;
+ * not every ID3v2 edge case. With out == NULL, returns the decoded size. */
+static size_t id3_decode_text(uint8_t encoding, const uint8_t * text, uint32_t len, char * out, size_t out_size) {
+    if (out) out[0] = '\0';
+    if (encoding == 0x03) {
+        if (out) copy_bounded(out, out_size, (const char *) text, len);
+        return out ? strlen(out) : strnlen((const char *) text, len);
     }
 
     bool big_endian;
     size_t src = id3_utf16_start(encoding, text, len, &big_endian);
     size_t out_pos = 0;
     uint32_t codepoint;
-    while (out_pos + 4 < out_size && id3_utf16_next(text, len, &src, big_endian, &codepoint))
-        out_pos += utf8_encode(codepoint, out + out_pos);
-    out[out_pos] = '\0';
+    if (encoding > 3) return 0;
+    while (src < len) {
+        if (encoding == 0) { codepoint = text[src++]; if (!codepoint) break; }
+        else if (!id3_utf16_next(text, len, &src, big_endian, &codepoint)) break;
+        char bytes[4];
+        size_t n = utf8_encode(codepoint, bytes);
+        if (out && out_pos + n >= out_size) break;
+        if (out) memcpy(out + out_pos, bytes, n);
+        out_pos += n;
+    }
+    if (out) out[out_pos] = '\0';
+    return out_pos;
 }
 
 /* Same for a frame body whose first byte is the encoding byte. */
@@ -236,22 +245,10 @@ static void decode_id3v2_uslt_frame(const uint8_t * data, uint32_t size, track_m
 
     /* Lyrics are retained as complete text, so reject a frame whose decoded
      * form would exceed the sidecar limit instead of keeping a partial one. */
-    size_t decoded_len = 0;
-    if (encoding == 0x00 || encoding == 0x03) decoded_len = text_len;
-    else if (encoding == 0x01 || encoding == 0x02) {
-        const uint8_t * text = data + text_start;
-        bool big_endian;
-        size_t src = id3_utf16_start(encoding, text, text_len, &big_endian);
-        uint32_t cp;
-        char scratch[4];
-        while (id3_utf16_next(text, text_len, &src, big_endian, &cp)) {
-            decoded_len += utf8_encode(cp, scratch);
-            if (decoded_len > LYRICS_MAX_FILE_BYTES) return;
-        }
-    } else return;
+    size_t decoded_len = id3_decode_text(encoding, data + text_start, text_len, NULL, 0);
     if (decoded_len == 0 || decoded_len > LYRICS_MAX_FILE_BYTES) return;
 
-    size_t out_size = decoded_len + 5U;
+    size_t out_size = decoded_len + 1U;
     char * lyrics = malloc(out_size);
     if (lyrics) {
         id3_decode_text(encoding, data + text_start, text_len, lyrics, out_size);
@@ -361,6 +358,28 @@ static void id3_set_text(const uint8_t * payload, uint32_t n, char * dst, size_t
 }
 #define ID3_SET_TEXT(out, f, payload, n) id3_set_text((payload), (n), (out)->f, sizeof((out)->f), &(out)->has_##f)
 
+/* Split at aligned terminators; carry UTF-16 byte order across BOM-less values. */
+static void id3_append_values(const uint8_t * data, uint32_t n, track_metadata_t * out,
+                              id3_field_t field) {
+    if (n < 2 || data[0] > 3) return;
+    uint8_t encoding = data[0], decoder = encoding;
+    for (uint32_t pos = 1; pos < n;) {
+        uint32_t end = id3v2_terminated_field_end(data, n, pos, encoding);
+        uint32_t len = (end ? end - (encoding == 1 || encoding == 2 ? 2 : 1) : n) - pos;
+        if (encoding == 1 && len >= 2) {
+            bool be;
+            size_t bom = id3_utf16_start(1, data + pos, len, &be);
+            if (bom) { decoder = be ? 2 : 1; pos += bom; len -= bom; }
+        }
+        char value[132]; /* Extra code point lets append detect truncation. */
+        id3_decode_text(decoder, data + pos, len, value, sizeof(value));
+        if (field == ID3_F_ARTIST) APPEND_TAG_TEXT(out, artist, value, strlen(value));
+        else if (field == ID3_F_ALBUM_ARTIST) APPEND_TAG_TEXT(out, album_artist, value, strlen(value));
+        else APPEND_TAG_TEXT(out, genre, value, strlen(value));
+        pos = end ? end : n;
+    }
+}
+
 #define ID3_NUMBER_FIELD_BYTES 32U
 #define ID3_DATE_FIELD_BYTES 64U
 
@@ -368,10 +387,10 @@ static void id3_apply_text_field(id3_field_t field, const uint8_t * payload, uin
     char text[ID3_DATE_FIELD_BYTES];
     switch (field) {
     case ID3_F_TITLE: ID3_SET_TEXT(out, title, payload, n); break;
-    case ID3_F_ARTIST: ID3_SET_TEXT(out, artist, payload, n); break;
+    case ID3_F_ARTIST:
+    case ID3_F_ALBUM_ARTIST:
+    case ID3_F_GENRE: id3_append_values(payload, n, out, field); break;
     case ID3_F_ALBUM: ID3_SET_TEXT(out, album, payload, n); break;
-    case ID3_F_ALBUM_ARTIST: ID3_SET_TEXT(out, album_artist, payload, n); break;
-    case ID3_F_GENRE: ID3_SET_TEXT(out, genre, payload, n); break;
     case ID3_F_TRACK:
     case ID3_F_DISC:
         decode_id3v2_text_frame(payload, n, text, ID3_NUMBER_FIELD_BYTES);

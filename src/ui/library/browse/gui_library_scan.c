@@ -218,8 +218,9 @@ static bool library_prompt_taken_over(void) {
 
 /* One row per database format change, oldest first; add a row whenever
  * TAGCACHE_DATABASE_FORMAT / TC_INDEX_MIGRATE_BELOW is raised. */
-static const struct { int format; const char * reason; } library_format_changes[] = {
-    {9, N_("Compás 1.6.2 changed how artists are grouped.")},
+static const struct { int format; const char * reason; bool reread_tags; } library_format_changes[] = {
+    {9, N_("Compás 1.6.2 changed how artists are grouped."), false},
+    {10, N_("Compás 1.6.5 keeps every artist, album artist and genre in your tags."), true},
 };
 
 /* The reason of the newest change above the loaded format, then the shared tail. */
@@ -230,8 +231,7 @@ static void library_prompt_set_database_update_body(void) {
     for (size_t i = 0; i < sizeof(library_format_changes) / sizeof(library_format_changes[0]); i++)
         if (library_format_changes[i].format > loaded) reason = library_format_changes[i].reason;
     lv_label_set_text_fmt(library_update_prompt_body, "%s %s", TR(reason),
-                          TR("Update the library to apply it. You can keep listening while it updates. "
-                             "This may take a while."));
+                          TR("Update the library to apply it. This may take a while."));
 }
 
 /* After boot: an older database format asks the user to update it. */
@@ -591,6 +591,15 @@ static void start_library_index_migration(void) {
         gui_network_usb_storage_session_active() || gui_network_usb_storage_switch_pending()) {
         show_info_toast(TR("Library is busy"));
         return;
+    }
+    int loaded = 0;
+    if (!metadata_db_update_required(&loaded)) return;
+    for (size_t i = 0; i < sizeof(library_format_changes) / sizeof(library_format_changes[0]); i++) {
+        if (library_format_changes[i].format > loaded && library_format_changes[i].reread_tags) {
+            (void) start_library_rescan_job(false, LIBRARY_RESCAN_FORCE_METADATA, NULL, 0,
+                                           LIBRARY_SCAN_SCOPE_NONE, NULL, NULL);
+            return;
+        }
     }
     quiesce_thumbnails();
     library_rescan_mode = LIBRARY_RESCAN_MIGRATE_INDEXES;

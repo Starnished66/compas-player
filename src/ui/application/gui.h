@@ -265,6 +265,8 @@ void gui_plugin_refresh_file_browsers(void);
  * metadata already passed to a "track_started" event handler, populated at
  * the same two call sites that fire it) -- returns false (buffers/duration
  * untouched) if nothing is currently loaded. */
+/* First actual tag value, never inferred by splitting display punctuation. */
+const char * gui_plugin_get_primary_artist(void);
 bool gui_plugin_get_now_playing(char * title_out, size_t title_size, char * artist_out, size_t artist_size,
                                  char * album_out, size_t album_size, double * out_duration_seconds);
 

@@ -507,7 +507,7 @@ static int l_plugin_get_battery(lua_State * L) {
     return 1;
 }
 
-/* plugin.get_now_playing() -> title, artist, album, duration_seconds, or a
+/* plugin.get_now_playing() -> title, artist, album, duration_seconds, primary_artist, or a
  * single nil if nothing is loaded -- pull accessor for anything that isn't
  * reacting to the "track_started" event directly (e.g. a set_interval()
  * tick double-checking what's still playing). Backed by gui.c's own cached
@@ -526,7 +526,8 @@ static int l_plugin_get_now_playing(lua_State * L) {
     lua_pushstring(L, artist);
     lua_pushstring(L, album);
     lua_pushnumber(L, duration_seconds);
-    return 4;
+    lua_pushstring(L, gui_plugin_get_primary_artist());
+    return 5;
 }
 
 /* plugin.get_play_mode() -> "sequential" | "repeat_all" | "repeat_one" |

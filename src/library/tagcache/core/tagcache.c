@@ -221,7 +221,7 @@ int32_t tagcache_slot_count(void) { return db_open ? ent_count : 0; }
 bool tagcache_indexes_migrated(void) { return indexes_migrated; }
 
 bool tagcache_indexes_need_migration(void) {
-    return db_open && !open_read_only && disk_ready && !reader_legacy_active && committed_reader.loaded_index_version &&
+    return db_open && !open_read_only && disk_ready &&
            committed_reader.loaded_index_version < TC_INDEX_MIGRATE_BELOW;
 }
 
@@ -230,6 +230,8 @@ bool tagcache_indexes_need_migration(void) {
  * released, then reloads so readers use it. A failure keeps the older set. */
 bool tagcache_migrate_indexes(void (*unlock)(void), void (*lock)(void)) {
     if (!tagcache_indexes_need_migration()) return false;
+    /* Format 10 cannot be certified by rebuilding indexes from stored tags. */
+    if (tagcache_write_index_version() < TC_INDEX_VERSION) return false;
     int32_t gen = disk_gen;
     uint32_t old_version = committed_reader.loaded_index_version;
     /* The fresh build reader has no join marks: keep the loaded library's joining. */
@@ -424,3 +426,10 @@ int tagcache_album_song_ids(const char *album, const char *artist, int offset, i
 
 int32_t tagcache_title_rank_of_path(const char *path) { return reader_rank_of(find_path(path), false); }
 int32_t tagcache_recency_rank_of_path(const char *path) { return reader_rank_of(find_path(path), true); }
+
+/* Index-only writes must not claim that old, lossy tags were re-read.
+ * v9 and v10 have identical binary layouts; v10 certifies the new reader. */
+uint32_t tagcache_write_index_version(void) {
+    return disk_ready && committed_reader.loaded_index_version < TC_INDEX_VERSION &&
+           !tag_upgrade_complete ? 9u : TC_INDEX_VERSION;
+}

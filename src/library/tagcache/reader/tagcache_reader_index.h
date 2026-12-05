@@ -198,7 +198,7 @@ static const char *tc_index_suffixes[TC_IX_COUNT] = {
 };
 
 static const char *tc_index_version_ending(uint32_t version, bool v5) {
-    return version >= 9u ? ".v9" : version >= 7u ? ".v7" : version >= 6u ? ".v6" :
+    return version >= 10u ? ".v10" : version >= 9u ? ".v9" : version >= 7u ? ".v7" : version >= 6u ? ".v6" :
            version >= 5u && v5 ? ".v5" : "";
 }
 
@@ -284,7 +284,7 @@ bool reader_write_indexes(int32_t gen) {
     struct tc_index_meta meta;
     memset(&meta, 0, sizeof(meta));
     meta.magic = TC_INDEX_MAGIC;
-    meta.version = TC_INDEX_VERSION;
+    meta.version = tagcache_write_index_version();
     meta.generation = gen;
     meta.serial = master_serial;
     meta.commitid = master_commitid;
@@ -300,7 +300,7 @@ bool reader_write_indexes(int32_t gen) {
     for (int i = 0; i < TC_IX_COMPACT_RECENCY && ok; i++) {
         if (src[i] < 0) { ok = false; break; }
         char name[640], name_tmp[680];
-        tc_index_component_name(name, sizeof(name), gen, i, TC_INDEX_VERSION);
+        tc_index_component_name(name, sizeof(name), gen, i, meta.version);
         snprintf(name_tmp, sizeof(name_tmp), "%s.tmp", name);
         int out = open(name_tmp, O_CREAT | O_TRUNC | O_WRONLY, 0644);
         if (out < 0) { ok = false; break; }
@@ -312,14 +312,14 @@ bool reader_write_indexes(int32_t gen) {
     }
     if (ok) {
         char name[640];
-        tc_index_component_name(name, sizeof(name), gen, TC_IX_ARTIST_NAMES, TC_INDEX_VERSION);
+        tc_index_component_name(name, sizeof(name), gen, TC_IX_ARTIST_NAMES, meta.version);
         int out = open(name, O_CREAT | O_TRUNC | O_WRONLY, 0644);
         ok = out >= 0 && tc_index_copy_fd(reader_artist_names_fd, out, &meta.size[TC_IX_ARTIST_NAMES]);
         if (out >= 0 && !close_synced(out)) ok = false;
     }
     if (ok) {
         char name[640];
-        reader_query_index_name(name, sizeof(name), gen, TC_INDEX_VERSION);
+        reader_query_index_name(name, sizeof(name), gen, meta.version);
         int out = open(name, O_CREAT | O_TRUNC | O_RDWR, 0644);
         ok = out >= 0 && query_build(out);
         if (out >= 0 && !close_synced(out)) ok = false;
@@ -337,7 +337,7 @@ bool reader_write_indexes(int32_t gen) {
     for (size_t i = 0; ok && i < sizeof(compact_src) / sizeof(compact_src[0]); i++) {
         int component = compact_src[i].component;
         char name[640];
-        tc_index_component_name(name, sizeof(name), gen, component, TC_INDEX_VERSION);
+        tc_index_component_name(name, sizeof(name), gen, component, meta.version);
         int out = open(name, O_CREAT | O_TRUNC | O_WRONLY, 0644);
         if (out < 0) { ok = false; break; }
         ok = tc_index_copy_fd(compact_src[i].fd, out, &meta.size[component]);
@@ -345,7 +345,7 @@ bool reader_write_indexes(int32_t gen) {
     }
     if (ok) {
         char name[640];
-        tc_index_component_name(name, sizeof(name), gen, TC_IX_COMPACT_ARTIST_NAMES, TC_INDEX_VERSION);
+        tc_index_component_name(name, sizeof(name), gen, TC_IX_COMPACT_ARTIST_NAMES, meta.version);
         int out = open(name, O_CREAT | O_TRUNC | O_WRONLY, 0644);
         ok = out >= 0 && tc_index_copy_fd(reader_artist_names_fd, out, &meta.size[TC_IX_COMPACT_ARTIST_NAMES]);
         if (out >= 0 && !close_synced(out)) ok = false;
@@ -362,7 +362,7 @@ bool reader_write_indexes(int32_t gen) {
     if (ok) (void)library_fsync_dir(db_dir);
     if (!ok) {
         unlink(tmp);
-        reader_unlink_version_set(gen, TC_INDEX_VERSION);
+        reader_unlink_version_set(gen, meta.version);
     }
     return ok;
 }
@@ -370,7 +370,7 @@ bool reader_write_indexes(int32_t gen) {
 static bool reader_index_meta_valid(const struct tc_index_meta *m, int32_t gen) {
     if (m->magic != TC_INDEX_MAGIC ||
         (m->version != 3u && m->version != 4u && m->version != 5u && m->version != 6u &&
-         m->version != 7u && m->version != 8u && m->version != TC_INDEX_VERSION) ||
+         m->version != 7u && m->version != 8u && m->version != 9u && m->version != TC_INDEX_VERSION) ||
         m->generation != gen || m->serial != master_serial || m->commitid != master_commitid ||
         m->entry_count != ent_count || m->live_entries < 0 || m->live_entries > ent_count)
         return false;
@@ -461,6 +461,7 @@ void reader_unlink_indexes(int32_t gen) {
     reader_unlink_version_set(gen, 6u);
     reader_unlink_version_set(gen, 7u);
     reader_unlink_version_set(gen, 9u);
+    reader_unlink_version_set(gen, 10u);
 }
 
 int reader_create_temp(void) {
@@ -505,7 +506,7 @@ static bool split_is_sep(const char *seps, const char *raw, const char *p) {
  * that rule; a build marks its reader v9 first. */
 static const char *artist_seps(void) {
     uint32_t v = reader_loaded_index_version;
-    return v && v < TC_INDEX_MIGRATE_BELOW ? ";/" : ";";
+    return v && v < 9u ? ";/" : ";";
 }
 
 /* Next trimmed, non-empty part of a raw tag split at seps, clipped to max_len (0 = no clip). */
@@ -1167,7 +1168,7 @@ static bool reader_build_album_order(int sort, int scratch) {
 bool reader_build_indexes(void) {
     reader_close_indexes();
     /* Album-order construction already looks up the newly sorted groups. */
-    reader_loaded_index_version = TC_INDEX_VERSION;
+    reader_loaded_index_version = tagcache_write_index_version();
     reader_reset_cache();
     if (!scan_intern_init()) return false;
     reader_artist_names_fd = reader_create_temp();
@@ -1296,15 +1297,15 @@ bool reader_build_indexes(void) {
     reader_reset_cache();
     if (!ok) reader_close_indexes();
     else {
-        reader_loaded_index_version = TC_INDEX_VERSION;
+        reader_loaded_index_version = tagcache_write_index_version();
         reader_title_order_version = 4u;
     }
     return ok;
 }
 
-/* Rebuild every derived component into the isolated v9 filename set. The
+/* Rebuild every derived component into the isolated current-version filename set. The
  * writer publishes the new metadata only after syncing the complete set, so
- * any failure leaves the prior v3-v8 metadata and files usable. */
+ * any failure leaves the prior metadata and files usable. */
 bool reader_migrate_indexes(int32_t gen, bool join) {
     if (reader_loaded_index_version >= TC_INDEX_MIGRATE_BELOW) return true;
     struct tc_index_meta old_meta;

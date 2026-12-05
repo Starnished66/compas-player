@@ -170,8 +170,8 @@ typedef struct {
 #define reader_query_cache_values (READER->query_cache_values)
 
 #define TC_INDEX_VERSION TAGCACHE_DATABASE_FORMAT
-/* Older indexes are rewritten only below this version; v9 changed the artist split rule. */
-#define TC_INDEX_MIGRATE_BELOW 9u
+/* v10 requires re-reading tags, not merely rebuilding derived indexes. */
+#define TC_INDEX_MIGRATE_BELOW 10u
 
 struct tc_index_meta {
     uint32_t magic;
@@ -325,5 +325,8 @@ bool reader_join_build(bool enabled);
 bool reader_legacy_init(void);
 bool legacy_order_song(bool recency, int32_t rank, tagcache_song_t *out);
 int legacy_group_count(int kind);
+
+extern bool tag_upgrade_complete;
+uint32_t tagcache_write_index_version(void);
 
 #endif /* HIBY_TAGCACHE_INTERNAL_H */

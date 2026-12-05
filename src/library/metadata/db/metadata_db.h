@@ -582,4 +582,7 @@ bool metadata_db_load_rating_order(int **out_ranks, int out_sections[SONG_RATING
 int metadata_db_get_songs_at_title_ranks(const int *ranks, int count,
                                         song_row_t *out_rows);
 
+/* Certify a complete tag re-read in the active scan transaction. */
+void metadata_db_complete_tag_upgrade(void);
+
 #endif /* METADATA_DB_H */

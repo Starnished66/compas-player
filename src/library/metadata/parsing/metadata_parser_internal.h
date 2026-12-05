@@ -31,6 +31,18 @@ static inline bool wants_lyrics(bool include_blobs) { return include_blobs && !a
  * 64-bit file offsets (#define _FILE_OFFSET_BITS 64 before any include). */
 _Static_assert(sizeof(off_t) == 8, "define _FILE_OFFSET_BITS 64 before including system headers");
 
+#define APPEND_TAG_TEXT(out, f, v, n) do { \
+    append_tag_text((out)->f, sizeof((out)->f), &(out)->has_##f, &(out)->f##_flags, (v), (n)); \
+    if ((out)->artist[0] && !(out)->primary_artist[0]) \
+        copy_bounded((out)->primary_artist, sizeof((out)->primary_artist), (out)->artist, strlen((out)->artist)); \
+} while (0)
+/* Parser-internal boundary between values of one field (ASCII unit separator). */
+#define TAG_VALUE_SEPARATOR '\x1f'
+/* FULL: later values are dropped. JOINED: the field holds separators to show as "; ". */
+enum { TAG_VALUES_FULL = 1, TAG_VALUES_JOINED = 2 };
+void append_tag_text(char * dst, size_t size, bool * has, uint8_t * flags,
+                     const char * value, size_t len);
+
 /* Field helpers (metadata.c). */
 bool safe_file_advance(off_t chunk_start, uint64_t size, off_t pad, off_t * out_next);
 bool store_picture_bytes(track_metadata_t * out, const uint8_t * src, uint32_t n);

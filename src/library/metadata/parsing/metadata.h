@@ -7,6 +7,9 @@
 #include "../../artwork/coordinator/artwork_coordinator.h"
 
 typedef struct {
+    /* First tag value for scrobbling; never split the joined display string. */
+    char primary_artist[128];
+    uint8_t artist_flags, album_artist_flags, genre_flags; /* Parser-only TAG_VALUES_* state. */
     char title[128];
     char artist[128];
     char album[128];

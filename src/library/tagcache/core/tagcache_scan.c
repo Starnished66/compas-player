@@ -16,6 +16,12 @@ static unsigned char *scan_seen_bitmap;
 static size_t scan_seen_bitmap_bytes;
 bool scan_lazy_active;
 bool scan_force_publication;
+bool tag_upgrade_complete;
+
+void tagcache_complete_tag_upgrade(void) {
+    tag_upgrade_complete = true;
+    scan_force_publication = true;
+}
 bool scan_preserve_unseen;
 static void (*scan_unlock_cb)(void);
 static void (*scan_lock_cb)(void);
@@ -28,6 +34,7 @@ void scan_seen_release(void) {
     scan_seen_bitmap_bytes = 0;
     scan_lazy_active = false;
     scan_force_publication = false;
+    tag_upgrade_complete = false;
     scan_unlock_cb = NULL;
     scan_lock_cb = NULL;
 }

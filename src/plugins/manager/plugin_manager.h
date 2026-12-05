@@ -421,13 +421,15 @@ void plugin_manager_order_editor_closed(int slot);
  * battery state are sampled on its existing control tick. Screenshot events
  * are dispatched when the capture worker completes. Each loops every
  * subscriber and calls it through plugin_call() on the UI thread. ---- */
-/* provider/track_id are "" for a local/Subsonic track -- non-empty only for
+/* track_started appends primary_artist as argument 7 (existing arguments unchanged).
+ * provider/track_id are "" for a local/Subsonic track -- non-empty only for
  * a remote-provider one (plugin.play_remote(), see remote_track.h), purely
  * additive on top of the original 4-arg event so an existing subscriber
  * Lua function (which just ignores extra args it didn't declare) keeps
  * working unchanged. */
 void plugin_manager_notify_track_started(const char * title, const char * artist, const char * album,
-                                          double duration_seconds, const char * provider, const char * track_id);
+                                          double duration_seconds, const char * provider, const char * track_id,
+                                          const char * primary_artist);
 void plugin_manager_notify_paused(void);
 void plugin_manager_notify_resumed(void);
 void plugin_manager_notify_stopped(void);

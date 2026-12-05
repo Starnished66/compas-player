@@ -20,9 +20,10 @@
  * projections and scan hooks. Query access is serialized by METADATA_DB_GUARD;
  * private generation construction may release that lock under the update guard. */
 
-/* Layout version of the on-card database this build writes (the version of its
- * index files). Anything that reads the database must carry a reader for it. */
-#define TAGCACHE_DATABASE_FORMAT 9u
+/* On-card database version (recorded in its index metadata). v10 retains
+ * v9's binary layouts but certifies a full read with multi-value tag support.
+ * Older stored tags stay v9 until explicitly refreshed. */
+#define TAGCACHE_DATABASE_FORMAT 10u
 
 #define TAGCACHE_PATH_MAX 600
 #define TAGCACHE_TAG_MAX 128
@@ -261,5 +262,8 @@ int tagcache_artist_names(const char * raw_artist, char out[][TAGCACHE_TAG_MAX],
  * parts visited; 0 for an empty tag. */
 int tagcache_genre_each(const char * raw_genre, bool (*fn)(const char * start, size_t len, void * user), void * user);
 bool tagcache_genre_matches(const char * raw_genre, const char * name);
+
+/* Call only after a complete full-file tag refresh, before committing. */
+void tagcache_complete_tag_upgrade(void);
 
 #endif /* TAGCACHE_H */

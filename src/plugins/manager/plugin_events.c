@@ -469,7 +469,8 @@ void discard_failed_plugin_intervals(lua_State * L, bool aborted) {
 }
 
 void plugin_manager_notify_track_started(const char * title, const char * artist, const char * album,
-                                          double duration_seconds, const char * provider, const char * track_id) {
+                                          double duration_seconds, const char * provider, const char * track_id,
+                                          const char * primary_artist) {
     gui_play_through_track_started(artist, album);
     lua_State * sl;
     for (int i = 0; (sl = plugin_event_next(PLUGIN_EVENT_TRACK_STARTED, &i)); ) {
@@ -479,7 +480,8 @@ void plugin_manager_notify_track_started(const char * title, const char * artist
         lua_pushnumber(sl, duration_seconds);
         lua_pushstring(sl, provider ? provider : "");
         lua_pushstring(sl, track_id ? track_id : "");
-        plugin_call_report(sl, 6, false, "track_started handler error");
+        lua_pushstring(sl, primary_artist ? primary_artist : (artist ? artist : ""));
+        plugin_call_report(sl, 7, false, "track_started handler error");
     }
 }
 

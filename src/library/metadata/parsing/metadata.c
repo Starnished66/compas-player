@@ -61,6 +61,57 @@ void set_tag_text(char * dst, size_t dst_size, bool * has, const char * v, size_
     *has = true;
 }
 
+/* Values are kept apart by TAG_VALUE_SEPARATOR while parsing, so duplicates
+ * are whole original values; metadata_normalize_text_tags() shows them as "; ".
+ * A full field retains its original prefix; later values must not follow it. */
+void append_tag_text(char * dst, size_t size, bool * has, uint8_t * flags,
+                     const char * value, size_t len) {
+    len = strnlen(value, len);
+    if (!len || (*flags & TAG_VALUES_FULL)) return;
+    /* A literal separator byte would split this value; show it as normalisation would, as a space. */
+    char clean[256];
+    if (memchr(value, TAG_VALUE_SEPARATOR, len)) {
+        if (len >= sizeof(clean)) len = sizeof(clean) - 1;
+        for (size_t i = 0; i < len; i++) clean[i] = value[i] == TAG_VALUE_SEPARATOR ? ' ' : value[i];
+        value = clean;
+    }
+    for (const char * p = dst; *p;) {
+        const char * end = strchr(p, TAG_VALUE_SEPARATOR);
+        size_t n = end ? (size_t) (end - p) : strlen(p);
+        if (n == len && !memcmp(p, value, len)) return;
+        if (!end) break;
+        p = end + 1;
+    }
+    size_t used = strlen(dst), separator = used ? 1 : 0;
+    if (used + separator + 1 >= size) { *flags |= TAG_VALUES_FULL; return; }
+    copy_bounded(dst + used + separator, size - used - separator, value, len);
+    size_t copied = strlen(dst + used + separator);
+    if (copied && separator) { dst[used] = TAG_VALUE_SEPARATOR; *flags |= TAG_VALUES_JOINED; }
+    if (!copied) dst[used] = '\0';
+    *has = used || copied;
+    if (copied < len) *flags |= TAG_VALUES_FULL;
+}
+
+/* Shows parsed values as "Value; Value", cut at a UTF-8 boundary, never
+ * leaving a dangling separator. */
+static void join_tag_values(char * text, size_t size, uint8_t flags) {
+    /* Only the multi-value parser writes separators; other text is left to normalisation. */
+    if (!(flags & TAG_VALUES_JOINED)) return;
+    char joined[256];
+    size_t out = 0, cap = size < sizeof(joined) ? size : sizeof(joined);
+    for (const char * p = text; *p; p++) {
+        bool separator = *p == TAG_VALUE_SEPARATOR;
+        size_t n = separator ? 2 : 1;
+        /* A separator needs room for the whole first character that follows it. */
+        unsigned char next = separator ? (unsigned char) p[1] : 0;
+        size_t next_n = next >= 0xF0 ? 4 : next >= 0xE0 ? 3 : next >= 0xC0 ? 2 : 1;
+        if (out + n + (separator ? next_n : 0) >= cap) break;
+        memcpy(joined + out, separator ? "; " : p, n);
+        out += n;
+    }
+    copy_bounded(text, size, joined, out);
+}
+
 void set_sequence(track_metadata_t * out, bool disc, int number) {
     if (disc) {
         out->disc_number = number;
@@ -276,19 +327,18 @@ void apply_vorbis_comment_field(track_metadata_t * out, const char * comment, si
     if (key_len == 5 && strncasecmp(comment, "TITLE", 5) == 0) {
         SET_TAG_TEXT(out, title, value, value_len);
     } else if (key_len == 6 && strncasecmp(comment, "ARTIST", 6) == 0) {
-        SET_TAG_TEXT(out, artist, value, value_len);
+        APPEND_TAG_TEXT(out, artist, value, value_len);
     } else if (key_len == 5 && strncasecmp(comment, "ALBUM", 5) == 0) {
         SET_TAG_TEXT(out, album, value, value_len);
     } else if (key_len == 11 && strncasecmp(comment, "ALBUMARTIST", 11) == 0) {
-        SET_TAG_TEXT(out, album_artist, value, value_len);
-    } else if (key_len == 12 && !out->album_artist[0] &&
+        APPEND_TAG_TEXT(out, album_artist, value, value_len);
+    } else if (key_len == 12 &&
                (strncasecmp(comment, "ALBUM ARTIST", 12) == 0 ||
                 strncasecmp(comment, "ALBUM_ARTIST", 12) == 0)) {
-        /* Accept common Vorbis aliases, but let canonical ALBUMARTIST win
-         * regardless of comment order when both forms are present. */
-        SET_TAG_TEXT(out, album_artist, value, value_len);
+        /* Aliases participate in the same ordered, exact-deduplicated list. */
+        APPEND_TAG_TEXT(out, album_artist, value, value_len);
     } else if (key_len == 5 && strncasecmp(comment, "GENRE", 5) == 0) {
-        SET_TAG_TEXT(out, genre, value, value_len);
+        APPEND_TAG_TEXT(out, genre, value, value_len);
     } else if (key_len == 12 &&
                (strncasecmp(comment, "ORIGINALDATE", 12) == 0 ||
                 strncasecmp(comment, "ORIGINALYEAR", 12) == 0)) {
@@ -427,6 +477,13 @@ static void normalize_tag_text(char * text, bool * present) {
 }
 
 void metadata_normalize_text_tags(track_metadata_t * out) {
+    if (!out->primary_artist[0] && out->has_artist)
+        copy_bounded(out->primary_artist, sizeof(out->primary_artist), out->artist, strlen(out->artist));
+    bool primary_present = out->primary_artist[0] != '\0';
+    normalize_tag_text(out->primary_artist, &primary_present);
+    join_tag_values(out->artist, sizeof(out->artist), out->artist_flags);
+    join_tag_values(out->album_artist, sizeof(out->album_artist), out->album_artist_flags);
+    join_tag_values(out->genre, sizeof(out->genre), out->genre_flags);
     normalize_tag_text(out->title, &out->has_title);
     normalize_tag_text(out->artist, &out->has_artist);
     normalize_tag_text(out->album, &out->has_album);
@@ -450,7 +507,11 @@ static void read_resolved_cue_metadata(const cue_sheet_t * sheet, unsigned ordin
         out->has_title = true;
     }
     const char * performer = track->performer[0] ? track->performer : sheet->performer;
-    if (performer[0]) SET_TAG_TEXT(out, artist, performer, strlen(performer));
+    if (performer[0]) {
+        SET_TAG_TEXT(out, artist, performer, strlen(performer));
+        out->artist_flags = 0;
+        out->primary_artist[0] = '\0';
+    }
     if (sheet->title[0]) SET_TAG_TEXT(out, album, sheet->title, strlen(sheet->title));
     if (track->number > 0) set_sequence(out, false, track->number);
 }

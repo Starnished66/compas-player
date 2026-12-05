@@ -764,9 +764,13 @@ void gui_player_poll_track_metadata(void) {
  * buffer alone can't tell those apart. */
 char plugin_now_playing_title[PLUGIN_NOW_PLAYING_TEXT_MAX];
 char plugin_now_playing_artist[PLUGIN_NOW_PLAYING_TEXT_MAX];
+static char plugin_now_playing_primary_artist[PLUGIN_NOW_PLAYING_TEXT_MAX];
+
 char plugin_now_playing_album[PLUGIN_NOW_PLAYING_TEXT_MAX];
 double plugin_now_playing_duration;
 bool plugin_now_playing_loaded = false;
+
+const char * gui_plugin_get_primary_artist(void) { return plugin_now_playing_primary_artist; }
 
 /* Shared by play_track_at_from()/on_track_auto_advanced() below -- caches
  * meta into the plugin_now_playing_* globals above and fires the
@@ -777,6 +781,8 @@ static void notify_plugin_track_started(const track_metadata_t * meta, const cha
     snprintf(plugin_now_playing_title, sizeof(plugin_now_playing_title), "%s", meta->title);
     snprintf(plugin_now_playing_artist, sizeof(plugin_now_playing_artist), "%s", meta->artist);
     snprintf(plugin_now_playing_album, sizeof(plugin_now_playing_album), "%s", meta->album);
+    snprintf(plugin_now_playing_primary_artist, sizeof(plugin_now_playing_primary_artist), "%s",
+             meta->primary_artist[0] ? meta->primary_artist : meta->artist);
     plugin_now_playing_duration = duration;
     plugin_now_playing_loaded = true;
     gui_lock_screen_refresh(false);
@@ -784,7 +790,8 @@ static void notify_plugin_track_started(const track_metadata_t * meta, const cha
     remote_track_meta_t remote_meta;
     bool is_remote_track = remote_track_meta_copy_for_path(path, &remote_meta);
     plugin_manager_notify_track_started(meta->title, meta->artist, meta->album, plugin_now_playing_duration,
-                                         is_remote_track ? remote_meta.provider : "", is_remote_track ? remote_meta.track_id : "");
+                                         is_remote_track ? remote_meta.provider : "", is_remote_track ? remote_meta.track_id : "",
+                                         plugin_now_playing_primary_artist);
 }
 
 const char * gui_player_get_now_playing_genre(void) {
