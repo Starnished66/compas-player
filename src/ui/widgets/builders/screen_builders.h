@@ -745,4 +745,9 @@ void gui_option_menu_open(lv_obj_t * row);
 void gui_option_menu_set_selected(lv_obj_t * row, unsigned selected);
 bool gui_option_menu_close(void);
 
+/* Artist and album pages: the title bar shows the page's name only while `name`
+ * (the same name in the page header) is scrolled out of view. Call again when
+ * the header's layout changes, to measure the point again. */
+void screen_detail_title(lv_obj_t * list, lv_obj_t * name);
+
 #endif /* SCREEN_BUILDERS_H */

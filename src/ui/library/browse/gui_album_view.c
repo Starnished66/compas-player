@@ -231,6 +231,7 @@ void gui_album_view_build(gui_album_view_t * v, lv_obj_t * list, const gui_album
     lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     build_cover(v, top);
     build_info(v, top, p);
+    screen_detail_title(list, lv_obj_get_child(v->info, 0));
     v->chips = gui_album_view_chip_row(v->root, row_w);
     if (p->show_buttons) gui_play_buttons_build(v->root, row_w, p->play_cb, NULL, p->shuffle_cb, NULL);
 }

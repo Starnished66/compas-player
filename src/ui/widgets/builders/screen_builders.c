@@ -21,6 +21,9 @@ static lv_anim_t row_marquee_anim;
 typedef struct marquee_list_policy {
     lv_obj_t * list;
     lv_timer_t * timer;
+    lv_obj_t * detail_name, * detail_title;
+    lv_label_long_mode_t detail_previous_mode;
+    int32_t detail_threshold;
     bool scrolling;
     bool visible;
     uint32_t resume_at;
@@ -541,6 +544,48 @@ static void marquee_policy_timer_cb(lv_timer_t * timer) {
     marquee_policy_reconcile(lv_timer_get_user_data(timer));
 }
 
+/* Detail pages opt in through their content-name label. The existing list
+ * policy owns the binding; deleting that label restores a reused screen. */
+static void detail_name_event(lv_event_t * e) {
+    marquee_list_policy_t * p = lv_event_get_user_data(e);
+    if (lv_event_get_code(e) == LV_EVENT_DELETE) {
+        if (lv_obj_is_valid(p->detail_title)) {
+            lv_obj_remove_flag(p->detail_title, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_long_mode(p->detail_title, p->detail_previous_mode);
+        }
+        p->detail_name = p->detail_title = NULL;
+    }
+}
+
+void screen_detail_title(lv_obj_t * list, lv_obj_t * name) {
+    marquee_list_policy_t * p = NULL;
+    for (lv_obj_t * parent = list; parent && !p; parent = lv_obj_get_parent(parent))
+        for (marquee_list_policy_t * candidate = marquee_lists; candidate; candidate = candidate->next)
+            if (candidate->list == parent) { p = candidate; break; }
+    if (!p) return;
+    lv_obj_t * title = screen_header_title(lv_obj_get_screen(list));
+    if (!title) return;
+    if (p->detail_name != name) {
+        if (p->detail_name) lv_obj_remove_event_cb(p->detail_name, detail_name_event);
+        else p->detail_previous_mode = lv_label_get_long_mode(title);
+        p->detail_name = name;
+        p->detail_title = title;
+        lv_obj_add_event_cb(name, detail_name_event, LV_EVENT_DELETE, p);
+    }
+    /* Cache the point where half the name has gone under the bar, in content
+     * coordinates (a short page may never hide all of it); the scroll check only compares. */
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    screen_title_fit(title);
+    lv_obj_update_layout(lv_obj_get_screen(list));
+    lv_area_t name_area, viewport;
+    lv_obj_get_coords(name, &name_area);
+    lv_obj_get_coords(p->list, &viewport);
+    p->detail_threshold = (name_area.y1 + name_area.y2) / 2 - viewport.y1 + lv_obj_get_scroll_y(p->list);
+    bool hidden = lv_obj_get_scroll_y(p->list) < p->detail_threshold;
+    if (hidden) lv_obj_add_flag(title, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(title, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void marquee_policy_scroll_cb(lv_event_t * e) {
     marquee_list_policy_t * policy = lv_event_get_user_data(e);
     lv_event_code_t code = lv_event_get_code(e);
@@ -549,6 +594,14 @@ static void marquee_policy_scroll_cb(lv_event_t * e) {
         return;
     }
     if (code == LV_EVENT_SCROLL) {
+        /* One cached threshold check; invalidate only on a crossing. */
+        if (policy->detail_title) {
+            bool hidden = lv_obj_get_scroll_y(policy->list) < policy->detail_threshold;
+            if (hidden != lv_obj_has_flag(policy->detail_title, LV_OBJ_FLAG_HIDDEN)) {
+                if (hidden) lv_obj_add_flag(policy->detail_title, LV_OBJ_FLAG_HIDDEN);
+                else lv_obj_remove_flag(policy->detail_title, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
         if (lv_tick_elaps(policy->last_scroll) < 100) return;
         policy->last_scroll = lv_tick_get();
         marquee_policy_schedule(policy, 20);
@@ -570,6 +623,7 @@ static void marquee_policy_delete_cb(lv_event_t * e) {
     marquee_list_policy_t ** link = &marquee_lists;
     while (*link && *link != policy) link = &(*link)->next;
     if (*link) *link = policy->next;
+    if (policy->detail_name) lv_obj_remove_event_cb(policy->detail_name, detail_name_event);
     if (policy->timer) lv_timer_delete(policy->timer);
     free(policy);
 }

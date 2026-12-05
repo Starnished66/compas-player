@@ -293,6 +293,7 @@ static void relayout(page_t * p) {
         p->header_height = height;
         compact_list_set_header(p->list, p->root, height);
     }
+    screen_detail_title(p->list, p->name_label);
 }
 
 static void create_info(page_t * p, lv_obj_t * top, int32_t info_w) {
