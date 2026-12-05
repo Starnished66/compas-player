@@ -1,4 +1,5 @@
 #include "gui_player.h"
+#include "../../text/rendering/ui_label_text.h"
 #include "../../application/gui_internal.h"
 #include "../../../library/playlists/rating_writer.h"
 #include "gui_track_info.h"
@@ -78,17 +79,6 @@ static void format_rate(unsigned int hz, char * out, size_t out_size) {
     } else {
         snprintf(out, out_size, "%.1f kHz", (double) hz / 1000.0);
     }
-}
-
-static void format_file_size(uint64_t bytes, char * out, size_t out_size) {
-    if (bytes >= 1024ULL * 1024ULL * 1024ULL)
-        snprintf(out, out_size, "%.2f GB", (double) bytes / (1024.0 * 1024.0 * 1024.0));
-    else if (bytes >= 1024ULL * 1024ULL)
-        snprintf(out, out_size, "%.1f MB", (double) bytes / (1024.0 * 1024.0));
-    else if (bytes >= 1024ULL)
-        snprintf(out, out_size, "%.1f KB", (double) bytes / 1024.0);
-    else
-        snprintf(out, out_size, TR("%llu bytes"), (unsigned long long) bytes);
 }
 
 /* Extract only a radio host. Userinfo, port, path, query and fragment are
@@ -378,7 +368,7 @@ static void rebuild_info_text(const audio_current_format_info_t * runtime, bool 
     }
     add_info_line(TR("Duration"), value);
     if (local_stat_ok) {
-        format_file_size(local_file_size, value, sizeof(value));
+        ui_format_file_size(local_file_size, value, sizeof(value));
         add_info_line(TR("File size"), value);
     }
 

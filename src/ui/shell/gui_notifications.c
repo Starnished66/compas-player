@@ -323,7 +323,10 @@ lv_obj_t * build_menu_popup(const menu_popup_row_t * rows, int row_count, lv_eve
     lv_obj_set_style_border_width(body, 0, 0);
     lv_obj_set_style_radius(body, 0, 0);
     lv_obj_set_style_pad_all(body, 0, 0);
-    lv_obj_set_style_pad_right(body, BOARD_SCALE_PX(8), 0); /* scrollbar gutter beside the action cards */
+    bool has_accessory_or_groups = false;
+    for (int i = 0; i < row_count; i++)
+        has_accessory_or_groups |= rows[i].checkable || rows[i].group_start;
+    lv_obj_set_style_pad_right(body, has_accessory_or_groups ? BOARD_SCALE_PX(16) : BOARD_SCALE_PX(8), 0); /* scrollbar gutter beside the action cards */
     int32_t popup_border = lv_obj_get_style_border_width(popup, LV_PART_MAIN);
     int32_t popup_pad = lv_obj_get_style_pad_top(popup, LV_PART_MAIN);
     lv_obj_set_style_max_height(body,
@@ -340,6 +343,7 @@ lv_obj_t * build_menu_popup(const menu_popup_row_t * rows, int row_count, lv_eve
     for (int i = 0; i < row_count; i++) {
         lv_obj_t * row = lv_obj_create(body);
         style_popup_action_row(row);
+        if (rows[i].group_start) lv_obj_set_style_margin_top(row, BOARD_SCALE_PX(8), 0);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(row, rows[i].cb, LV_EVENT_CLICKED, rows[i].user_data);
 
@@ -353,6 +357,14 @@ lv_obj_t * build_menu_popup(const menu_popup_row_t * rows, int row_count, lv_eve
         lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        if (rows[i].checkable) {
+            lv_obj_set_width(label, lv_pct(100));
+            lv_obj_set_style_pad_right(row, BOARD_SCALE_PX(52), 0);
+            lv_obj_t * box = build_selection_check_box(row, rows[i].checked);
+            lv_obj_add_flag(box, LV_OBJ_FLAG_FLOATING);
+            lv_obj_align(box, LV_ALIGN_RIGHT_MID, BOARD_SCALE_PX(32), 0);
+        }
+
     }
 
     return popup;

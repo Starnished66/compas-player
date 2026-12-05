@@ -16,13 +16,13 @@ typedef enum {
  * lifetime. Storage is queried at the original poll/completion points. */
 typedef bool (*gui_folder_storage_invalidated_cb_t)(void);
 typedef void (*gui_folder_open_picker_cb_t)(const char *folder_path);
-typedef void (*gui_folder_page_jump_cb_t)(const char *folder_path);
 
 void gui_folder_actions_init(gui_folder_storage_invalidated_cb_t storage_invalidated,
-                             gui_folder_open_picker_cb_t open_picker,
-                             gui_folder_page_jump_cb_t page_jump);
+                             gui_folder_open_picker_cb_t open_picker);
 void gui_folder_actions_build_menu(void);
-void gui_folder_actions_open_menu(const char *path, bool show_page_jump);
+/* Explicit origin for callers outside Music; borrowed until screen unload. */
+void gui_folder_actions_open_menu_for_screen(const char *path, lv_obj_t *caller);
+void gui_folder_actions_open_menu(const char *path);
 void gui_folder_actions_menu_screen_unloaded_cb(lv_event_t *event);
 void gui_folder_actions_invalidate_storage_targets(void);
 void gui_folder_actions_cancel(void);

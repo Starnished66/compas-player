@@ -127,12 +127,12 @@ static lv_obj_t * header_button_create(lv_obj_t * scr, lv_align_t alignment, lv_
 }
 
 /* Adds the non-clickable, centred image of a header action. Its image sits in
- * a 44x44 contain box on the V1; `always_fit` does so on every board. */
+ * a 44x44 contain box on the smaller boards; `always_fit` does so on every board. */
 static lv_obj_t * header_button_add_image(lv_obj_t * btn, const char * src, bool always_fit) {
     lv_obj_t * image = lv_image_create(btn);
     lv_image_set_src(image, src);
     bool fit_box = always_fit;
-#if defined(BOARD_TEMPOTEC_V1)
+#if defined(BOARD_TEMPOTEC_V1) || defined(BOARD_R3II_2025)
     fit_box = true;
 #endif
     if (fit_box) {

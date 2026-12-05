@@ -297,6 +297,11 @@ lv_obj_t * build_icon_grid_screen(const icon_grid_item_t * items, int item_count
  * is passed straight to lv_image_set_src() (caller resolves it via
  * asset_path()/asset_path_plain() first, same as every other icon in this
  * codebase). click_cb may be NULL for a purely decorative icon. */
+/* An image scaled to a target size inside a sized wrapper (rows, icon tiles).
+ * `prescaled` uses a ready-scaled copy of a stock PNG when one exists. */
+lv_obj_t * scaled_icon_create(lv_obj_t * parent, const char * src, int32_t target_px,
+                              int32_t fallback_native_px, bool prescaled, int32_t * out_h);
+
 lv_obj_t * build_top_right_icon_button(lv_obj_t * scr, const char * icon_asset, lv_event_cb_t click_cb);
 /* For title-bar images built by hand: the Breeze replacement for a resolved
  * asset path, or NULL when there is none (keep the stock asset). */
@@ -607,6 +612,8 @@ unsigned gui_popup_visible_count(void);
 /* Full-width tappable action (Install, Remove, Cancel) at the end of a popup. */
 lv_obj_t * add_popup_action_row(lv_obj_t * popup, const char * text, lv_color_t color,
                                 lv_event_cb_t cb, void * user_data);
+/* Fit an existing body to the popup maximum after setting text and adding actions. */
+void popup_body_fit_content(lv_obj_t *popup, lv_obj_t *body);
 /* A popup surface with a centered title and, when body_out is given, a
  * scrolling description under it. Action rows are added by the caller. */
 void build_titled_popup(gui_popup_t * popup, lv_event_cb_t backdrop_cb, lv_obj_t ** title_out,
@@ -630,6 +637,7 @@ lv_obj_t * add_section_header(lv_obj_t * parent, const char * text);
 /* add_section_header() that always wraps at the full list width. */
 lv_obj_t * add_wrapped_section_header(lv_obj_t * parent, const char * text);
 /* Accent-bordered 24 px square, filled with a check mark when checked; not clickable. */
+lv_obj_t * build_selection_check_box(lv_obj_t * parent, bool checked);
 lv_obj_t * build_check_box(lv_obj_t * parent, bool checked);
 
 int find_nearest_step_index(const int * steps, int count, int value);
@@ -699,6 +707,9 @@ int32_t ui_row_label_width(lv_obj_t * row, int32_t row_w, int32_t label_x, int32
  * line where a one-line row centres it. Returns true for the tall form; the
  * caller must then make any other child that is aligned to the row's right or
  * centre floating so that it does not size the row. */
+/* Optional line cap; leaves ordinary wrapping rows unchanged. */
+bool ui_row_fit_label_bounded(lv_obj_t * row, lv_obj_t * label, const lv_font_t * font,
+                              int32_t row_w, int32_t label_x, int32_t label_w, unsigned lines);
 bool ui_row_fit_label(lv_obj_t * row, lv_obj_t * label, const lv_font_t * font,
                       int32_t row_w, int32_t label_x, int32_t label_w);
 

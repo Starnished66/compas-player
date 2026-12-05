@@ -134,9 +134,9 @@ void compact_list_set_items(lv_obj_t * list, const compact_list_item_t * items, 
  * end of the result set -- ctx knows its own real total already via
  * whatever populated it, this isn't how the list learns the total; see
  * compact_list_set_paged_provider()'s own total_count argument for that).
- * Called from the LVGL/main thread only (same thread every other compact_
- * list callback runs on), so it's safe to call straight into metadata_db.c
- * (its own METADATA_DB_GUARD) or any other main-thread-only state. */
+ * Called on a background worker. ctx must remain valid until completion;
+ * use compact_list_set_provider_lifetime for owned contexts. Never call LVGL
+ * or read mutable UI state here. */
 typedef int (*compact_list_fetch_page_cb_t)(void * ctx, int offset, int count,
                                              compact_list_page_row_t out_rows[]);
 
@@ -238,5 +238,20 @@ bool compact_list_is_live(lv_obj_t * list);
  * False when `list` is not a compact list. */
 bool compact_list_row_span(lv_obj_t * list, int logical_index, int32_t * top, int32_t * bottom,
                            int32_t * viewport_height);
+
+
+/* Optional provider lifetime hooks, installed before set_paged_provider. A job
+ * retains ctx on the UI thread before dispatch and releases it on completion
+ * (possibly after list deletion). Supply both hooks or neither. The caller
+ * keeps its own reference until replacing/clearing the provider. NULL
+ * preserves the borrowed-context API. */
+void compact_list_set_provider_lifetime(lv_obj_t *list, void (*retain)(void *), void (*release)(void *));
+/* Optional single-line ellipsis; default keeps Music's marquee policy. */
+void compact_list_set_title_ellipsis(lv_obj_t *list, bool enabled);
+/* Optional selection gutter. Negative = hidden, 0 = unchecked, 1 = checked.
+ * Called on UI row binding; only visible checkboxes reserve the gutter.
+ * A visible checkbox replaces the row's trailing accessory. */
+typedef int (*compact_list_selection_cb_t)(int index, void *ctx);
+void compact_list_set_selection(lv_obj_t *list, compact_list_selection_cb_t state, void *ctx);
 
 #endif /* COMPACT_LIST_H */

@@ -9,6 +9,7 @@
 #include "../../text/i18n/i18n.h"
 #include "../../../library/browser/paths/library_paths.h"
 #include "../../../library/browser/files/file_browser.h"
+#include "../../../library/browser/files/file_ops.h"
 #include "../../../library/metadata/db/metadata_db.h"
 #include "../../../library/playlists/playlist_files.h"
 
@@ -61,13 +62,11 @@ typedef struct {
 
 static lv_obj_t * file_folder_menu_popup;
 static lv_obj_t * file_folder_menu_backdrop;
-static lv_obj_t * file_folder_menu_page_row;
 static char file_folder_menu_path[PATH_MAX];
 static file_folder_job_t * file_folder_job;
 static lv_timer_t * file_folder_job_timer;
 static gui_folder_storage_invalidated_cb_t storage_invalidated_cb;
 static gui_folder_open_picker_cb_t open_picker_cb;
-static gui_folder_page_jump_cb_t page_jump_cb;
 static bool file_folder_job_storage_invalidated(void);
 static void file_folder_add_playlist_cb(lv_event_t * e);
 static bool file_folder_job_start(gui_folder_action_t action, const char * source_dir,
@@ -132,6 +131,8 @@ static bool folder_playlist_write(const char * source_dir, char ** song_paths, i
     return ok;
 }
 
+static lv_obj_t * menu_caller;
+
 static void hide_file_folder_menu(void) {
     if (file_folder_menu_backdrop) gui_popup_backdrop_hide(file_folder_menu_backdrop);
 }
@@ -139,6 +140,7 @@ static void hide_file_folder_menu(void) {
 static void invalidate_file_folder_menu(void) {
     hide_file_folder_menu();
     file_folder_menu_path[0] = '\0';
+    menu_caller = NULL;
 }
 
 static void file_folder_job_free(file_folder_job_t * job) {
@@ -238,12 +240,6 @@ static void file_folder_add_queue_cb(lv_event_t * e) {
     (void)file_folder_start_menu_job(GUI_FOLDER_ACTION_QUEUE, file_folder_menu_path);
 }
 
-static void file_folder_page_jump_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    hide_file_folder_menu();
-    if (page_jump_cb) page_jump_cb(file_folder_menu_path);
-}
-
 static void file_folder_menu_backdrop_cb(lv_event_t * e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) hide_file_folder_menu();
 }
@@ -254,13 +250,11 @@ void gui_folder_actions_build_menu(void) {
         { TR("Play all (shuffle)"), file_folder_play_shuffle_cb, false, false, NULL },
         { TR("Add to queue"), file_folder_add_queue_cb, false, false, NULL },
         { TR("Add to playlist"), file_folder_add_playlist_cb, false, false, NULL },
-        { TR("Go to page"), file_folder_page_jump_cb, false, false, NULL },
         { TR("Cancel"), file_folder_menu_backdrop_cb, false, true, NULL },
     };
     file_folder_menu_popup = build_menu_popup(rows, (int)(sizeof(rows) / sizeof(rows[0])),
                                               file_folder_menu_backdrop_cb,
                                               &file_folder_menu_backdrop);
-    file_folder_menu_page_row = build_menu_popup_row(file_folder_menu_popup, 4);
 }
 
 static void file_folder_add_playlist_cb(lv_event_t * e) {
@@ -270,6 +264,13 @@ static void file_folder_add_playlist_cb(lv_event_t * e) {
 }
 
 static bool file_folder_job_storage_invalidated(void) {
+    /* USB playback does not depend on the SD mount. Playlist writes retain
+     * the SD guard because the destination belongs to the library. */
+    if (file_folder_job && file_folder_job->source_dir[0] &&
+        !file_op_path_on_card(file_folder_job->source_dir) &&
+        (file_folder_job->action == GUI_FOLDER_ACTION_PLAY_SEQUENTIAL ||
+         file_folder_job->action == GUI_FOLDER_ACTION_PLAY_SHUFFLE ||
+         file_folder_job->action == GUI_FOLDER_ACTION_QUEUE)) return false;
     return storage_invalidated_cb && storage_invalidated_cb();
 }
 
@@ -443,7 +444,7 @@ static bool file_folder_start_menu_job(gui_folder_action_t action, const char *s
     gui_playlist_target_snapshot_t target;
     gui_playlist_target_copy(&target);
     return file_folder_job_start(action, source_dir, NULL, 0, NULL, NULL,
-                                 target.generation, lv_screen_active());
+                                 target.generation, menu_caller ? menu_caller : lv_screen_active());
 }
 
 bool gui_folder_actions_start_playlist_job(bool create, const char *source_dir,
@@ -468,26 +469,28 @@ bool gui_folder_actions_start_paths_playlist_job(bool create, const char *const 
 }
 
 void gui_folder_actions_init(gui_folder_storage_invalidated_cb_t storage_invalidated,
-                             gui_folder_open_picker_cb_t open_picker,
-                             gui_folder_page_jump_cb_t page_jump) {
+                             gui_folder_open_picker_cb_t open_picker) {
     storage_invalidated_cb = storage_invalidated;
     open_picker_cb = open_picker;
-    page_jump_cb = page_jump;
 }
 
-void gui_folder_actions_open_menu(const char *path, bool show_page_jump) {
+void gui_folder_actions_open_menu(const char *path) {
+    menu_caller = lv_screen_active();
     snprintf(file_folder_menu_path, sizeof(file_folder_menu_path), "%s", path ? path : "");
     if (!file_folder_menu_popup || !file_folder_menu_backdrop) return;
-    if (file_folder_menu_page_row) {
-        if (show_page_jump) lv_obj_remove_flag(file_folder_menu_page_row, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(file_folder_menu_page_row, LV_OBJ_FLAG_HIDDEN);
-    }
     gui_popup_backdrop_show(file_folder_menu_backdrop);
     lv_obj_remove_flag(file_folder_menu_popup, LV_OBJ_FLAG_HIDDEN);
 }
 
+void gui_folder_actions_open_menu_for_screen(const char *path, lv_obj_t *caller) {
+    if (!caller || caller != lv_screen_active()) return;
+    gui_folder_actions_open_menu(path);
+    menu_caller = caller;
+}
+
 void gui_folder_actions_menu_screen_unloaded_cb(lv_event_t *event) {
-    if (lv_event_get_code(event) == LV_EVENT_SCREEN_UNLOADED) invalidate_file_folder_menu();
+    if (lv_event_get_code(event) == LV_EVENT_SCREEN_UNLOADED &&
+        lv_event_get_target_obj(event) == menu_caller) invalidate_file_folder_menu();
 }
 
 void gui_folder_actions_invalidate_storage_targets(void) {
@@ -537,7 +540,7 @@ void gui_folder_actions_stop_work(void) {
 void gui_folder_actions_teardown(void) {
     if (file_folder_menu_backdrop) gui_popup_backdrop_hide(file_folder_menu_backdrop);
     if (file_folder_menu_popup) { lv_obj_delete(file_folder_menu_popup); file_folder_menu_popup = NULL; }
-    file_folder_menu_page_row = NULL;
     if (file_folder_menu_backdrop) { lv_obj_delete(file_folder_menu_backdrop); file_folder_menu_backdrop = NULL; }
     file_folder_menu_path[0] = '\0';
+    menu_caller = NULL;
 }

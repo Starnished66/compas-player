@@ -407,6 +407,15 @@ lv_obj_t * add_popup_action_row(lv_obj_t * popup, const char * text, lv_color_t 
     return row;
 }
 
+/* Fit a populated body once, after adding the title and actions. */
+void popup_body_fit_content(lv_obj_t *popup, lv_obj_t *body) {
+    lv_obj_t *scroll = lv_obj_get_parent(body);
+    lv_obj_update_layout(popup);
+    int32_t overhead = lv_obj_get_height(popup) - lv_obj_get_height(scroll);
+    int32_t available = lv_obj_get_style_max_height(popup, 0) - overhead;
+    lv_obj_set_style_max_height(scroll, LV_MAX(1, available), 0);
+}
+
 void build_titled_popup(gui_popup_t * popup, lv_event_cb_t backdrop_cb, lv_obj_t ** title_out,
                         lv_obj_t ** body_out) {
     popup->popup = build_popup_surface(backdrop_cb, &popup->backdrop);

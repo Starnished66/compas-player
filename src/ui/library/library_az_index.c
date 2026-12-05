@@ -13,7 +13,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 
-#define AZ_INDEX_BINDING_COUNT 7 /* 4 library lists, 2 Subsonic lists, 1 spare */
+#define AZ_INDEX_BINDING_COUNT 12 /* Library, Subsonic, Files, File manager and file pickers. */
 #define AZ_INDEX_HIDE_DELAY_MS 900
 
 typedef struct {

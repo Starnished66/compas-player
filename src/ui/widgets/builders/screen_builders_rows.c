@@ -644,6 +644,26 @@ bool ui_row_fit_label(lv_obj_t * row, lv_obj_t * label, const lv_font_t * font,
     return true;
 }
 
+bool ui_row_fit_label_bounded(lv_obj_t * row, lv_obj_t * label, const lv_font_t * font,
+                              int32_t row_w, int32_t label_x, int32_t label_w, unsigned lines) {
+    if (!lines) return ui_row_fit_label(row, label, font, row_w, label_x, label_w);
+    const int32_t line_h = lv_font_get_line_height(font);
+    const int32_t spacing = lv_obj_get_style_text_line_space(label, LV_PART_MAIN);
+    lv_point_t measured;
+    lv_text_get_size(&measured, lv_label_get_text(label), font,
+                    lv_obj_get_style_text_letter_space(label, LV_PART_MAIN),
+                    spacing, label_w, LV_TEXT_FLAG_NONE);
+    const int32_t text_h = LV_MIN(measured.y, (int32_t)lines * line_h + ((int32_t)lines - 1) * spacing);
+    const int32_t border = lv_obj_get_style_border_width(row, LV_PART_MAIN);
+    const int32_t row_h = ui_list_row_height();
+    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(label, text_h);
+    lv_obj_set_size(row, row_w, row_h + text_h - line_h);
+    lv_obj_set_style_pad_ver(row, LV_MAX(0, (row_h - line_h) / 2 - border), 0);
+    lv_obj_align(label, LV_ALIGN_TOP_LEFT, label_x, 0);
+    return text_h > line_h;
+}
+
 /* Native wide rows shared by saved playlists and CUE tracks. */
 lv_obj_t * build_wide_list_row(lv_obj_t * parent, const char * label_text, bool chevron) {
     lv_obj_t * row = native_text_row(parent, label_text, &LIST_ROW_FONT,
@@ -657,4 +677,33 @@ lv_obj_t * build_wide_list_row(lv_obj_t * parent, const char * label_text, bool 
 void ui_clear_flag_on_press_cb(lv_event_t * e) {
     bool * flag = (bool *) lv_event_get_user_data(e);
     if (flag && lv_event_get_code(e) == LV_EVENT_PRESSED) *flag = false;
+}
+
+/* Keep the shared accent box, but draw its tick in box-local geometry.
+ * The shared builder's inherited text font is larger than a V1 12px box. */
+lv_obj_t * build_selection_check_box(lv_obj_t * row, bool checked) {
+    lv_obj_t * box = build_check_box(row, checked);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_FLOATING);
+    if (checked) {
+        lv_obj_t * glyph = lv_obj_get_child(box, 0);
+        lv_color_t color = lv_obj_get_style_text_color(glyph, LV_PART_MAIN);
+        lv_obj_delete(glyph);
+        static const lv_point_precise_t tick[] = {
+            { BOARD_SCALE_PX(3), BOARD_SCALE_PX(10) },
+            { BOARD_SCALE_PX(7), BOARD_SCALE_PX(14) },
+            { BOARD_SCALE_PX(16), BOARD_SCALE_PX(5) }
+        };
+        lv_obj_t * line = lv_line_create(box);
+        lv_line_set_points(line, tick, 3);
+        lv_obj_set_style_line_color(line, color, 0);
+        lv_obj_set_style_line_width(line, BOARD_SCALE_PX(2), 0);
+        lv_obj_set_style_line_rounded(line, true, 0);
+        lv_obj_remove_flag(line, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    }
+    if (!checked) {
+        lv_style_value_t muted;
+        if (lv_style_get_prop(gui_theme_muted_text_style(), LV_STYLE_TEXT_COLOR, &muted) == LV_STYLE_RES_FOUND)
+            lv_obj_set_style_border_color(box, muted.color, 0);
+    }
+    return box;
 }

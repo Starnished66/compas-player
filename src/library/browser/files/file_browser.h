@@ -6,6 +6,8 @@
 #include "lvgl/lvgl.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <limits.h>
+#include "../../../core/storage/usb_drive.h"
 #include <stdatomic.h>
 
 /* Called when the user taps a playable file. `playlist` holds `count`
@@ -27,6 +29,10 @@ typedef void (*file_browser_cue_select_cb_t)(const char * cue_path);
 
 typedef struct file_browser file_browser_t;
 typedef struct file_browser_index file_browser_index_t;
+
+#define FILE_BROWSER_FRIENDLY_PATH_MAX (3 * PATH_MAX + USB_DRIVE_LABEL_BYTES)
+/* Complete display-only location; never use this for filesystem operations. */
+void file_browser_friendly_path(const file_browser_t *fb, char *out, size_t capacity);
 
 /* Called when the user taps a playable file, with a retained index of the
  * folder: the callee owns index and closes it. selected_playable is the
@@ -55,6 +61,7 @@ typedef struct {
     file_browser_pick_file_cb_t on_pick_file;       /* non-NULL selects any file as a raw path */
     file_browser_selection_cb_t on_selection;       /* non-NULL: long press selects */
     file_browser_long_press_cb_t on_long_press;    /* folders/playable files; ignored with on_selection */
+    void (*on_new_folder)(void);                     /* optional empty-folder action */
     bool storage_roots;                             /* top level lists the SD card and USB drives while a drive is mounted */
     void (*on_storage_list)(bool showing);          /* optional: the storage list appeared or went away */
 } file_browser_options_t;
@@ -86,14 +93,14 @@ bool file_browser_at_storage_list(const file_browser_t * browser);
 /* Rescans the current folder (after files changed), keeping the position.
  * Ends selection mode. */
 void file_browser_refresh(file_browser_t * browser);
+/* Reserve a caller-owned bottom action row without covering list entries. */
+void file_browser_reserve_bottom(file_browser_t * browser, int32_t height);
 /* Refreshes every browser, after files changed on the card. */
 void file_browser_refresh_all(void);
 const char * file_browser_current_dir(const file_browser_t * browser);
-/* True when this browser has a ready directory index spanning more than one
- * page. */
-bool file_browser_can_jump_pages(const file_browser_t * browser);
-/* Opens the existing page picker when file_browser_can_jump_pages() is true. */
-void file_browser_show_page_jump(file_browser_t * browser);
+/* NULL continues the previous explicit filename query. */
+void file_browser_find(file_browser_t * browser, const char * query);
+bool file_browser_has_find(const file_browser_t * browser);
 /* Shows dir, which must be an existing folder at or under the browser's
  * root. False leaves the browser where it was. */
 bool file_browser_open_dir(file_browser_t * browser, const char * dir);
@@ -106,12 +113,23 @@ bool file_browser_is_selecting(const file_browser_t * browser);
 void file_browser_set_selecting(file_browser_t * browser, bool selecting);
 void file_browser_select_all(file_browser_t * browser);
 unsigned file_browser_selected_count(const file_browser_t * browser);
+typedef struct {
+    char name[256];
+    bool is_dir;
+    bool size_known;
+    bool mtime_known;
+    int64_t size;
+    int64_t mtime;
+} file_browser_details_t;
+/* One selected entry, using the existing index record without stat calls. */
+bool file_browser_selected_details(const file_browser_t * browser, file_browser_details_t * details);
+
 /* Absolute paths of the selected entries in list order. The caller frees
  * each path and the array. False when nothing is selected or on error. */
 bool file_browser_selected_paths(const file_browser_t * browser, char *** out_paths, int * out_count);
 
-/* In-screen back for the browser on `screen`: dismisses its page picker,
- * ends selection mode, then steps up one folder. False when there is no
+/* In-screen back for the browser on `screen`: ends selection mode, then steps
+ * up one folder. False when there is no
  * browser on screen or it is already at its root (the caller pops the screen). */
 bool file_browser_go_up_for_screen(lv_obj_t * screen);
 

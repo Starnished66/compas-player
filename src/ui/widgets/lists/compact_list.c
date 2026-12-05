@@ -65,9 +65,14 @@ typedef struct {
     int window_start; /* index currently shown by rows[0]; -1 forces the first update to actually run */
     int refresh_index; /* >=0 requests a targeted repaint without disturbing the recycled window */
     lv_obj_t * rows[COMPACT_LIST_POOL_SIZE];
+    lv_obj_t * selection_boxes[COMPACT_LIST_POOL_SIZE][2];
+    bool title_ellipsis;
+    compact_list_selection_cb_t selection_state;
+    void *selection_ctx;
     lv_obj_t * leading_images[COMPACT_LIST_POOL_SIZE];
     lv_obj_t * trailing_images[COMPACT_LIST_POOL_SIZE];
     lv_obj_t * subtitle_labels[COMPACT_LIST_POOL_SIZE];
+    lv_obj_t * title_labels[COMPACT_LIST_POOL_SIZE]; /* opt-in, unpadded ellipsis labels */
     lv_obj_t * action_circles[COMPACT_LIST_POOL_SIZE];
     bool row_is_section_header[COMPACT_LIST_POOL_SIZE];
     lv_obj_t *section_ratings[COMPACT_LIST_POOL_SIZE];
@@ -89,6 +94,8 @@ typedef struct {
      * as the list scrolls, never all materialized at once. */
     compact_list_fetch_page_cb_t fetch_page;
     void * provider_ctx;
+    void (*provider_retain)(void *);
+    void (*provider_release)(void *);
     int cache_start; /* requested logical offset; -1 = cache empty/invalid, forces a fetch on next window update */
     int cache_count; /* how many returned rows are valid in cache_rows[] */
     int cache_requested_count; /* requested range covered by the completed fetch, even if the provider returned fewer rows */
@@ -358,6 +365,7 @@ typedef struct compact_list_fetch_job_s {
     pthread_t thread;
     compact_list_fetch_page_cb_t fetch_page;
     void * provider_ctx;
+    void (*provider_release)(void *);
     int offset;
     int count;
     compact_list_page_row_t rows[COMPACT_LIST_PAGE_CACHE_SIZE];
@@ -380,7 +388,9 @@ static void * compact_list_fetch_worker(void * arg) {
     worker_lower_priority(WORKER_NICE_BACKGROUND);
     /* Providers written before optional visual fields leave them untouched. */
     memset(job->rows, 0, sizeof(job->rows));
-    job->result_count = job->fetch_page(job->provider_ctx, job->offset, job->count, job->rows);
+    int count = job->fetch_page(job->provider_ctx, job->offset, job->count, job->rows);
+    if (job->provider_release) job->provider_release(job->provider_ctx);
+    job->result_count = count;
     compact_list_job_release(job); /* the worker's own reference */
     ui_wake_notify(); /* the list applies the page on the next loop pass, not the next 50 ms poll */
     return NULL;
@@ -477,12 +487,15 @@ static void compact_list_ensure_cache(lv_obj_t * list, compact_list_virtual_data
     if (!job) return; /* next scroll tick retries */
     job->fetch_page = data->fetch_page;
     job->provider_ctx = data->provider_ctx;
+    job->provider_release = data->provider_release;
+    if (data->provider_retain) data->provider_retain(job->provider_ctx);
     job->offset = fetch_start;
     job->count = want;
     atomic_init(&job->result_count, -1);
     atomic_init(&job->refs, 2); /* worker's own reference + whichever UI-side path resolves it -- see compact_list_fetch_job_s's own doc comment */
     if (pthread_create(&job->thread, NULL, compact_list_fetch_worker, job) != 0) {
         DBG_LOG("compact_list: pthread_create FAILED offset=%d want=%d\n", fetch_start, want);
+        if (job->provider_release) job->provider_release(job->provider_ctx);
         free(job);
         return; /* next scroll tick retries */
     }
@@ -793,7 +806,48 @@ static void compact_list_update_window(lv_obj_t * list, compact_list_virtual_dat
          * recycled slot so the selector/single-line rows retain centering.
          * Uses data->row_height and LIST_ROW_FONT directly rather than querying
          * widget geometry before layout calculation settles. */
-        row_label_set_identity(row, data->subtitle_labels[slot], label, subtitle, data->row_height);
+        if (data->selection_state) {
+            int state = data->selection_state(index, data->selection_ctx);
+            if (state >= 0) {
+                lv_idem_set_pad_right(row, LV_MAX(lv_obj_get_style_pad_right(row, 0),
+                                                  GUI_TEXT_INSET + BOARD_SCALE_PX(32)));
+                lv_obj_add_flag(trailing, LV_OBJ_FLAG_HIDDEN);
+            }
+            for (int checked = 0; checked < 2; checked++) {
+                lv_obj_t *box = data->selection_boxes[slot][checked];
+                if (!box) {
+                    box = build_selection_check_box(row, checked != 0);
+                    data->selection_boxes[slot][checked] = box;
+                }
+                if (state == checked) lv_obj_remove_flag(box, LV_OBJ_FLAG_HIDDEN);
+                else lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (data->title_ellipsis) {
+            /* LVGL's dots hit-test subtracts the label's padding again. Keep
+             * the fixed card as the content box and dot an unpadded child. */
+            lv_obj_t *title = data->title_labels[slot];
+            if (!title) {
+                title = lv_label_create(row);
+                lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+                lv_obj_set_width(title, lv_pct(100));
+                lv_obj_remove_flag(title, LV_OBJ_FLAG_CLICKABLE);
+                data->title_labels[slot] = title;
+            }
+            lv_obj_remove_flag(title, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_height(title, lv_font_get_line_height(lv_obj_get_style_text_font(row, 0)));
+            lv_obj_set_pos(title, 0, 0);
+            lv_label_set_text(title, label ? label : "");
+            row_label_set_identity(row, data->subtitle_labels[slot], "", subtitle, data->row_height);
+        } else {
+            row_label_set_identity(row, data->subtitle_labels[slot], label, subtitle, data->row_height);
+        }
+        if (data->selection_state) {
+            int32_t dy = (lv_obj_get_style_pad_bottom(row, 0) - lv_obj_get_style_pad_top(row, 0)) / 2;
+            for (int checked = 0; checked < 2; checked++)
+                lv_obj_align(data->selection_boxes[slot][checked], LV_ALIGN_RIGHT_MID,
+                             lv_obj_get_style_pad_right(row, 0) - GUI_TEXT_INSET, dy);
+        }
 
         /* The row itself is a label, so LVGL aligns child images against
          * its padded content box rather than against the visible card.
@@ -1708,4 +1762,33 @@ bool compact_list_row_span(lv_obj_t * list, int logical_index, int32_t * top, in
     if (bottom) *bottom = y + data->row_height;
     if (viewport_height) *viewport_height = h;
     return true;
+}
+
+void compact_list_set_provider_lifetime(lv_obj_t *list, void (*retain)(void *), void (*release)(void *)) {
+    COMPACT_LIST_DATA_OR_RETURN("set_provider_lifetime");
+    data->provider_retain = retain;
+    data->provider_release = release;
+}
+
+void compact_list_set_selection(lv_obj_t *list, compact_list_selection_cb_t state, void *ctx) {
+    COMPACT_LIST_DATA_OR_RETURN("set_selection");
+    data->selection_state = state;
+    data->selection_ctx = ctx;
+    if (!state) {
+        for (int i = 0; i < COMPACT_LIST_POOL_SIZE; i++)
+            for (int j = 0; j < 2; j++)
+                if (data->selection_boxes[i][j]) lv_obj_add_flag(data->selection_boxes[i][j], LV_OBJ_FLAG_HIDDEN);
+    }
+    compact_list_refresh_visible(list);
+}
+
+void compact_list_set_title_ellipsis(lv_obj_t *list, bool enabled) {
+    COMPACT_LIST_DATA_OR_RETURN("set_title_ellipsis");
+    data->title_ellipsis = enabled;
+    for (int i = 0; i < COMPACT_LIST_POOL_SIZE; i++) {
+        lv_obj_set_style_pad_bottom(data->rows[i], 0, 0);
+        lv_label_set_long_mode(data->rows[i], enabled ? LV_LABEL_LONG_CLIP : LV_LABEL_LONG_SCROLL_CIRCULAR);
+        if (!enabled && data->title_labels[i]) lv_obj_add_flag(data->title_labels[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    compact_list_refresh_visible(list);
 }

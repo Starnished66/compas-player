@@ -4,6 +4,20 @@
 #include "lvgl/lvgl.h"
 #include "lvgl/src/misc/lv_text_ap.h"
 #include <string.h>
+#include <stdio.h>
+#include "../i18n/i18n.h"
+
+/* Shared display formatting for cached file sizes. */
+static inline void ui_format_file_size(uint64_t bytes, char * out, size_t out_size) {
+    if (bytes >= 1024ULL * 1024ULL * 1024ULL)
+        snprintf(out, out_size, "%.2f GB", (double) bytes / (1024.0 * 1024.0 * 1024.0));
+    else if (bytes >= 1024ULL * 1024ULL)
+        snprintf(out, out_size, "%.1f MB", (double) bytes / (1024.0 * 1024.0));
+    else if (bytes >= 1024ULL)
+        snprintf(out, out_size, "%.1f KB", (double) bytes / 1024.0);
+    else
+        snprintf(out, out_size, TR("%llu bytes"), (unsigned long long) bytes);
+}
 
 /* LVGL stores presentation forms in display labels. Compare against raw
  * metadata without resetting an unchanged label's marquee or snapshot. */

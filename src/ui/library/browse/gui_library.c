@@ -320,20 +320,10 @@ static void file_browser_long_press(const char * path, bool is_dir) {
         open_song_context_menu(path);
         return;
     }
-    /* Match the old bounded menu path before comparing with the live browser. */
+    /* Match the folder menu's bounded path. */
     char menu_path[PATH_MAX];
     snprintf(menu_path, sizeof(menu_path), "%s", path);
-    bool show_page_jump = music_files_browser &&
-        strcmp(menu_path, file_browser_current_dir(music_files_browser)) == 0 &&
-        file_browser_can_jump_pages(music_files_browser);
-    gui_folder_actions_open_menu(menu_path, show_page_jump);
-}
-
-static void file_folder_show_page_jump(const char * path) {
-    if (!music_files_browser ||
-        strcmp(path, file_browser_current_dir(music_files_browser)) != 0 ||
-        !file_browser_can_jump_pages(music_files_browser)) return;
-    file_browser_show_page_jump(music_files_browser);
+    gui_folder_actions_open_menu(menu_path);
 }
 
 static void files_current_folder_options_cb(lv_event_t * e) {
@@ -1399,7 +1389,7 @@ void gui_library_init(void) {
     gui_playlists_init(library_playlist_open_row, library_reload_edited_playlist_if_changed,
                        ensure_playlists_dir);
     gui_folder_actions_init(file_folder_job_storage_invalidated,
-                            gui_playlists_open_for_folder, file_folder_show_page_jump);
+                            gui_playlists_open_for_folder);
     gui_folder_actions_build_menu();
     library_teardown_diag("az_index_drag_timer before");
     library_az_index_init(find_pointer_indev, az_index_strip_allowed);

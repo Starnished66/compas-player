@@ -7,7 +7,8 @@
 #include "../../../ui/text/i18n/i18n.h"
 #include "../../../ui/assets/assets.h"
 #include "../../../ui/widgets/builders/screen_builders.h" /* STATUS_BAR_CLEARANCE / TITLE_ROW_HEIGHT / LIST_ROW_* */
-#include "../../../ui/shell/gui_navigation.h" /* enable_gesture_bubble_recursive() for rebuilt pager controls */
+#include "../../../ui/shell/gui_notifications.h"
+#include "../../../ui/shell/gui_navigation.h"
 #include "../../playlists/playlist_files.h" /* playlist_files_resolve_path() -- shared M3U line resolution */
 #include "../../artwork/support/library_endian.h"
 #include "../../parsers/cue/cue_parser.h"
@@ -16,6 +17,10 @@
 #include "file_ops.h" /* file_op_path_in_root() */
 #include "../../../ui/diagnostics/ui_frame_trace.h"
 
+#include "../../../ui/library/library_az_index.h"
+#include "../../../ui/library/library_az_table.h"
+#include "../../../ui/text/rendering/ui_label_text.h"
+#include <ctype.h>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <limits.h>
@@ -35,12 +40,16 @@ typedef struct {
     bool is_playlist;
     bool is_cue;
     bool is_other; /* not media; listed only with LIST_ALL_FILES */
+    int64_t size;
+    bool size_known;
     int64_t mtime;
     bool mtime_known;
     int32_t playable_ordinal;
 } dir_entry_t;
 
 struct file_browser_index {
+    atomic_uint refs;
+    int az_jump[27];
     int fd;
     int playable_fd;
     int directory_fd;
@@ -60,16 +69,13 @@ struct file_browser_index {
 #endif
 #define INDEX_MEMORY_MAX_ROWS 4096
 
-
-#define FILE_BROWSER_PAGE_SIZE 64
 /* Where each ancestor's list was when a folder was opened from it, so going
- * back up returns to the same page and scroll offset instead of the top.
+ * back up returns to the same scroll offset instead of the top.
  * Deeper than the stack, back simply starts at the top. The listing loads
  * asynchronously, so the offset is applied once the parent's index arrives
  * (restore_generation ties it to that exact request). */
 #define FILE_BROWSER_POSITION_STACK 32
 typedef struct {
-    int page_start;
     int32_t scroll_y;
 } browser_position_t;
 
@@ -78,14 +84,23 @@ struct file_browser {
     lv_obj_t * screen;
     lv_obj_t * path_label;
     lv_obj_t * list;
-    lv_obj_t * pager;
-    lv_obj_t * pager_previous;
-    lv_obj_t * pager_next;
-    lv_obj_t * pager_label;
+    lv_obj_t * state_list;
+    const char *icons[5];
+    uint32_t icon_epoch;
+    lv_color_t icon_text;
+    bool icons_ready;
     int32_t list_full_height;
-    gui_popup_t page_jump_popup;
-    lv_obj_t * page_jump_slider;
-    lv_obj_t * page_jump_label;
+    int32_t bottom_reserve;
+    gui_popup_t path_popup;
+    gui_popup_t find_popup;
+    lv_timer_t * find_timer;
+    lv_timer_t * find_mark_timer;
+    int find_mark_ordinal;
+    char find_query[256];
+    unsigned find_cursor, find_remaining, find_generation;
+    bool find_wrapped;
+    bool find_pending_popup;
+    uint32_t find_started;
     lv_timer_t * index_poll_timer;
     char root_dir[PATH_MAX];
     char current_dir[PATH_MAX];
@@ -100,12 +115,11 @@ struct file_browser {
     unsigned list_flags;
     file_browser_options_t callbacks;
 
-    /* The full directory stays in current_index; entries is the visible page. */
+    /* Only storage rows are eager; folder rows come from the retained index. */
     file_browser_index_t * current_index;
     bool listing_released; /* storage left: no scan until the next listing request */
-    dir_entry_t entries[FILE_BROWSER_PAGE_SIZE];
+    dir_entry_t entries[STORAGE_ROOTS_MAX];
     int entry_count; /* -1 when the folder could not be read */
-    int page_start;
 
     /* Index worker state. The worker writes under index_worker_mu. */
     atomic_bool index_worker_running;
@@ -141,7 +155,7 @@ static bool is_cue_file(const char * name);
 static bool index_entry_at(const file_browser_index_t *index, unsigned ordinal, dir_entry_t *out);
 static bool index_row_playable(const dir_entry_t *row);
 
-/* Snapshot of the directory + raw on-screen row (entries[] index, not the
+/* Snapshot of the directory + raw on-screen row (index ordinal, not the
  * file-only position select_cb receives) a file/playlist was last tapped
  * from -- set in entry_click_cb() right before invoking select_cb(), for
  * gui.c's player "List" option to later reopen the browser at that same
@@ -151,21 +165,28 @@ static int last_selected_row = -1;
 
 static void rebuild_list(file_browser_t * fb);
 static void scan_current_dir(file_browser_t * fb);
-static void page_jump_hide(file_browser_t * fb);
+
+static void find_cancel(file_browser_t * fb, bool forget);
+static void find_clear_mark(file_browser_t * fb);
 
 static void browser_screen_unloaded_cb(lv_event_t * event) {
     file_browser_t * fb = lv_event_get_user_data(event);
-    if (fb && lv_event_get_code(event) == LV_EVENT_SCREEN_UNLOADED) page_jump_hide(fb);
+    if (fb && lv_event_get_code(event) == LV_EVENT_SCREEN_UNLOADED) {
+
+        gui_popup_hide(&fb->path_popup);
+        find_cancel(fb, false);
+    }
 }
 
-/* Keep the browser's heading useful on the small display while leaving the
- * actual paths in current_dir untouched for navigation and callbacks. */
-static void set_path_label(file_browser_t *fb) {
+static bool at_root(const file_browser_t *fb);
+
+/* Complete display-only path; filesystem paths remain untouched. */
+
+static void format_friendly_path(const file_browser_t *fb, char *friendly, size_t capacity) {
     if (fb->roots_view) {
-        lv_label_set_text(fb->path_label, TR("Storage"));
+        snprintf(friendly, capacity, "%s", TR("Storage"));
         return;
     }
-    char friendly[PATH_MAX + USB_DRIVE_LABEL_BYTES];
     const char *root = fb->root_dir;
     const char *current = fb->current_dir;
     size_t root_len = strlen(root);
@@ -181,26 +202,61 @@ static void set_path_label(file_browser_t *fb) {
         while (*relative == '/') relative++;
     }
 
-    if (relative && !*relative) {
-        snprintf(friendly, sizeof(friendly), "%s", fb->root_label);
-    } else if (relative) {
-        snprintf(friendly, sizeof(friendly), "%s / %.*s", fb->root_label,
-                 (int)(current_len - (size_t)(relative - current)), relative);
-    } else {
-        snprintf(friendly, sizeof(friendly), "%.*s", (int)current_len, current);
+    /* Every separator reads " / "; only the heading may shorten this. */
+    char tail[3 * PATH_MAX] = "";
+    if (relative && *relative) {
+        size_t n = 0;
+        for (const char *c = relative; *c && n + 4 < sizeof(tail); c++) {
+            if (*c == '/') {
+                if (c[1] && c[1] != '/') n += (size_t)snprintf(tail + n, sizeof(tail) - n, " / ");
+            } else {
+                tail[n++] = *c;
+            }
+        }
+        tail[n] = '\0';
     }
+    if (!relative) {
+        snprintf(friendly, capacity, "%.*s", (int)current_len, current);
+    } else if (!*tail) {
+        snprintf(friendly, capacity, "%s", fb->root_label);
+    } else {
+        snprintf(friendly, capacity, "%s / %s", fb->root_label, tail);
+    }
+}
 
+void file_browser_friendly_path(const file_browser_t *fb, char *out, size_t capacity) {
+    format_friendly_path(fb, out, capacity);
+}
+
+static void set_path_label(file_browser_t *fb) {
+    char friendly[FILE_BROWSER_FRIENDLY_PATH_MAX];
+    format_friendly_path(fb, friendly, sizeof(friendly));
+    const char *current = fb->current_dir;
+    size_t current_len = strlen(current);
+    while (current_len > 1 && current[current_len - 1] == '/') current_len--;
     const lv_font_t *font = lv_obj_get_style_text_font(fb->path_label, LV_PART_MAIN);
     int32_t letter_space = lv_obj_get_style_text_letter_space(fb->path_label, LV_PART_MAIN);
     lv_obj_update_layout(fb->path_label);
     int32_t available = lv_obj_get_content_width(fb->path_label);
     lv_point_t text_size;
     lv_text_get_size(&text_size, friendly, font, letter_space, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    if (text_size.x > available) {
+    if (!fb->roots_view && !at_root(fb) && text_size.x > available) {
         const char *end = current + current_len;
         const char *base = end;
         while (base > current && base[-1] != '/') base--;
-        snprintf(friendly, sizeof(friendly), "./%.*s", (int)(end - base), base);
+        size_t base_len = (size_t)(end - base);
+        const char *separator = strstr(friendly, " / ");
+        const bool nested = separator && strstr(separator + 3, " / ") != NULL;
+        snprintf(friendly, sizeof(friendly), nested ? "%s / \xE2\x80\xA6 / %.*s" : "%s / %.*s",
+                 fb->root_label, (int)base_len, base);
+        lv_text_get_size(&text_size, friendly, font, letter_space, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        /* Still too long: cut the folder name at a UTF-8 boundary and add the ellipsis. */
+        while (text_size.x > available && base_len > 0) {
+            do base_len--; while (base_len > 0 && (base[base_len] & 0xC0) == 0x80);
+            snprintf(friendly, sizeof(friendly), nested ? "%s / \xE2\x80\xA6 / %.*s\xE2\x80\xA6" : "%s / %.*s\xE2\x80\xA6",
+                     fb->root_label, (int)base_len, base);
+            lv_text_get_size(&text_size, friendly, font, letter_space, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        }
     }
     lv_label_set_text(fb->path_label, friendly);
 }
@@ -303,7 +359,11 @@ static int index_make_entry(int directory_fd, const char *name, unsigned char ty
     utf8_truncate_safe(out->name, name, sizeof(out->name));
     out->is_dir = dir; out->is_playlist = playlist; out->is_cue = cue; out->is_other = other;
     out->mtime_known = mtime_known;
-    if (mtime_known) out->mtime = (int64_t)st.st_mtime;
+    if (mtime_known) {
+        out->mtime = (int64_t)st.st_mtime;
+        out->size = (int64_t)st.st_size;
+        out->size_known = !dir && st.st_size >= 0;
+    }
     return 1;
 }
 
@@ -429,6 +489,7 @@ static bool index_open_memory(const char *directory, DIR *dir, int dfd,
     qsort(rows, count, sizeof(*rows), sort_comparator(mode));
     file_browser_index_t *idx = calloc(1, sizeof(*idx));
     if (!idx) { free(rows); close(dfd); return false; }
+    atomic_init(&idx->refs, 1);
     idx->fd = -1; idx->playable_fd = -1; idx->directory_fd = dfd;
     idx->memory_rows = rows;
     idx->memory_playable_rows = count ? malloc(sizeof(*rows) * count) : NULL;
@@ -494,6 +555,7 @@ static bool index_build(const char *directory, file_browser_index_t **out,
     closedir(dir);
     int final = -1; for (unsigned level = 0; level < 32; level++) if (levels[level] >= 0) { int prior = levels[level]; levels[level] = -1; if (final < 0) final = prior; else { final = index_merge_runs(prior, final, dfd, cancel, mode, ram); if (final < 0) goto fail_closed; } }
     file_browser_index_t *idx = calloc(1, sizeof(*idx)); if (!idx) { if (final >= 0) close(final); goto fail_closed; }
+    atomic_init(&idx->refs, 1);
     idx->fd = final >= 0 ? final : index_temp_fd(dfd, total, ram); idx->count = total; idx->playable_fd = index_temp_fd(dfd, total, ram); idx->directory_fd = dup(dfd); idx->playable_count = 0;
     if (idx->fd < 0 || idx->playable_fd < 0 || idx->directory_fd < 0) { file_browser_index_close(idx); goto fail_closed; }
     idx->reverse = reverse; idx->sort_mode = mode;
@@ -559,6 +621,7 @@ bool file_browser_index_retain(const file_browser_index_t *source, file_browser_
     if (!source || !out) return false;
     file_browser_index_t *copy = calloc(1, sizeof(*copy));
     if (!copy) return false;
+    atomic_init(&copy->refs, 1);
     copy->reverse = source->reverse; copy->sort_mode = source->sort_mode;
     copy->directory_count = source->directory_count;
     if (source->memory_backed) {
@@ -620,7 +683,7 @@ const char *file_browser_index_directory(const file_browser_index_t *index) {
 }
 
 void file_browser_index_close(file_browser_index_t *index) {
-    if (!index) return;
+    if (!index || atomic_fetch_sub(&index->refs, 1) != 1) return;
     if (index->fd >= 0) close(index->fd);
     if (index->playable_fd >= 0) close(index->playable_fd);
     if (index->directory_fd >= 0) close(index->directory_fd);
@@ -659,21 +722,6 @@ bool file_browser_index_entry_name(const file_browser_index_t *index, unsigned o
     return true;
 }
 
-/* Copy one screen of an already-open index. Does not rescan or allocate. */
-static bool load_visible_entries(file_browser_t * fb) {
-    if (fb->entry_count < 0) return false;
-    if (fb->page_start < 0) fb->page_start = 0;
-    if (fb->page_start >= fb->entry_count)
-        fb->page_start = fb->entry_count > 0 ? ((fb->entry_count - 1) / FILE_BROWSER_PAGE_SIZE) * FILE_BROWSER_PAGE_SIZE : 0;
-    if (!fb->current_index) return fb->entry_count == 0;
-    int end = fb->page_start + FILE_BROWSER_PAGE_SIZE;
-    if (end > fb->entry_count) end = fb->entry_count;
-    for (int i = fb->page_start; i < end; i++) {
-        if (!index_entry_at(fb->current_index, (unsigned) i, &fb->entries[i - fb->page_start])) return false;
-    }
-    return true;
-}
-
 static void notify_selection(file_browser_t * fb) {
     if (fb->callbacks.on_selection) fb->callbacks.on_selection(fb);
 }
@@ -689,6 +737,7 @@ static void drop_selection(file_browser_t * fb) {
 }
 
 static void free_entries(file_browser_t * fb) {
+    compact_list_set_items(fb->list, NULL, 0);
     if (fb->current_index) { file_browser_index_close(fb->current_index); fb->current_index = NULL; }
     memset(fb->entries, 0, sizeof(fb->entries));
     fb->entry_count = 0;
@@ -793,6 +842,19 @@ static void *index_worker_main(void *arg) {
     bool ok = file_browser_index_open_ex(request.directory, &built, &count, request.list_flags,
                                          &fb->index_worker_cancel, request.sort_mode, request.reverse);
     bool oversized = !ok && errno == EFBIG;
+    if (ok) {
+        for (int i = 0; i < 27; i++) built->az_jump[i] = -1;
+        /* Fold both folders-first partitions into their earliest matching row.
+         * This also works for newest/reversed order, without assuming sorting. */
+        for (unsigned i = 0; i < built->count && !index_cancelled(&fb->index_worker_cancel); i++) {
+            dir_entry_t row;
+            if (!index_entry_at(built, i, &row)) break;
+            int letter = library_az_letter(row.name);
+            if (built->az_jump[letter] < 0) built->az_jump[letter] = (int)i;
+        }
+        for (int i = 24; i >= 0; i--)
+            if (built->az_jump[i] < 0) built->az_jump[i] = built->az_jump[i + 1];
+    }
     pthread_mutex_lock(&index_worker_mu);
     if (fb->deleted) {
         pthread_mutex_unlock(&index_worker_mu);
@@ -879,10 +941,6 @@ static void index_poll_cb(lv_timer_t *timer) {
     fb->selected_count = 0;
     if (fb->callbacks.on_selection && ready->count)
         fb->selected = calloc((ready->count + 7) / 8, 1); /* NULL: selection unavailable */
-    if (!load_visible_entries(fb)) {
-        atomic_store(&fb->index_worker_error, true);
-        fb->entry_count = -1;
-    }
     rebuild_list(fb);
     if (fb->restore_pending && fb->restore_generation == generation) {
         fb->restore_pending = false;
@@ -899,7 +957,7 @@ static void index_poll_cb(lv_timer_t *timer) {
 static void fill_storage_entries(file_browser_t * fb) {
     storage_root_t roots[STORAGE_ROOTS_MAX];
     size_t count = storage_roots_list(roots, STORAGE_ROOTS_MAX);
-    for (size_t i = 0; i < count && i < FILE_BROWSER_PAGE_SIZE; i++) {
+    for (size_t i = 0; i < count && i < STORAGE_ROOTS_MAX; i++) {
         dir_entry_t * entry = &fb->entries[i];
         memset(entry, 0, sizeof(*entry));
         utf8_truncate_safe(entry->name, storage_root_name(&roots[i], TR("SD card"), TR("USB storage")),
@@ -915,7 +973,8 @@ static bool listing_blocked_by_repair(const file_browser_t * fb) {
 }
 
 static void scan_current_dir(file_browser_t * fb) {
-    page_jump_hide(fb);
+    find_cancel(fb, true);
+
     free_entries(fb);
     bool blocked = listing_blocked_by_repair(fb);
     pthread_mutex_lock(&index_worker_mu);
@@ -944,12 +1003,19 @@ static void browser_delete_cb(lv_event_t *event) {
     for (file_browser_t ** link = &browsers; *link; link = &(*link)->next) {
         if (*link == fb) { *link = fb->next; break; }
     }
+    library_az_index_unregister(fb->screen);
+    /* Stop visible callbacks before freeing their browser context. */
+    compact_list_set_row_decorator(fb->list, NULL, NULL);
+    compact_list_set_selection(fb->list, NULL, NULL);
+    compact_list_set_items(fb->list, NULL, 0);
     lv_obj_remove_event_cb_with_user_data(fb->screen, browser_screen_unloaded_cb, fb);
     if (fb->index_poll_timer) lv_timer_delete(fb->index_poll_timer);
-    page_jump_hide(fb);
-    gui_popup_teardown(&fb->page_jump_popup);
-    fb->page_jump_slider = NULL;
-    fb->page_jump_label = NULL;
+
+    gui_popup_teardown(&fb->path_popup);
+    find_cancel(fb, true);
+    find_clear_mark(fb);
+    gui_popup_teardown(&fb->find_popup);
+
     free(fb->selected);
     pthread_mutex_lock(&index_worker_mu);
     ++fb->index_request_generation;
@@ -1026,7 +1092,7 @@ static void refresh_browser_order(void) {
     /* Ordering changed, so previously saved row and scroll offsets no longer
      * identify the same entries. Keep the current path and restart there. */
     for (file_browser_t * fb = browsers; fb; fb = fb->next) {
-        fb->page_start = 0;
+
         fb->position_depth = 0;
         fb->position_overflow = 0;
         fb->restore_pending = false;
@@ -1102,7 +1168,6 @@ static void enter_storage(file_browser_t * fb, const storage_root_t * root) {
 }
 
 static void show_listing_from_top(file_browser_t * fb) {
-    fb->page_start = 0;
     fb->position_depth = fb->position_overflow = 0;
     fb->restore_pending = false;
     scan_current_dir(fb);
@@ -1139,14 +1204,10 @@ static void go_up(file_browser_t * fb) {
         bool restore = false;
         if (fb->position_overflow > 0) {
             fb->position_overflow--;
-            fb->page_start = 0;
         } else if (fb->position_depth > 0) {
             fb->position_depth--;
-            fb->page_start = fb->position_stack[fb->position_depth].page_start;
             fb->restore_scroll_y = fb->position_stack[fb->position_depth].scroll_y;
             restore = true;
-        } else {
-            fb->page_start = 0;
         }
         scan_current_dir(fb);
         fb->restore_pending = restore;
@@ -1158,9 +1219,9 @@ static void go_up(file_browser_t * fb) {
 bool file_browser_go_up_for_screen(lv_obj_t * screen) {
     for (file_browser_t * fb = browsers; fb; fb = fb->next) {
         if (fb->screen != screen) continue;
-        if (fb->page_jump_popup.popup &&
-            !lv_obj_has_flag(fb->page_jump_popup.popup, LV_OBJ_FLAG_HIDDEN)) {
-            page_jump_hide(fb);
+        if (fb->find_timer) { find_cancel(fb, false); return true; }
+        if (fb->path_popup.popup && !lv_obj_has_flag(fb->path_popup.popup, LV_OBJ_FLAG_HIDDEN)) {
+            gui_popup_hide(&fb->path_popup);
             return true;
         }
         if (fb->selecting) { file_browser_set_selecting(fb, false); return true; }
@@ -1172,238 +1233,144 @@ bool file_browser_go_up_for_screen(lv_obj_t * screen) {
     return false;
 }
 
+static void path_close_cb(lv_event_t * e) {
+    file_browser_t * fb = lv_event_get_user_data(e);
+    gui_popup_hide(&fb->path_popup);
+}
+
+static void path_up_cb(lv_event_t * e) {
+    file_browser_t * fb = lv_event_get_user_data(e);
+    gui_popup_hide(&fb->path_popup);
+    if (at_root(fb)) show_storage_list(fb);
+    else go_up(fb);
+}
+
+static void path_open_cb(lv_event_t * e) {
+    file_browser_t * fb = lv_event_get_user_data(e);
+    if (fb->roots_view) return;
+    gui_popup_teardown(&fb->path_popup);
+    lv_obj_t * title, * body;
+    build_titled_popup(&fb->path_popup, NULL, &title, &body);
+    lv_label_set_text(title, TR("Location"));
+    char friendly[FILE_BROWSER_FRIENDLY_PATH_MAX];
+    file_browser_friendly_path(fb, friendly, sizeof(friendly));
+    lv_label_set_text(body, friendly);
+    lv_obj_add_event_cb(fb->path_popup.backdrop, path_close_cb, LV_EVENT_CLICKED, fb);
+    if (!at_top(fb))
+        add_popup_action_row(fb->path_popup.popup, TR("Up"), accent_lv_color(), path_up_cb, fb);
+    add_popup_action_row(fb->path_popup.popup, TR("Cancel"), accent_lv_color(), path_close_cb, fb);
+    gui_popup_show(&fb->path_popup);
+}
+
 /* Rows are children of the list, whose user data is its browser. */
 static file_browser_t * browser_of(lv_event_t * e) {
     return lv_obj_get_user_data(lv_obj_get_parent(lv_event_get_current_target_obj(e)));
 }
 
-static void page_move_to(file_browser_t * fb, int next);
-
-static int browser_page_count(const file_browser_t * fb) {
-    return fb->entry_count > 0 ? 1 + (fb->entry_count - 1) / FILE_BROWSER_PAGE_SIZE : 1;
+static void find_clear_mark(file_browser_t * fb) {
+    if (fb->find_mark_timer) { lv_timer_delete(fb->find_mark_timer); fb->find_mark_timer = NULL; }
+    fb->find_mark_ordinal = -1;
+    if (compact_list_is_live(fb->list)) compact_list_refresh_visible(fb->list);
 }
 
-bool file_browser_can_jump_pages(const file_browser_t * fb) {
-    return fb && fb->current_index && fb->entry_count > 0 &&
-           browser_page_count(fb) > 1;
+static void find_cancel(file_browser_t * fb, bool forget) {
+    fb->find_pending_popup = false;
+    if (fb->find_timer) { lv_timer_delete(fb->find_timer); fb->find_timer = NULL; }
+    gui_popup_hide(&fb->find_popup);
+    if (forget) fb->find_query[0] = '\0';
 }
 
-static void page_jump_update_label(file_browser_t * fb) {
-    if (!fb || !fb->page_jump_label || !fb->page_jump_slider) return;
-    lv_label_set_text_fmt(fb->page_jump_label, TR("Page %d of %d"),
-                          (int)lv_slider_get_value(fb->page_jump_slider), browser_page_count(fb));
-}
-
-static void page_jump_slider_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
-    page_jump_update_label(lv_event_get_user_data(e));
-}
-
-static void page_jump_hide(file_browser_t * fb) {
-    if (fb) gui_popup_hide(&fb->page_jump_popup);
-}
-
-static void page_jump_cancel_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    page_jump_hide(lv_event_get_user_data(e));
-}
-
-static void page_jump_apply_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+static void find_cancel_cb(lv_event_t * e) {
     file_browser_t * fb = lv_event_get_user_data(e);
-    if (!fb || !fb->page_jump_slider) return;
-    int page = (int)lv_slider_get_value(fb->page_jump_slider);
-    int page_count = browser_page_count(fb);
-    if (page < 1) page = 1;
-    if (page > page_count) page = page_count;
-    page_jump_hide(fb);
-    page_move_to(fb, (page - 1) * FILE_BROWSER_PAGE_SIZE);
+    find_cancel(fb, false);
 }
 
-static lv_obj_t * page_jump_action_row(lv_obj_t * parent, const char * text,
-                                       lv_event_cb_t callback, file_browser_t * fb) {
-    lv_obj_t * row = lv_obj_create(parent);
-    style_popup_action_row(row);
-    lv_obj_add_event_cb(row, callback, LV_EVENT_CLICKED, fb);
-    lv_obj_t * label = lv_label_create(row);
-    lv_label_set_text(label, text);
-    lv_obj_add_style(label, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
-    lv_obj_set_width(label, lv_pct(100));
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    return row;
+static void find_mark_expired(lv_timer_t * timer) {
+    file_browser_t * fb = lv_timer_get_user_data(timer);
+    find_clear_mark(fb);
 }
 
-static void page_jump_create(file_browser_t * fb) {
-    if (!fb || fb->page_jump_popup.popup) return;
-    lv_obj_t * backdrop = lv_obj_create(fb->screen);
-    lv_obj_set_size(backdrop, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_color(backdrop, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(backdrop, LV_OPA_50, 0);
-    lv_obj_set_style_border_width(backdrop, 0, 0);
-    lv_obj_remove_flag(backdrop, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(backdrop, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_event_cb(backdrop, page_jump_cancel_cb, LV_EVENT_CLICKED, fb);
-
-    lv_obj_t * popup = lv_obj_create(fb->screen);
-    lv_obj_set_width(popup, lv_pct(92));
-    lv_obj_set_height(popup, LV_SIZE_CONTENT);
-    lv_obj_set_style_max_height(popup,
-        lv_display_get_vertical_resolution(lv_display_get_default()) - 2 * STATUS_BAR_CLEARANCE, 0);
-    lv_obj_center(popup);
-    /* Same Breeze frame as build_popup_surface(). */
-    lv_obj_set_style_radius(popup, LIST_ROW_RADIUS, 0);
-    lv_obj_add_style(popup, &style_theme_card_bg, 0);
-    lv_obj_set_style_bg_opa(popup, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(popup, BOARD_SCALE_PX(2), 0);
-    lv_obj_set_style_pad_all(popup, BOARD_SCALE_PX(12), 0);
-    lv_obj_set_style_pad_row(popup, GUI_ROW_GAP, 0);
-    lv_obj_set_flex_flow(popup, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(popup, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(popup, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_add_flag(popup, LV_OBJ_FLAG_HIDDEN);
-
-    lv_obj_t * title = lv_label_create(popup);
-    lv_label_set_text(title, TR("Go to page"));
-    lv_obj_add_style(title, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(title, gui_theme_font(GUI_FONT_ROLE_ROW), 0);
-    lv_obj_set_width(title, lv_pct(100));
-    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-
-    fill_slider_t fill = build_fill_slider(popup, &(fill_slider_cfg_t) {
-        .width = lv_pct(100), .height = FILL_SLIDER_HEIGHT, .radius = FILL_SLIDER_RADIUS,
-        .min = 1, .max = browser_page_count(fb), .value = 1,
-        .caption = "", .value_format = "%d", .event_cb = page_jump_slider_cb, .user_data = fb,
-    });
-    fb->page_jump_slider = fill.slider;
-    fb->page_jump_label = fill.label;
-    page_jump_action_row(popup, TR("Go to page"), page_jump_apply_cb, fb);
-    page_jump_action_row(popup, TR("Cancel"), page_jump_cancel_cb, fb);
-    fb->page_jump_popup = (gui_popup_t) { .popup = popup, .backdrop = backdrop };
-    page_jump_update_label(fb);
-}
-
-void file_browser_show_page_jump(file_browser_t * fb) {
-    if (!file_browser_can_jump_pages(fb)) return;
-    page_jump_create(fb);
-    if (!fb->page_jump_popup.popup || !fb->page_jump_slider) return;
-    int pages = browser_page_count(fb);
-    int current = fb->page_start / FILE_BROWSER_PAGE_SIZE + 1;
-    lv_slider_set_range(fb->page_jump_slider, 1, pages);
-    lv_slider_set_value(fb->page_jump_slider, current, LV_ANIM_OFF);
-    page_jump_update_label(fb);
-    gui_popup_show(&fb->page_jump_popup);
-}
-
-static void page_move_to(file_browser_t * fb, int next) {
-    if (!fb || fb->entry_count <= 0) return;
-    int last_page_start = ((fb->entry_count - 1) / FILE_BROWSER_PAGE_SIZE) * FILE_BROWSER_PAGE_SIZE;
-    if (next < 0) next = 0;
-    if (next > last_page_start) next = last_page_start;
-    if (next == fb->page_start) return;
-    fb->page_start = next;
-    if (!load_visible_entries(fb)) {
-        atomic_store(&fb->index_worker_error, true);
-        fb->entry_count = -1;
+static bool filename_contains(const char * name, const char * query) {
+    for (; *name; name++) {
+        const char * a = name, * b = query;
+        while (*a && *b && filename_ascii_fold((unsigned char)*a) == filename_ascii_fold((unsigned char)*b)) { a++; b++; }
+        if (!*b) return true;
     }
-    rebuild_list(fb);
-    lv_obj_update_layout(fb->list);
-    lv_obj_scroll_to_y(fb->list, 0, LV_ANIM_OFF);
+    return false;
 }
 
-static void page_pager_previous_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    file_browser_t * fb = lv_obj_get_user_data(lv_obj_get_parent(lv_event_get_current_target_obj(e)));
-    if (fb) page_move_to(fb, fb->page_start - FILE_BROWSER_PAGE_SIZE);
-}
-
-static void page_pager_next_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    file_browser_t * fb = lv_obj_get_user_data(lv_obj_get_parent(lv_event_get_current_target_obj(e)));
-    if (fb) page_move_to(fb, fb->page_start + FILE_BROWSER_PAGE_SIZE);
-}
-
-/* Previous/Next are pinned under the path, outside the scrolling list, so
- * they stay in reach on long pages (issue #189). */
-static int32_t page_pager_height(void) {
-    int32_t height = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)) + BOARD_SCALE_PX(24);
-    return height < BOARD_SCALE_PX(64) ? BOARD_SCALE_PX(64) : height;
-}
-
-static lv_obj_t * page_pager_button(lv_obj_t * pager, const char * label_text, lv_event_cb_t callback) {
-    lv_obj_t * button = lv_obj_create(pager);
-    lv_obj_set_size(button, lv_pct(30), lv_pct(100));
-    lv_obj_add_style(button, &pill_row_bg_style, 0);
-    lv_obj_add_style(button, &list_row_pressed_style, LV_STATE_PRESSED);
-    lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_pad_all(button, 0, 0);
-    lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t * label = lv_label_create(button);
-    lv_label_set_text(label, label_text);
-    lv_obj_add_style(label, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(label, lv_pct(100));
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(label, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    return button;
-}
-
-static void set_pager_button_enabled(lv_obj_t * button, bool enabled) {
-    if (enabled) {
-        lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_state(button, LV_STATE_DISABLED);
-        lv_obj_set_style_opa(button, LV_OPA_COVER, 0);
-    } else {
-        lv_obj_remove_flag(button, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_state(button, LV_STATE_DISABLED);
-        lv_obj_set_style_opa(button, LV_OPA_50, 0);
-    }
-}
-
-/* The bar takes the top of the list's area; the list shrinks below it. */
-static void create_page_pager(file_browser_t * fb, lv_obj_t * parent, int32_t list_top) {
-    lv_obj_t * pager = lv_obj_create(parent);
-    fb->pager = pager;
-    lv_obj_set_size(pager, LIST_ROW_WIDTH_WIDE, page_pager_height());
-    lv_obj_set_style_bg_opa(pager, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(pager, 0, 0);
-    lv_obj_set_style_pad_all(pager, 0, 0);
-    lv_obj_set_flex_flow(pager, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(pager, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(pager, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_user_data(pager, fb);
-    lv_obj_align(pager, LV_ALIGN_TOP_MID, 0, list_top + GUI_ROW_GAP);
-
-    fb->pager_previous = page_pager_button(pager, TR("Previous"), page_pager_previous_cb);
-    fb->pager_label = lv_label_create(pager);
-    lv_obj_add_style(fb->pager_label, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(fb->pager_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-    lv_obj_set_width(fb->pager_label, lv_pct(40));
-    lv_obj_set_style_text_align(fb->pager_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_remove_flag(fb->pager_label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    fb->pager_next = page_pager_button(pager, TR("Next"), page_pager_next_cb);
-    enable_gesture_bubble_recursive(pager);
-    lv_obj_add_flag(pager, LV_OBJ_FLAG_HIDDEN);
-}
-
-/* Shows the bar only for folders with more than one page. */
-static void update_page_pager(file_browser_t * fb) {
-    if (!fb->pager) return;
-    if (!file_browser_can_jump_pages(fb)) {
-        lv_obj_add_flag(fb->pager, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_height(fb->list, fb->list_full_height);
+/* Explicit-submit search: bounded slices over existing index records. The
+ * cursor continues after a hit, so Next match does not rescan earlier entries. */
+static void find_tick(lv_timer_t * timer) {
+    file_browser_t * fb = lv_timer_get_user_data(timer);
+    if (fb->find_generation != fb->index_request_generation || !fb->current_index || fb->roots_view) {
+        find_cancel(fb, true);
         return;
     }
-    lv_label_set_text_fmt(fb->pager_label, "%d / %d", fb->page_start / FILE_BROWSER_PAGE_SIZE + 1,
-                          browser_page_count(fb));
-    set_pager_button_enabled(fb->pager_previous, fb->page_start > 0);
-    set_pager_button_enabled(fb->pager_next, fb->page_start + FILE_BROWSER_PAGE_SIZE < fb->entry_count);
-    lv_obj_remove_flag(fb->pager, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_height(fb->list, fb->list_full_height - page_pager_height() - GUI_ROW_GAP);
+    /* Text entry invokes its callback before popping. Do not replace popup
+     * objects or accept popup input while that navigation still owns focus. */
+    if (lv_screen_active() != fb->screen || gui_navigation_transition_in_progress()) return;
+    for (unsigned step = 0; step < 16 && fb->find_remaining; step++) {
+        unsigned ordinal = fb->find_cursor;
+        dir_entry_t entry;
+        if (!index_entry_at(fb->current_index, ordinal, &entry)) {
+            find_cancel(fb, false);
+            show_error_toast(TR("Unable to read folder"));
+            return;
+        }
+        fb->find_remaining--;
+        fb->find_cursor = (ordinal + 1) % fb->current_index->count;
+        if (filename_contains(entry.name, fb->find_query)) {
+            bool wrapped = fb->find_wrapped;
+            find_cancel(fb, false);
+            find_clear_mark(fb);
+            fb->find_mark_ordinal = (int)ordinal;
+            compact_list_scroll_to_index(fb->list, (int)ordinal);
+            compact_list_refresh_visible(fb->list);
+            fb->find_mark_timer = lv_timer_create(find_mark_expired, 2500, fb);
+            if (wrapped) show_info_toast(TR("Search wrapped"));
+            return;
+        }
+        if (!fb->find_cursor) fb->find_wrapped = true;
+    }
+    if (!fb->find_remaining) {
+        find_cancel(fb, false);
+        show_info_toast(TR("No match"));
+    } else if (fb->find_pending_popup && lv_tick_elaps(fb->find_started) >= 300) {
+        fb->find_pending_popup = false;
+        if (!fb->find_popup.popup) {
+            lv_obj_t * title, * body;
+            build_titled_popup(&fb->find_popup, NULL, &title, &body);
+            lv_label_set_text(title, TR("Find"));
+            lv_label_set_text(body, TR("This may take a while"));
+            lv_obj_add_event_cb(fb->find_popup.backdrop, find_cancel_cb, LV_EVENT_CLICKED, fb);
+            add_popup_action_row(fb->find_popup.popup, TR("Cancel"), accent_lv_color(), find_cancel_cb, fb);
+        }
+        gui_popup_show(&fb->find_popup);
+    }
+}
+
+bool file_browser_has_find(const file_browser_t * fb) { return fb && fb->find_query[0]; }
+
+void file_browser_find(file_browser_t * fb, const char * query) {
+    if (!fb || fb->roots_view || !fb->current_index || !fb->current_index->count) {
+        show_info_toast(TR("No match"));
+        return;
+    }
+    find_cancel(fb, false);
+    find_clear_mark(fb);
+    if (query) {
+        snprintf(fb->find_query, sizeof(fb->find_query), "%s", query);
+        fb->find_cursor = 0;
+    }
+    if (!fb->find_query[0]) return;
+    fb->find_wrapped = !query && fb->find_cursor == 0;
+    fb->find_remaining = fb->current_index->count;
+    fb->find_generation = fb->index_request_generation;
+    fb->find_pending_popup = true;
+    fb->find_started = lv_tick_get();
+    fb->find_timer = lv_timer_create(find_tick, 10, fb);
+    if (!fb->find_timer) find_cancel(fb, false);
 }
 
 /* Entries in the folder's index; entry_count is -1 after a read error. */
@@ -1422,45 +1389,20 @@ static void set_selected(file_browser_t * fb, unsigned ordinal, bool on) {
     else fb->selected_count--;
 }
 
-/* Full rebuild for a mode change. Names wrap differently with and without
- * the check box, so row heights change: keep an anchor row (the pressed
- * entry's ordinal, or -1 for the first visible row) at the same screen y
- * instead of the same pixel offset. */
+/* Refresh only the recycled rows after a mode change. Fixed row heights
+ * keep the current scroll position while labels gain/lose the checkbox gutter. */
 static void rebuild_list_in_place(file_browser_t * fb, int anchor_ordinal) {
-    lv_area_t list_area;
-    lv_obj_update_layout(fb->list);
-    lv_obj_get_coords(fb->list, &list_area);
-    int32_t anchor = anchor_ordinal >= 0 ? anchor_ordinal - fb->page_start : -1;
-    int32_t count = (int32_t) lv_obj_get_child_count(fb->list);
-    if (anchor < 0 || anchor >= count) {
-        anchor = -1;
-        for (int32_t i = 0; i < count; i++) {
-            lv_area_t a;
-            lv_obj_get_coords(lv_obj_get_child(fb->list, i), &a);
-            if (a.y2 >= list_area.y1) { anchor = i; break; }
-        }
-    }
-    int32_t old_offset = 0;
-    if (anchor >= 0) {
-        lv_area_t a;
-        lv_obj_get_coords(lv_obj_get_child(fb->list, anchor), &a);
-        old_offset = a.y1 - list_area.y1;
-    }
-    int32_t scroll_y = lv_obj_get_scroll_y(fb->list);
-    rebuild_list(fb);
-    lv_obj_update_layout(fb->list);
-    if (anchor >= 0 && anchor < (int32_t) lv_obj_get_child_count(fb->list)) {
-        lv_area_t a;
-        lv_obj_get_coords(lv_obj_get_child(fb->list, anchor), &a);
-        scroll_y = lv_obj_get_scroll_y(fb->list) + (a.y1 - list_area.y1) - old_offset;
-        if (scroll_y < 0) scroll_y = 0;
-    }
-    lv_obj_scroll_to_y(fb->list, scroll_y, LV_ANIM_OFF);
+    (void)anchor_ordinal;
+    find_clear_mark(fb);
 }
 
-static void entry_click_cb(lv_event_t * e) {
-    file_browser_t * fb = browser_of(e);
-    int index = (int) (intptr_t) lv_event_get_user_data(e);
+static lv_obj_t * file_row_check_box(lv_obj_t * row, bool checked) {
+    lv_obj_t * box = build_selection_check_box(row, checked);
+    lv_obj_align(box, LV_ALIGN_RIGHT_MID, -GUI_TEXT_INSET, 0);
+    return box;
+}
+
+static void entry_click(file_browser_t *fb, int index) {
     if (fb->roots_view) {
         storage_root_t roots[STORAGE_ROOTS_MAX];
         size_t count = storage_roots_list(roots, STORAGE_ROOTS_MAX);
@@ -1474,12 +1416,7 @@ static void entry_click_cb(lv_event_t * e) {
 
     if (fb->selecting) {
         set_selected(fb, (unsigned) index, !is_selected(fb, (unsigned) index));
-        /* The check box is the row's last child. */
-        lv_obj_t * row = lv_event_get_current_target_obj(e);
-        lv_obj_delete(lv_obj_get_child(row, -1));
-        lv_obj_t * box = build_check_box(row, is_selected(fb, (unsigned) index));
-        lv_obj_add_flag(box, LV_OBJ_FLAG_FLOATING);
-        lv_obj_align(box, LV_ALIGN_RIGHT_MID, -LIST_ROW_LABEL_INSET, 0);
+        compact_list_refresh_item(fb->list, index);
         notify_selection(fb);
         return;
     }
@@ -1489,14 +1426,14 @@ static void entry_click_cb(lv_event_t * e) {
     if (clicked.is_dir) {
         snprintf(fb->current_dir, sizeof(fb->current_dir), "%s", path);
         if (fb->position_depth < FILE_BROWSER_POSITION_STACK) {
-            fb->position_stack[fb->position_depth].page_start = fb->page_start;
+
             fb->position_stack[fb->position_depth].scroll_y = lv_obj_get_scroll_y(fb->list);
             fb->position_depth++;
         } else {
             fb->position_overflow++;
         }
         fb->restore_pending = false;
-        fb->page_start = 0;
+
         scan_current_dir(fb);
         rebuild_list(fb);
     } else if (fb->callbacks.on_pick_file) {
@@ -1533,16 +1470,14 @@ static void entry_click_cb(lv_event_t * e) {
 
 /* A long press either starts selection mode or opens the caller's playback
  * actions. Selection mode retains precedence for More > File Manager. */
-static void entry_long_press_cb(lv_event_t * e) {
-    file_browser_t * fb = browser_of(e);
+static void entry_long_press(file_browser_t *fb, int index) {
     if (fb->selecting || fb->roots_view) return;
-    unsigned ordinal = (unsigned) (intptr_t) lv_event_get_user_data(e);
+    unsigned ordinal = (unsigned)index;
     if (fb->callbacks.on_selection) {
         if (!fb->selected) return;
         set_selected(fb, ordinal, true);
         fb->selecting = true;
-        /* The rebuild deletes the pressed row; its release must not click
-         * whatever row takes its place. */
+        /* Consume the release that follows the selection-mode transition. */
         lv_indev_wait_release(lv_indev_active());
         rebuild_list_in_place(fb, (int) ordinal);
         notify_selection(fb);
@@ -1563,9 +1498,7 @@ static void entry_long_press_cb(lv_event_t * e) {
  * in the app (LIST_ROW_* in screen_builders.h). `icon_asset` is NULL for a
  * plain file (just an indented label); directories and playlists each get
  * their own real icon. In selection mode entry rows end in a check box. */
-/* A row icon resolved once per page rather than once per row: resolving
- * costs several file-system lookups. Breeze replacements come pre-tinted in
- * the text color; only the stock fallback is recolored. */
+/* Breeze glyphs come pre-tinted in the current text color. */
 typedef struct {
     const char * src;
     bool text_color;
@@ -1579,10 +1512,11 @@ static file_row_icon_t resolve_file_row_icon(const char * stock) {
 
 static lv_obj_t * add_file_row(file_browser_t * fb, const char * label_text, const file_row_icon_t * icon_asset,
                                lv_event_cb_t cb, void * user_data, bool check_box, bool checked) {
-    lv_obj_t * row = lv_obj_create(fb->list);
+    lv_obj_t * row = lv_obj_create(fb->state_list);
     /* Files uses the same font-aware ordinary row height as other native
      * lists, including the music browser, as a minimum. */
     lv_obj_add_style(row, &native_row_min_style, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
     lv_obj_add_style(row, &pill_row_bg_style, 0);
     lv_obj_add_style(row, &list_row_pressed_style, LV_STATE_PRESSED);
     lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
@@ -1590,14 +1524,15 @@ static lv_obj_t * add_file_row(file_browser_t * fb, const char * label_text, con
     /* Label x is measured from the row's content box, which starts inside the
      * border and padding, so both come off the width or the text would reach
      * the right edge. The usual right margin is the pill rows' (screen_builders_menus.c),
-     * measured from the row edge; in selection mode the label instead stops
-     * a gap short of the check box. */
+     * measured from the row edge. Selection-capable folder listings always
+     * reserve the box and gap, so entering selection never reflows names. */
     const int32_t border = lv_obj_get_style_border_width(row, LV_PART_MAIN);
     const int32_t pad_right = lv_obj_get_style_pad_right(row, LV_PART_MAIN);
     const bool has_icon = icon_asset && icon_asset->src;
-    const int32_t label_x = has_icon ? 72 : LIST_ROW_LABEL_INSET;
-    const int32_t right_space = check_box
-        ? border + pad_right + LIST_ROW_LABEL_INSET + BOARD_SCALE_PX(24) + BOARD_SCALE_PX(8)
+    const int32_t label_x = has_icon ? LIST_ROW_LABEL_WITH_ICON_INSET : LIST_ROW_LABEL_INSET;
+    const bool reserve_selection = fb->callbacks.on_selection && !fb->roots_view;
+    const int32_t right_space = reserve_selection
+        ? LV_MAX(LIST_ROW_CHEVRON_RESERVE, border + pad_right + GUI_TEXT_INSET + BOARD_SCALE_PX(24) + BOARD_SCALE_PX(8))
         : (has_icon ? BOARD_SCALE_PX(24) : LIST_ROW_LABEL_INSET);
     const int32_t label_w = ui_row_label_width(row, LIST_ROW_WIDTH_WIDE, label_x, right_space);
 
@@ -1609,38 +1544,28 @@ static lv_obj_t * add_file_row(file_browser_t * fb, const char * label_text, con
 
     lv_obj_t * icon = NULL;
     if (has_icon) {
-        icon = lv_image_create(row);
-        lv_image_set_src(icon, icon_asset->src);
-        if (icon_asset->text_color) lv_obj_add_style(icon, &style_theme_text_primary, 0);
+        icon = scaled_icon_create(row, icon_asset->src, LIST_ROW_ICON_SIZE,
+                                  LIST_ROW_ICON_SIZE, false, NULL);
+        if (icon_asset->text_color)
+            lv_obj_add_style(lv_obj_get_child(icon, 0), &style_theme_text_primary, 0);
     }
-    /* A name that fits on one line keeps the fixed-height, centred row; a
-     * longer one wraps and the row grows (ui_row_fit_label). */
-    const bool tall = ui_row_fit_label(row, label, &LIST_ROW_FONT, LIST_ROW_WIDTH_WIDE, label_x, label_w);
+    const bool tall = ui_row_fit_label_bounded(row, label, &LIST_ROW_FONT,
+        LIST_ROW_WIDTH_WIDE, label_x, label_w, 3);
     if (!tall) {
         /* Glyph lines up with the category menus' row icons. */
-        if (icon) lv_obj_align(icon, LV_ALIGN_LEFT_MID, 7, 0);
+        if (icon) lv_obj_align(icon, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
     } else if (icon) {
         const int32_t row_h = ui_list_row_height();
         const int32_t pad_ver = lv_obj_get_style_pad_top(row, LV_PART_MAIN);
-        /* The icon sits on the first line: it is centred in an invisible
-         * minimum-height cell at the row's top, exactly where a one-line
-         * row centres it. The cell floats, so it never sizes the row. */
-        lv_obj_t * cell = lv_obj_create(row);
-        lv_obj_set_size(cell, label_x, row_h);
-        lv_obj_set_style_bg_opa(cell, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(cell, 0, 0);
-        lv_obj_set_style_pad_all(cell, 0, 0);
-        lv_obj_remove_flag(cell, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_flag(cell, LV_OBJ_FLAG_FLOATING | LV_OBJ_FLAG_EVENT_BUBBLE);
-        lv_obj_align(cell, LV_ALIGN_TOP_LEFT, 0, -(pad_ver + border));
-        lv_obj_set_parent(icon, cell);
-        lv_obj_align(icon, LV_ALIGN_LEFT_MID, 7, 0);
+        /* Align the shared slot to the first line's minimum-height cell.
+         * No extra container is needed, and the slot cannot size the row. */
+        lv_obj_add_flag(icon, LV_OBJ_FLAG_FLOATING);
+        lv_obj_align(icon, LV_ALIGN_TOP_LEFT, LIST_ROW_ICON_INSET,
+                     (row_h - LIST_ROW_ICON_SIZE) / 2 - pad_ver - border);
     }
     /* Stays vertically centred on the whole row, whatever its height. */
     if (check_box) {
-        lv_obj_t * box = build_check_box(row, checked);
-        if (tall) lv_obj_add_flag(box, LV_OBJ_FLAG_FLOATING);
-        lv_obj_align(box, LV_ALIGN_RIGHT_MID, -LIST_ROW_LABEL_INSET, 0);
+        file_row_check_box(row, checked);
     }
 
     if (cb) {
@@ -1650,14 +1575,164 @@ static lv_obj_t * add_file_row(file_browser_t * fb, const char * label_text, con
     return row;
 }
 
+static void recovery_retry_cb(lv_event_t * e) { file_browser_refresh(browser_of(e)); }
+static void recovery_up_cb(lv_event_t * e) {
+    file_browser_t * fb = browser_of(e);
+    if (at_root(fb)) show_storage_list(fb); else go_up(fb);
+}
+static void recovery_hidden_cb(lv_event_t * e) { file_browser_set_show_hidden(browser_of(e), true); }
+static void recovery_new_cb(lv_event_t * e) {
+    file_browser_t * fb = browser_of(e);
+    if (fb->callbacks.on_new_folder) fb->callbacks.on_new_folder();
+}
+
+/* Compact callbacks name the active screen just like the shared A-Z callbacks;
+ * each browser still owns its own provider, selection and navigation state. */
+static file_browser_t * active_browser(void) {
+    for (file_browser_t *fb = browsers; fb; fb = fb->next)
+        if (fb->screen == lv_screen_active()) return fb;
+    return NULL;
+}
+
+static void compact_entry_click(int index) {
+    file_browser_t *fb = active_browser();
+    if (fb) entry_click(fb, index);
+}
+
+static void compact_entry_long_press(int index) {
+    file_browser_t *fb = active_browser();
+    if (fb) entry_long_press(fb, index);
+}
+
+static void storage_click_cb(lv_event_t *e) {
+    entry_click(browser_of(e), (int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void retain_provider(void *ctx) {
+    file_browser_index_t *index = ctx;
+    atomic_fetch_add(&index->refs, 1);
+}
+
+static void release_provider(void *ctx) { file_browser_index_close(ctx); }
+
+static int fetch_entries(void *ctx, int offset, int count, compact_list_page_row_t rows[]) {
+    const file_browser_index_t *index = ctx;
+    int n = 0;
+    for (; n < count; n++) {
+        dir_entry_t entry;
+        if (!index_entry_at(index, (unsigned)(offset + n), &entry)) break;
+        compact_list_page_row_t *row = &rows[n];
+        snprintf(row->label, sizeof(row->label), "%s", entry.name);
+        /* A filename's control characters must not become a subtitle. Details
+         * and all file operations still use the unmodified index name. */
+        for (char *c = row->label; *c; c++)
+            if (*c == '\n' || *c == '\r' || *c == '\t') *c = ' ';
+        row->identity = offset + n;
+        row->aux_key = entry.is_dir ? 1 : (entry.is_playlist || entry.is_cue) ? 2 : entry.is_other ? 3 : 4;
+        if (!entry.is_dir) {
+            char extension[256] = "", size[64] = "";
+            const char *dot = strrchr(entry.name, '.');
+            if (dot) {
+                size_t i = 0;
+                for (dot++; *dot && i + 1 < sizeof(extension); dot++)
+                    extension[i++] = (char)toupper((unsigned char)*dot);
+                extension[i] = '\0';
+            }
+            if (entry.size_known) ui_format_file_size((uint64_t)entry.size, size, sizeof(size));
+            snprintf(row->subtitle, sizeof(row->subtitle), "%.180s%s%.64s",
+                     extension, extension[0] && size[0] ? " · " : "", size);
+        }
+    }
+    return n;
+}
+
+static int selection_state(int index, void *ctx) {
+    file_browser_t *fb = ctx;
+    return fb->selecting ? (int)is_selected(fb, (unsigned)index) : -1;
+}
+
+#ifndef FILE_BROWSER_NO_ROW_ICONS
+/* Resolve the handful of glyph assets once per theme, never per index row. */
+static const char *entry_icon(file_browser_t *fb, unsigned kind) {
+    lv_style_value_t text;
+    lv_color_t color = lv_style_get_prop(&style_theme_text_primary, LV_STYLE_TEXT_COLOR, &text) ==
+                       LV_STYLE_RES_FOUND ? text.color : lv_color_white();
+    uint32_t epoch = assets_path_cache_epoch();
+    if (!fb->icons_ready || fb->icon_epoch != epoch || !lv_color_eq(fb->icon_text, color)) {
+        fb->icons[1] = resolve_file_row_icon("touch_list/list_folder.png").src;
+        fb->icons[2] = resolve_file_row_icon("sub_back/btn_playlist.png").src;
+        fb->icons[3] = LV_SYMBOL_FILE;
+        char breeze[96];
+        fb->icons[4] = breeze_row_icon("touch_list/list_song.png", breeze, sizeof(breeze))
+            ? text_glyph_asset(breeze) : LV_SYMBOL_AUDIO;
+        fb->icon_epoch = epoch;
+        fb->icon_text = color;
+        fb->icons_ready = true;
+    }
+    return kind < 5 ? fb->icons[kind] : NULL;
+}
+#endif
+
+static void decorate_entry(lv_obj_t *list, lv_obj_t *row, lv_obj_t *image, int index,
+                          int slot, int64_t identity, uint64_t artwork_key,
+                          const char *artwork_name, void *ctx) {
+    (void)slot; (void)identity; (void)artwork_key; (void)artwork_name;
+    file_browser_t *fb = ctx;
+    compact_list_page_row_t cached;
+    const char *src = NULL;
+#ifndef FILE_BROWSER_NO_ROW_ICONS
+    if (compact_list_copy_cached_row(list, index, &cached)) {
+        src = entry_icon(fb, (unsigned)cached.aux_key);
+    }
+#else
+    (void)cached;
+#endif
+    lv_image_set_src(image, src);
+    if (src) {
+        lv_obj_remove_flag(image, LV_OBJ_FLAG_HIDDEN);
+        int32_t width = lv_image_get_src_width(image);
+        bool symbol = lv_image_src_get_type(src) == LV_IMAGE_SRC_SYMBOL;
+        /* LVGL draws symbols at font size. Center them in the same icon slot;
+         * the decorator image's user data is its supported alignment offset. */
+        lv_obj_set_user_data(image, (void *)(intptr_t)(symbol ? (width - LIST_ROW_ICON_SIZE) / 2 : 0));
+        if (width > 0) lv_image_set_scale(image, symbol ? LV_SCALE_NONE :
+            (uint32_t)LIST_ROW_ICON_SIZE * LV_SCALE_NONE / width);
+        lv_obj_set_style_pad_left(row, LIST_ROW_LABEL_WITH_ICON_INSET, 0);
+    } else {
+        lv_obj_add_flag(image, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_pad_left(row, LIST_ROW_LABEL_INSET, 0);
+    }
+    bool match = index == fb->find_mark_ordinal;
+    lv_obj_set_style_outline_color(row, accent_lv_color(), 0);
+    lv_obj_set_style_outline_width(row, match ? BOARD_SCALE_PX_MIN(2, 1) : 0, 0);
+}
+
+static void browser_az_table(int jump[27]) {
+    file_browser_t *fb = active_browser();
+    for (int i = 0; i < 27; i++)
+        jump[i] = fb && fb->current_index ? fb->current_index->az_jump[i] : -1;
+}
+
+static bool browser_az_allowed(void) {
+    file_browser_t *fb = active_browser();
+    return fb && !fb->roots_view && fb->current_index && fb->entry_count > 0;
+}
+
 static void rebuild_list(file_browser_t * fb) {
-    lv_obj_clean(fb->list);
+    find_clear_mark(fb);
+    compact_list_set_items(fb->list, NULL, 0);
+    lv_obj_clean(fb->state_list);
+    lv_obj_add_flag(fb->list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(fb->state_list, LV_OBJ_FLAG_HIDDEN);
     set_path_label(fb);
-    update_page_pager(fb);
+
     if (fb->entry_count < 0) {
-        add_file_row(fb, atomic_load(&fb->index_worker_oversized)
-                     ? TR("Folder too large to index (tap Back)")
-                     : TR("Unable to read folder (tap Back and retry)"), NULL, NULL, NULL, false, false);
+        bool oversized = atomic_load(&fb->index_worker_oversized);
+        build_list_message(fb->state_list, oversized
+            ? TR("Folder too large to index (tap Back)")
+            : TR("Unable to read folder"), NULL);
+        if (!oversized) add_file_row(fb, TR("Retry"), NULL, recovery_retry_cb, NULL, false, false);
+        if (!at_top(fb)) add_file_row(fb, TR("Up"), NULL, recovery_up_cb, NULL, false, false);
         return;
     }
 
@@ -1665,11 +1740,17 @@ static void rebuild_list(file_browser_t * fb) {
         /* No index yet: the worker is still reading the folder, so don't
          * claim it is empty (issue #190). index_poll_cb rebuilds on arrival. */
         if (!fb->current_index && !fb->listing_released)
-            build_list_message(fb->list, TR("Loading..."), NULL);
-        else if (fb->list_flags & LIST_ALL_FILES)
-            build_list_message(fb->list, TR("This folder is empty"), NULL);
+            build_list_message(fb->state_list, TR("Loading..."), NULL);
+        else if (fb->list_flags & LIST_ALL_FILES) {
+            build_list_message(fb->state_list, TR("This folder is empty"), NULL);
+            if (fb->callbacks.on_new_folder && !fb->roots_view)
+                add_file_row(fb, TR("New folder"), NULL, recovery_new_cb, NULL, false, false);
+            if (!(fb->list_flags & LIST_HIDDEN))
+                add_file_row(fb, TR("Show hidden files"), NULL, recovery_hidden_cb, NULL, false, false);
+            if (!at_top(fb)) add_file_row(fb, TR("Up"), NULL, recovery_up_cb, NULL, false, false);
+        }
         else
-            build_list_message(fb->list,
+            build_list_message(fb->state_list,
                                !at_root(fb)
                                    ? TR("No playable files here")
                                    : TR("No playable audio files found"),
@@ -1677,35 +1758,17 @@ static void rebuild_list(file_browser_t * fb) {
         return;
     }
 
-    int page_end = fb->page_start + FILE_BROWSER_PAGE_SIZE;
-    if (page_end > fb->entry_count) page_end = fb->entry_count;
-    UI_TRACE_SPAN_BEGIN(perf_rows);
-#ifdef FILE_BROWSER_NO_ROW_ICONS
-    const file_row_icon_t folder_icon = { NULL, false }, list_icon = { NULL, false }, song_icon = { NULL, false };
-#else
-    const file_row_icon_t folder_icon = resolve_file_row_icon("touch_list/list_folder.png");
-    const file_row_icon_t list_icon = resolve_file_row_icon("sub_back/btn_playlist.png");
-    char song_breeze[96];
-    /* Songs have no stock art: without the Breeze file they stay text rows. */
-    const file_row_icon_t song_icon = breeze_row_icon("touch_list/list_song.png", song_breeze, sizeof(song_breeze))
-        ? (file_row_icon_t){ text_glyph_asset(song_breeze), false } : (file_row_icon_t){ NULL, false };
-#endif
-    for (int i = fb->page_start; i < page_end; i++) {
-        const file_row_icon_t * icon_asset = NULL;
-        dir_entry_t *entry = &fb->entries[i - fb->page_start];
-        if (entry->is_dir) icon_asset = &folder_icon;
-        else if (entry->is_playlist) icon_asset = &list_icon;
-        /* No dedicated cue-sheet icon asset exists in this theme -- reuses
-         * the playlist one, the closest existing match semantically (both
-         * represent "tap to see a list of tracks", not a single song). */
-        else if (entry->is_cue) icon_asset = &list_icon;
-        else if (!entry->is_other) icon_asset = &song_icon;
-        lv_obj_t * row = add_file_row(fb, entry->name, icon_asset, entry_click_cb, (void *) (intptr_t) i,
-                                      fb->selecting, is_selected(fb, (unsigned) i));
-        if (fb->callbacks.on_selection || fb->callbacks.on_long_press)
-            lv_obj_add_event_cb(row, entry_long_press_cb, LV_EVENT_LONG_PRESSED, (void *) (intptr_t) i);
+    if (fb->roots_view) {
+        const file_row_icon_t folder = resolve_file_row_icon("touch_list/list_folder.png");
+        for (int i = 0; i < fb->entry_count; i++)
+            add_file_row(fb, fb->entries[i].name, &folder, storage_click_cb,
+                         (void *)(intptr_t)i, false, false);
+        return;
     }
-    UI_TRACE_SPAN_END(UI_TRACE_SPAN_FILE_ROWS, perf_rows);
+    lv_obj_add_flag(fb->state_list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(fb->list, LV_OBJ_FLAG_HIDDEN);
+    library_az_index_set_reverse(fb->screen, fb->current_index->reverse);
+    compact_list_set_paged_provider(fb->list, fetch_entries, fb->current_index, fb->entry_count);
 }
 
 file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
@@ -1713,6 +1776,7 @@ file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
     file_browser_t * fb = calloc(1, sizeof(*fb));
     if (!fb) return NULL;
     fb->screen = parent;
+    fb->find_mark_ordinal = -1;
     fb->callbacks = *options;
     fb->list_flags = ((options->on_cue_select || options->on_pick_file) ? LIST_CUE : 0u) |
                      ((options->on_open_other || options->on_pick_file) ? LIST_ALL_FILES : 0u);
@@ -1730,6 +1794,9 @@ file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
     lv_obj_add_event_cb(parent, browser_screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, fb);
 
     fb->path_label = lv_label_create(parent);
+    lv_obj_add_flag(fb->path_label, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(fb->path_label, BOARD_SCALE_PX(4));
+    lv_obj_add_event_cb(fb->path_label, path_open_cb, LV_EVENT_CLICKED, fb);
     lv_obj_add_style(fb->path_label, &style_theme_text_muted, 0);
     lv_obj_set_width(fb->path_label, lv_display_get_horizontal_resolution(lv_display_get_default()) -
                                      BOARD_SCALE_PX(68));
@@ -1743,7 +1810,7 @@ file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
     /* Plain flex-column container, not lv_list -- rows are hand-built pill
      * shapes (add_file_row), not lv_list's own button/text item API. */
     lv_obj_t * list = lv_obj_create(parent);
-    fb->list = list;
+    fb->state_list = list;
     lv_obj_set_user_data(list, fb);
     lv_obj_set_size(list, lv_pct(100),
                     lv_display_get_vertical_resolution(lv_display_get_default()) - STATUS_BAR_CLEARANCE -
@@ -1768,7 +1835,18 @@ file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
     lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_update_layout(list);
     fb->list_full_height = lv_obj_get_height(list);
-    create_page_pager(fb, parent, lv_obj_get_y(list));
+    fb->list = build_compact_list_widget(parent, NULL, 0, compact_entry_click,
+        (options->on_selection || options->on_long_press) ? compact_entry_long_press : NULL,
+        LIST_ROW_WIDTH, false, NULL);
+    lv_obj_set_size(fb->list, lv_pct(100), fb->list_full_height);
+    lv_obj_align(fb->list, LV_ALIGN_BOTTOM_MID, 0, -HOME_INDICATOR_CONTENT_INSET);
+    compact_list_set_row_height(fb->list, MUSIC_LIST_ROW_HEIGHT);
+    compact_list_set_title_ellipsis(fb->list, true);
+    compact_list_set_empty_heading(fb->list, "");
+    compact_list_set_provider_lifetime(fb->list, retain_provider, release_provider);
+    compact_list_set_row_decorator(fb->list, decorate_entry, fb);
+    if (fb->callbacks.on_selection) compact_list_set_selection(fb->list, selection_state, fb);
+    library_az_index_register_table(parent, fb->list, browser_az_table, browser_az_allowed);
 
     fb->index_poll_timer = lv_timer_create(index_poll_cb, 100, fb);
     scan_current_dir(fb);
@@ -1789,10 +1867,10 @@ void file_browser_release_storage(void) {
     for (file_browser_t * fb = browsers; fb; fb = fb->next) {
         if (storage_list_wanted(fb)) { reset_to_home(fb); continue; }
         set_root_dir(fb, fb->home_dir, "SD");
-        fb->page_start = 0;
+
         fb->position_depth = fb->position_overflow = 0;
         fb->restore_pending = false;
-        page_jump_hide(fb);
+
         free_entries(fb);
         pthread_mutex_lock(&index_worker_mu);
         fb->listing_released = true;
@@ -1823,10 +1901,10 @@ bool file_browser_at_storage_list(const file_browser_t * fb) {
 
 void file_browser_refresh(file_browser_t * fb) {
     if (fb->listing_released) return; /* storage left: only a reset or navigation lists again */
-    int page_start = fb->page_start;
+
     int32_t scroll_y = lv_obj_get_scroll_y(fb->list);
     scan_current_dir(fb);
-    fb->page_start = page_start;
+
     fb->restore_pending = true;
     fb->restore_scroll_y = scroll_y;
     fb->restore_generation = fb->index_request_generation;
@@ -1935,7 +2013,6 @@ int file_browser_get_last_selected_row(void) {
     return last_selected_row;
 }
 
-
 bool file_browser_build_playlist_for_path(const char * path, char *** out_playlist, int * out_count, int * out_selected_index) {
     const char * slash = strrchr(path, '/');
     if (!slash) return false;
@@ -2024,4 +2101,29 @@ bool file_browser_open_lazy_directory(const char *track_path, file_browser_index
     }
     file_browser_index_close(index);
     return false;
+}
+
+bool file_browser_selected_details(const file_browser_t * fb, file_browser_details_t * details) {
+    if (!fb || !details || fb->selected_count != 1 || !fb->current_index) return false;
+    for (unsigned i = 0; i < fb->current_index->count; i++) {
+        if (!is_selected(fb, i)) continue;
+        dir_entry_t entry;
+        if (!index_entry_at(fb->current_index, i, &entry)) return false;
+        *details = (file_browser_details_t) {
+            .is_dir = entry.is_dir, .size_known = entry.size_known,
+            .mtime_known = entry.mtime_known, .size = entry.size, .mtime = entry.mtime,
+        };
+        snprintf(details->name, sizeof(details->name), "%s", entry.name);
+        return true;
+    }
+    return false;
+}
+
+void file_browser_reserve_bottom(file_browser_t * fb, int32_t height) {
+    if (!fb) return;
+    fb->bottom_reserve = LV_MAX(0, height);
+    lv_obj_align(fb->list, LV_ALIGN_BOTTOM_MID, 0, -HOME_INDICATOR_CONTENT_INSET - fb->bottom_reserve);
+    lv_obj_set_height(fb->list, fb->list_full_height - fb->bottom_reserve);
+    lv_obj_set_height(fb->state_list, fb->list_full_height - fb->bottom_reserve);
+    lv_obj_align(fb->state_list, LV_ALIGN_BOTTOM_MID, 0, -HOME_INDICATOR_CONTENT_INSET - fb->bottom_reserve);
 }
