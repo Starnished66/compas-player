@@ -901,7 +901,7 @@ static void search_open(search_binding_t * b) {
     if (b->is_overlay_list) lv_obj_remove_flag(b->list, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *az = b->az_strip_for_screen(b->screen);
-    if (az) lv_obj_add_flag(az, LV_OBJ_FLAG_HIDDEN);
+    if (az) library_az_index_set_strip_visible(az, false);
 
     /* Room for the search bar above AND the keypad below -- the keypad
      * attaches at its own fixed TEXT_ENTRY_GRID_X/Y position regardless of
@@ -1007,7 +1007,7 @@ static void search_close_internal(search_binding_t * b, bool restore_provider) {
     b->active = false;
     /* After `active` clears, so the strip's own eligibility sees search as over. */
     lv_obj_t *az = b->az_strip_for_screen(b->screen);
-    if (az && library_az_index_list_allowed(b->list)) lv_obj_remove_flag(az, LV_OBJ_FLAG_HIDDEN);
+    if (az && library_az_index_list_allowed(b->list)) library_az_index_set_strip_visible(az, true);
     b->refresh_now_playing();
 }
 

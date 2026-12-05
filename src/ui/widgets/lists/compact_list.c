@@ -26,7 +26,7 @@
 /* Matches the old flex layout's own spacing (pad_top=4, pad_gap=4) --
  * explicit here instead since a virtualized list positions every row by
  * hand (lv_obj_set_pos), not through LVGL's flex engine. */
-#define COMPACT_LIST_TOP_PAD GUI_ROW_GAP
+#define COMPACT_LIST_TOP_PAD PAGE_CONTENT_INSET /* air between the title bar and the first row */
 
 /* Real row objects that exist at once, reused (repositioned + relabeled)
  * as the list scrolls, regardless of how many items the list actually
@@ -67,6 +67,7 @@ typedef struct {
     lv_obj_t * rows[COMPACT_LIST_POOL_SIZE];
     lv_obj_t * selection_boxes[COMPACT_LIST_POOL_SIZE][2];
     bool title_ellipsis;
+    bool alternate_rows; /* compact_list_set_alternate_rows() */
     compact_list_selection_cb_t selection_state;
     void *selection_ctx;
     lv_obj_t * leading_images[COMPACT_LIST_POOL_SIZE];
@@ -654,6 +655,59 @@ static uint32_t compact_list_row_hash(const char * label, int64_t identity, cons
     return (h ^ (is_action ? 1u : 0u) ^ (is_section_header ? 2u : 0u)) * 16777619u;
 }
 
+static void bind_selection_boxes(compact_list_virtual_data_t *data, int slot, lv_obj_t *row, lv_obj_t *trailing, int index) {
+    if (data->selection_state) {
+        int state = data->selection_state(index, data->selection_ctx);
+        lv_obj_set_state(row, LV_STATE_CHECKED, state == 1);
+        if (state >= 0) {
+            lv_idem_set_pad_right(row, LV_MAX(lv_obj_get_style_pad_right(row, 0),
+                                              GUI_TEXT_INSET + BOARD_SCALE_PX(48)));
+            lv_obj_add_flag(trailing, LV_OBJ_FLAG_HIDDEN);
+        }
+        for (int checked = 0; checked < 2; checked++) {
+            lv_obj_t *box = data->selection_boxes[slot][checked];
+            if (!box) {
+                box = build_selection_check_box(row, checked != 0);
+                data->selection_boxes[slot][checked] = box;
+                if (!checked) lv_obj_add_style(row, &list_row_pressed_style, LV_STATE_CHECKED);
+            }
+            if (state == checked) lv_obj_remove_flag(box, LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+static void bind_row_title(compact_list_virtual_data_t *data, int slot, lv_obj_t *row, const char *label, const char *subtitle) {
+    if (data->title_ellipsis) {
+        /* LVGL's dots hit-test subtracts the label's padding again. Keep
+         * the fixed card as the content box and dot an unpadded child. */
+        lv_obj_t *title = data->title_labels[slot];
+        if (!title) {
+            title = lv_label_create(row);
+            lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+            lv_obj_set_width(title, lv_pct(100));
+            lv_obj_remove_flag(title, LV_OBJ_FLAG_CLICKABLE);
+            data->title_labels[slot] = title;
+        }
+        lv_obj_remove_flag(title, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_height(title, lv_font_get_line_height(lv_obj_get_style_text_font(row, 0)));
+        lv_obj_set_pos(title, 0, 0);
+        lv_label_set_text(title, label ? label : "");
+        row_label_set_identity(row, data->subtitle_labels[slot], "", subtitle, data->row_height);
+    } else {
+        row_label_set_identity(row, data->subtitle_labels[slot], label, subtitle, data->row_height);
+    }
+}
+
+static void align_selection_boxes(compact_list_virtual_data_t *data, int slot, lv_obj_t *row) {
+    if (data->selection_state) {
+        int32_t dy = (lv_obj_get_style_pad_bottom(row, 0) - lv_obj_get_style_pad_top(row, 0)) / 2;
+        for (int checked = 0; checked < 2; checked++)
+            lv_obj_align(data->selection_boxes[slot][checked], LV_ALIGN_RIGHT_MID,
+                         lv_obj_get_style_pad_right(row, 0) - GUI_TEXT_INSET, dy);
+    }
+}
+
 static void compact_list_update_window(lv_obj_t * list, compact_list_virtual_data_t * data) {
 #ifdef UI_PERF_TRACE
     struct timespec perf_start_ts;
@@ -788,6 +842,7 @@ static void compact_list_update_window(lv_obj_t * list, compact_list_virtual_dat
                                        artwork_key, artwork_name, is_action, is_section_header);
         lv_obj_remove_style(row, &style_theme_card_bg, 0);
         if (is_action) lv_obj_add_style(row, &style_theme_card_bg, 0);
+        style_list_row_alternate(row, index, data->alternate_rows && !is_action && !is_section_header);
         if (data->row_is_section_header[slot] != is_section_header) {
             data->row_is_section_header[slot] = is_section_header;
             if (is_section_header) {
@@ -798,7 +853,7 @@ static void compact_list_update_window(lv_obj_t * list, compact_list_virtual_dat
             } else {
                 lv_obj_remove_style(row, &style_theme_text_muted, 0);
                 lv_obj_remove_local_style_prop(row, LV_STYLE_BG_OPA, 0);
-                lv_obj_remove_local_style_prop(row, LV_STYLE_BORDER_WIDTH, 0);
+                if (!data->alternate_rows) lv_obj_remove_local_style_prop(row, LV_STYLE_BORDER_WIDTH, 0);
                 lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
             }
         }
@@ -806,48 +861,9 @@ static void compact_list_update_window(lv_obj_t * list, compact_list_virtual_dat
          * recycled slot so the selector/single-line rows retain centering.
          * Uses data->row_height and LIST_ROW_FONT directly rather than querying
          * widget geometry before layout calculation settles. */
-        if (data->selection_state) {
-            int state = data->selection_state(index, data->selection_ctx);
-            if (state >= 0) {
-                lv_idem_set_pad_right(row, LV_MAX(lv_obj_get_style_pad_right(row, 0),
-                                                  GUI_TEXT_INSET + BOARD_SCALE_PX(32)));
-                lv_obj_add_flag(trailing, LV_OBJ_FLAG_HIDDEN);
-            }
-            for (int checked = 0; checked < 2; checked++) {
-                lv_obj_t *box = data->selection_boxes[slot][checked];
-                if (!box) {
-                    box = build_selection_check_box(row, checked != 0);
-                    data->selection_boxes[slot][checked] = box;
-                }
-                if (state == checked) lv_obj_remove_flag(box, LV_OBJ_FLAG_HIDDEN);
-                else lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
-            }
-        }
-        if (data->title_ellipsis) {
-            /* LVGL's dots hit-test subtracts the label's padding again. Keep
-             * the fixed card as the content box and dot an unpadded child. */
-            lv_obj_t *title = data->title_labels[slot];
-            if (!title) {
-                title = lv_label_create(row);
-                lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
-                lv_obj_set_width(title, lv_pct(100));
-                lv_obj_remove_flag(title, LV_OBJ_FLAG_CLICKABLE);
-                data->title_labels[slot] = title;
-            }
-            lv_obj_remove_flag(title, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_height(title, lv_font_get_line_height(lv_obj_get_style_text_font(row, 0)));
-            lv_obj_set_pos(title, 0, 0);
-            lv_label_set_text(title, label ? label : "");
-            row_label_set_identity(row, data->subtitle_labels[slot], "", subtitle, data->row_height);
-        } else {
-            row_label_set_identity(row, data->subtitle_labels[slot], label, subtitle, data->row_height);
-        }
-        if (data->selection_state) {
-            int32_t dy = (lv_obj_get_style_pad_bottom(row, 0) - lv_obj_get_style_pad_top(row, 0)) / 2;
-            for (int checked = 0; checked < 2; checked++)
-                lv_obj_align(data->selection_boxes[slot][checked], LV_ALIGN_RIGHT_MID,
-                             lv_obj_get_style_pad_right(row, 0) - GUI_TEXT_INSET, dy);
-        }
+        bind_selection_boxes(data, slot, row, trailing, index);
+        bind_row_title(data, slot, row, label, subtitle);
+        align_selection_boxes(data, slot, row);
 
         /* The row itself is a label, so LVGL aligns child images against
          * its padded content box rather than against the visible card.
@@ -1226,7 +1242,7 @@ lv_obj_t * build_compact_list_widget(lv_obj_t * parent, const compact_list_item_
      * No flex flow here (unlike the old implementation) -- every row is
      * positioned by hand as part of the virtualization scheme below. */
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    screen_builders_configure_content_scrollbar(list);
+    screen_builders_configure_scrollbar(list);
     lv_obj_set_style_pad_bottom(list, BOARD_SCALE_PX(8), 0);
     ui_scroll_blit_enable(list); /* rows keep their pixels while the list scrolls */
     ui_marquee_list_enable(list);
@@ -1775,9 +1791,22 @@ void compact_list_set_selection(lv_obj_t *list, compact_list_selection_cb_t stat
     data->selection_state = state;
     data->selection_ctx = ctx;
     if (!state) {
-        for (int i = 0; i < COMPACT_LIST_POOL_SIZE; i++)
+        for (int i = 0; i < COMPACT_LIST_POOL_SIZE; i++) {
+            lv_obj_remove_state(data->rows[i], LV_STATE_CHECKED);
             for (int j = 0; j < 2; j++)
                 if (data->selection_boxes[i][j]) lv_obj_add_flag(data->selection_boxes[i][j], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    compact_list_refresh_visible(list);
+}
+
+void compact_list_set_alternate_rows(lv_obj_t *list, bool enabled) {
+    COMPACT_LIST_DATA_OR_RETURN("set_alternate_rows");
+    data->alternate_rows = enabled;
+    /* Stripes replace the separators, as in Dolphin. */
+    for (int i = 0; i < COMPACT_LIST_POOL_SIZE; i++) {
+        if (enabled) lv_obj_set_style_border_width(data->rows[i], 0, 0);
+        else if (!data->row_is_section_header[i]) lv_obj_remove_local_style_prop(data->rows[i], LV_STYLE_BORDER_WIDTH, 0);
     }
     compact_list_refresh_visible(list);
 }

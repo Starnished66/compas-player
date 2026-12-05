@@ -14,6 +14,11 @@
 /* Native row builders: plugin icons, text rows, section headers, cover cards,
  * slider cards and the wide list row. */
 
+void style_list_row_alternate(lv_obj_t * row, int index, bool enabled) {
+    lv_obj_remove_style(row, &style_theme_row_alternate, 0);
+    if (enabled && (index & 1)) lv_obj_add_style(row, &style_theme_row_alternate, 0);
+}
+
 #ifdef HOST_BUILD
   #define MUSIC_ROOT_DIR "./music"
 #else
@@ -127,9 +132,10 @@ void pill_row_apply_icon(lv_obj_t * row, lv_obj_t * label, const char * icon_pat
 
 const lv_font_t * pill_row_resolve_text_size(const char * text_size) {
     if (!text_size) return gui_theme_font(GUI_FONT_ROLE_BODY);
-    if (strcmp(text_size, "small") == 0) return &app_font_16;
-    if (strcmp(text_size, "medium") == 0) return &app_font_22;
-    if (strcmp(text_size, "large") == 0) return &app_font_28;
+    /* Theme roles retain stable font addresses across size/custom-font changes. */
+    if (strcmp(text_size, "small") == 0) return gui_theme_font(GUI_FONT_ROLE_SUBTEXT);
+    if (strcmp(text_size, "medium") == 0) return gui_theme_font(GUI_FONT_ROLE_ROW);
+    if (strcmp(text_size, "large") == 0) return gui_theme_font(GUI_FONT_ROLE_TITLE);
     /* 8x16 monospace bitmap font (lv_conf.h's LV_FONT_UNSCII_16) -- ASCII-only,
      * see that flag's own comment. Plugin rows only (plugin.set_home_layout()'s
      * text_size = "mono", PLUGINS.md). */
@@ -229,7 +235,7 @@ lv_obj_t * add_pill_summary_label(lv_obj_t * row) {
     /* Title and summary centred as one group around the row's middle. */
     const int32_t body_h = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_BODY));
     const int32_t sub_h = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT));
-    const int32_t gap = BOARD_SCALE_PX(4);
+    const int32_t gap = 0;
     lv_obj_align(title, LV_ALIGN_LEFT_MID, GUI_TEXT_INSET, -(gap + sub_h) / 2);
     lv_obj_t * label = lv_label_create(row);
     lv_obj_add_style(label, &style_theme_text_muted, 0);
@@ -358,14 +364,13 @@ void gui_pill_option_row_set_selected(lv_obj_t * row, bool selected) {
     /* Wrapped labels keep their custom width when selection changes. */
     bool standard_row_label = lv_label_get_long_mode(text) == LV_LABEL_LONG_SCROLL_CIRCULAR;
     if (selected) {
-        lv_obj_add_style(row, gui_theme_accent_outline_style(), 0);
-        lv_obj_set_style_border_width(row, BOARD_SCALE_PX_MIN(2, 1), 0);
+        lv_obj_add_style(row, &list_row_pressed_style, 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
         if (standard_row_label)
             lv_obj_set_width(text, pill_row_default_width() - GUI_TEXT_INSET - BOARD_SCALE_PX(64));
         lv_obj_remove_flag(check, LV_OBJ_FLAG_HIDDEN);
     } else {
-        lv_obj_remove_style(row, gui_theme_accent_outline_style(), 0);
+        lv_obj_remove_style(row, &list_row_pressed_style, 0);
         lv_obj_remove_local_style_prop(row, LV_STYLE_BORDER_WIDTH, 0);
         lv_obj_remove_local_style_prop(row, LV_STYLE_BG_OPA, 0);
         if (standard_row_label) lv_obj_set_width(text, pill_row_default_width() - BOARD_SCALE_PX(136));
@@ -413,8 +418,8 @@ lv_obj_t * add_pill_option_row(lv_obj_t * parent, const char * label_text, bool 
 
 lv_obj_t * build_check_box(lv_obj_t * parent, bool checked) {
     lv_obj_t * box = lv_obj_create(parent);
-    lv_obj_set_size(box, BOARD_SCALE_PX(24), BOARD_SCALE_PX(24));
-    lv_obj_set_style_radius(box, BOARD_SCALE_PX(4), 0);
+    lv_obj_set_size(box, BOARD_SCALE_PX(40), BOARD_SCALE_PX(40));
+    lv_obj_set_style_radius(box, BOARD_SCALE_PX(8), 0);
     lv_obj_set_style_pad_all(box, 0, 0);
     lv_obj_set_style_border_width(box, BOARD_SCALE_PX(2), 0);
     lv_obj_set_style_border_color(box, accent_lv_color(), 0);
@@ -460,7 +465,7 @@ lv_obj_t * add_wrapped_section_header(lv_obj_t * parent, const char * text) {
 
 void configure_cover_card_grid(lv_obj_t * list, int columns) {
     if (!list || columns < 1) return;
-    int32_t side = BOARD_SCALE_PX(16), gap = BOARD_SCALE_PX(14);
+    int32_t side = PAGE_CONTENT_INSET, gap = PAGE_CONTENT_INSET;
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_left(list, side, 0);
@@ -689,9 +694,9 @@ lv_obj_t * build_selection_check_box(lv_obj_t * row, bool checked) {
         lv_color_t color = lv_obj_get_style_text_color(glyph, LV_PART_MAIN);
         lv_obj_delete(glyph);
         static const lv_point_precise_t tick[] = {
-            { BOARD_SCALE_PX(3), BOARD_SCALE_PX(10) },
-            { BOARD_SCALE_PX(7), BOARD_SCALE_PX(14) },
-            { BOARD_SCALE_PX(16), BOARD_SCALE_PX(5) }
+            { BOARD_SCALE_PX(7), BOARD_SCALE_PX(20) },
+            { BOARD_SCALE_PX(16), BOARD_SCALE_PX(29) },
+            { BOARD_SCALE_PX(31), BOARD_SCALE_PX(11) }
         };
         lv_obj_t * line = lv_line_create(box);
         lv_line_set_points(line, tick, 3);

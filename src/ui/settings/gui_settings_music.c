@@ -7,12 +7,10 @@
 #include "../text/i18n/i18n.h"
 #include "../../hardware/input/hw_buttons.h"
 #include "../widgets/builders/screen_builders.h"
-#include "../assets/assets.h"
 #include "../../core/device/device_info.h"
 #include "../../core/persistence/storage_paths.h"
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 #include "../../audio/output/audio_output.h"
 #include "gui_settings_internal.h"
 #include "gui_native_audio.h"
@@ -664,23 +662,16 @@ static void join_albums_switch_event_cb(lv_event_t * e) {
     show_library_refresh_all_metadata_prompt();
 }
 
-/* Update checks for added, removed and changed files; Refresh re-reads the
- * tags of every song even when a file looks unchanged. Distinct icons keep
- * the two from reading as the same action. */
 static lv_obj_t * build_library_category_screen(void) {
     pill_list_item_t items[5 + PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS];
-    lv_obj_t * native_rows[4] = { NULL };
     items[0] = (pill_list_item_t){ .label = TR("Update music database"),
-        .accessory = PILL_ACCESSORY_CHEVRON, .on_click = update_music_database_row_cb,
-        .out_row = &native_rows[0] };
+        .accessory = PILL_ACCESSORY_CHEVRON, .on_click = update_music_database_row_cb };
     items[1] = (pill_list_item_t){ .label = TR("Refresh all metadata"),
-        .accessory = PILL_ACCESSORY_CHEVRON, .on_click = refresh_all_metadata_row_cb,
-        .out_row = &native_rows[1] };
+        .accessory = PILL_ACCESSORY_CHEVRON, .on_click = refresh_all_metadata_row_cb };
     items[2] = (pill_list_item_t){ .label = TR("Refresh all covers"),
-        .accessory = PILL_ACCESSORY_CHEVRON, .on_click = refresh_all_covers_row_cb,
-        .out_row = &native_rows[2] };
+        .accessory = PILL_ACCESSORY_CHEVRON, .on_click = refresh_all_covers_row_cb };
     items[3] = (pill_list_item_t){ .label = TR("Sorting"), .accessory = PILL_ACCESSORY_CHEVRON,
-        .on_click = sorting_row_cb, .out_row = &native_rows[3] };
+        .on_click = sorting_row_cb };
     items[4] = (pill_list_item_t){ .label = TR("Join albums without album artist"),
         .accessory = PILL_ACCESSORY_TOGGLE, .toggle_initial_state = current_settings.join_albums,
         .on_toggle_change = join_albums_switch_event_cb };
@@ -691,13 +682,6 @@ static lv_obj_t * build_library_category_screen(void) {
         plugin_music_library_list_item_click_cb);
     lv_obj_t * scr = build_pill_list_screen(TR("Library"), generic_back_cb, items, count,
         gui_theme_accent_style(), GUI_ROW_GAP, 100);
-    decorate_category_row(native_rows[0], "submenu/update_database.png");
-    decorate_category_row(native_rows[1], "submenu/refresh_metadata.png");
-    decorate_category_row(native_rows[2], "submenu/refresh_covers.png");
-    /* Sorting has its own Breeze art; without it, it shares Library's icon. */
-    const char * sorting_breeze = asset_path_plain("breeze_rows/library_sorting.png");
-    decorate_category_row(native_rows[3], sorting_breeze && access(sorting_breeze, R_OK) == 0
-                                              ? "breeze_rows/library_sorting.png" : "settings/library.png");
     finalize_screen_navigation(scr);
     return scr;
 }

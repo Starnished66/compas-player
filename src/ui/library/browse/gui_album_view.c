@@ -14,7 +14,6 @@
 
 static char dur_marker;
 static char number_marker;
-static char quality_marker;
 
 static lv_obj_t * find_marked_child(lv_obj_t * row, const void * marker) {
     for (uint32_t i = 0; row && i < lv_obj_get_child_count(row); ++i) {
@@ -69,46 +68,66 @@ int32_t gui_album_view_number_width(int widest) {
     return w > BOARD_SCALE_PX(40) ? w : BOARD_SCALE_PX(40);
 }
 
-static void add_chip(gui_album_view_t * v, const char * text, bool gold) {
-    const lv_font_t * font = gui_theme_font(GUI_FONT_ROLE_SUBTEXT);
-    int32_t line = lv_font_get_line_height(font), padx = BOARD_SCALE_PX(12), gap = BOARD_SCALE_PX(6);
-    lv_color_t amber = lv_color_hex(accent_palette[11]);
-    lv_obj_t * chip = plain(v->chips);
+/* Chip height: an icon one line plus 2 px tall, the vertical padding and the border. */
+static int32_t chip_height(void) {
+    return lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)) + 2 + 2 * BOARD_SCALE_PX(5) + 2;
+}
+
+lv_obj_t * gui_album_view_chip_row(lv_obj_t * parent, int32_t width) {
+    lv_obj_t * row = plain(parent);
+    lv_obj_set_size(row, width, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(row, chip_height(), 0);
+    lv_obj_set_style_pad_column(row, BOARD_SCALE_PX(8), 0);
+    lv_obj_set_style_pad_row(row, BOARD_SCALE_PX(6), 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
+    return row;
+}
+
+lv_obj_t * gui_album_view_chip(lv_obj_t * row, const char * text, lv_obj_t ** label_out) {
+    lv_obj_t * chip = plain(row);
     lv_obj_set_size(chip, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(chip, 1, 0);
     lv_obj_set_style_border_opa(chip, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_hor(chip, padx, 0);
+    lv_obj_add_style(chip, &style_theme_card_bg, 0);
+    lv_obj_set_style_pad_hor(chip, BOARD_SCALE_PX(12), 0);
     lv_obj_set_style_pad_ver(chip, BOARD_SCALE_PX(5), 0);
-    lv_obj_set_style_pad_column(chip, gap, 0);
+    lv_obj_set_style_pad_column(chip, BOARD_SCALE_PX(6), 0);
     lv_obj_set_flex_flow(chip, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(chip, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    if (gold) {
-        lv_obj_set_style_border_color(chip, amber, 0);
-        lv_obj_set_style_bg_color(chip, amber, 0);
-        lv_obj_set_style_bg_opa(chip, LV_OPA_20, 0);
-        lv_obj_t * icon = lv_image_create(chip);
-        lv_image_set_src(icon, asset_path(v->hires_icon));
-        lv_obj_set_size(icon, line + 2, line + 2);
-        lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
-        lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
-    } else {
-        lv_obj_add_style(chip, &style_theme_card_bg, 0);
-    }
     lv_obj_t * label = lv_label_create(chip);
-    lv_label_set_text(label, text);
-    lv_obj_set_style_text_font(label, font, 0);
-    if (gold) lv_obj_set_style_text_color(label, amber, 0);
-    else lv_obj_add_style(label, &style_theme_text_primary, 0);
+    lv_label_set_text(label, text ? text : "");
+    lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+    lv_obj_add_style(label, &style_theme_text_primary, 0);
+    if (label_out) *label_out = label;
+    return chip;
+}
+
+/* The Hi-Res chip: the same chip in amber with the quality badge before the text. */
+static void add_hires_chip(gui_album_view_t * v) {
+    lv_color_t amber = lv_color_hex(accent_palette[11]);
+    lv_obj_t * label;
+    lv_obj_t * chip = gui_album_view_chip(v->chips, TR("Hi-Res"), &label);
+    lv_obj_set_style_border_color(chip, amber, 0);
+    lv_obj_set_style_bg_color(chip, amber, 0);
+    lv_obj_set_style_bg_opa(chip, LV_OPA_20, 0);
+    lv_obj_set_style_text_color(label, amber, 0);
+    int32_t line = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT));
+    lv_obj_t * icon = lv_image_create(chip);
+    lv_image_set_src(icon, asset_path(v->hires_icon));
+    lv_obj_set_size(icon, line + 2, line + 2);
+    lv_image_set_inner_align(icon, LV_IMAGE_ALIGN_CONTAIN);
+    lv_obj_remove_flag(icon, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_move_to_index(icon, 0);
 }
 
 void gui_album_view_set_chips(gui_album_view_t * v, const char * format, bool hires, const char * total) {
     if (!v->chips) return;
     lv_obj_clean(v->chips);
-    if (format[0]) add_chip(v, format, false);
-    if (hires) add_chip(v, TR("Hi-Res"), true);
-    if (total[0]) add_chip(v, total, false);
+    if (format[0]) gui_album_view_chip(v->chips, format, NULL);
+    if (hires) add_hires_chip(v);
+    if (total[0]) gui_album_view_chip(v->chips, total, NULL);
 }
 
 void gui_album_view_total_text(double seconds, char * out, size_t size) {
@@ -177,14 +196,11 @@ static lv_obj_t * build_cover(gui_album_view_t * v, lv_obj_t * top) {
     return cover;
 }
 
-/* Title, artist and meta lines, then the empty chip row at the bottom. */
+/* Title, artist and meta lines beside the cover. */
 static void build_info(gui_album_view_t * v, lv_obj_t * top, const gui_album_view_params_t * p) {
     v->info = plain(top);
     lv_obj_set_width(v->info, v->info_w);
-    /* At least the cover's height, growing when the content needs it (small
-     * panels, large fonts, wrapping chips); LVGL resolves it in its own pass. */
     lv_obj_set_height(v->info, LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(v->info, v->cover_px, 0);
     lv_obj_set_style_pad_row(v->info, BOARD_SCALE_PX(4), 0);
     lv_obj_set_flex_flow(v->info, LV_FLEX_FLOW_COLUMN);
     text_label(v->info, p->album && p->album[0] ? p->album : TR("Unknown album"),
@@ -193,23 +209,17 @@ static void build_info(gui_album_view_t * v, lv_obj_t * top, const gui_album_vie
         text_label(v->info, p->artist, GUI_FONT_ROLE_ROW, &style_theme_text_primary, v->info_w, 1);
     if (p->meta && p->meta[0])
         text_label(v->info, p->meta, GUI_FONT_ROLE_BODY, &style_theme_text_muted, v->info_w, 1);
-    lv_obj_t * spacer = plain(v->info);
-    lv_obj_set_size(spacer, 1, 0);
-    lv_obj_set_flex_grow(spacer, 1);
-    v->chips = plain(v->info);
-    lv_obj_set_size(v->chips, v->info_w, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_column(v->chips, BOARD_SCALE_PX(8), 0);
-    lv_obj_set_style_pad_row(v->chips, BOARD_SCALE_PX(6), 0);
-    lv_obj_set_flex_flow(v->chips, LV_FLEX_FLOW_ROW_WRAP);
 }
 
+
 void gui_album_view_build(gui_album_view_t * v, lv_obj_t * list, const gui_album_view_params_t * p) {
-    int32_t row_w = LIST_ROW_WIDTH, gap = BOARD_SCALE_PX(18);
+    int32_t row_w = LIST_ROW_WIDTH - 2 * PAGE_CONTENT_INSET, gap = BOARD_SCALE_PX(18);
     v->cover_px = BOARD_SCALE_PX(170);
     v->info_w = row_w - v->cover_px - gap;
     snprintf(v->hires_icon, sizeof(v->hires_icon), "%s", p->hires_icon ? p->hires_icon : "");
     v->root = plain(list);
-    lv_obj_set_size(v->root, row_w, LV_SIZE_CONTENT);
+    lv_obj_set_size(v->root, LIST_ROW_WIDTH, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_hor(v->root, PAGE_CONTENT_INSET, 0);
     lv_obj_set_style_pad_row(v->root, gap, 0);
     lv_obj_set_style_pad_bottom(v->root, BOARD_SCALE_PX(8), 0);
     lv_obj_set_flex_flow(v->root, LV_FLEX_FLOW_COLUMN);
@@ -221,6 +231,7 @@ void gui_album_view_build(gui_album_view_t * v, lv_obj_t * list, const gui_album
     lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     build_cover(v, top);
     build_info(v, top, p);
+    v->chips = gui_album_view_chip_row(v->root, row_w);
     if (p->show_buttons) gui_play_buttons_build(v->root, row_w, p->play_cb, NULL, p->shuffle_cb, NULL);
 }
 
@@ -256,21 +267,22 @@ static void set_duration_text(lv_obj_t * label, unsigned seconds) {
 
 static void layout_track_row(lv_obj_t * row) {
     lv_obj_t * duration = find_marked_child(row, &dur_marker);
-    lv_obj_t * badge = find_marked_child(row, &quality_marker);
     if (!row || !duration || lv_obj_get_child_count(row) < 2) return;
     const lv_font_t * body = gui_theme_font(GUI_FONT_ROLE_BODY);
     int32_t pad = BOARD_SCALE_PX(14);
-    int32_t duration_right = pad + BOARD_SCALE_PX(40) + BOARD_SCALE_PX(6);
+    int32_t duration_right = GUI_TEXT_INSET; /* same inset as the row text on the left */
     bool has_duration = lv_label_get_text(duration)[0] != '\0';
+    /* A fixed column ("88:88" wide, wider only for longer times) so titles end
+     * at one x, then an 8 px gap before it. */
+    int32_t duration_reserve = has_duration
+        ? duration_right + LV_MAX(text_width(lv_label_get_text(duration), body),
+                                  text_width("88:88", body)) + BOARD_SCALE_PX(8) : 0;
+    int32_t right = LV_MAX(pad, duration_reserve);
     lv_obj_t * number = find_marked_child(row, &number_marker);
     if (number) {
         lv_obj_t * trailing = compact_list_row_trailing_image(row);
-        int32_t badge_width = trailing ? lv_image_get_src_width(trailing) :
-                              badge ? BOARD_SCALE_PX(40) : 0;
-        int32_t badge_reserve = badge_width ? badge_width + 2 * pad : 0;
-        int32_t duration_reserve = has_duration ? duration_right + text_width(lv_label_get_text(duration), body) + BOARD_SCALE_PX(8) : 0;
-        int32_t right = duration_reserve > badge_reserve ? duration_reserve : badge_reserve;
-        if (right < pad) right = pad;
+        int32_t trailing_width = trailing ? lv_image_get_src_width(trailing) : 0;
+        if (trailing_width) right = LV_MAX(right, trailing_width + 2 * pad);
         int32_t y = (lv_obj_get_style_pad_top(row, 0) - lv_obj_get_style_pad_bottom(row, 0)) / -2;
         lv_obj_set_style_pad_right(row, right, 0);
         lv_obj_align(duration, LV_ALIGN_RIGHT_MID, right - duration_right, y);
@@ -280,13 +292,9 @@ static void layout_track_row(lv_obj_t * row) {
     }
     lv_obj_align(duration, LV_ALIGN_RIGHT_MID, -duration_right, 0);
     lv_obj_update_layout(row);
-    int32_t trailing_reserve = badge ? pad + lv_obj_get_width(badge) + BOARD_SCALE_PX(6) : pad;
-    if (has_duration)
-        trailing_reserve = LV_MAX(trailing_reserve,
-            duration_right + text_width(lv_label_get_text(duration), body) + BOARD_SCALE_PX(8));
     lv_obj_t * title = lv_obj_get_child(row, 0);
     lv_obj_set_width(title, LV_MAX(0, lv_obj_get_content_width(row) -
-                                     lv_obj_get_style_x(title, 0) - trailing_reserve));
+                                     lv_obj_get_style_x(title, 0) - right));
 }
 
 static lv_obj_t * row_label(lv_obj_t * row, const char * text, int32_t w, int32_t h, int32_t pad) {
@@ -385,20 +393,4 @@ void gui_album_view_clear_compact_row(lv_obj_t * row) {
         if (lv_obj_get_user_data(child) == &number_marker || lv_obj_get_user_data(child) == &dur_marker)
             lv_obj_add_flag(child, LV_OBJ_FLAG_HIDDEN);
     }
-}
-
-void gui_album_view_row_badge(lv_obj_t * row, const char * asset) {
-    lv_obj_t * quality = lv_image_create(row);
-    lv_obj_set_user_data(quality, &quality_marker);
-    lv_image_set_src(quality, asset_path(asset));
-#if defined(BOARD_TEMPOTEC_V1)
-    lv_obj_set_size(quality, BOARD_SCALE_PX(34), BOARD_SCALE_PX(34));
-    lv_image_set_inner_align(quality, LV_IMAGE_ALIGN_CONTAIN);
-#endif
-    /* Child alignment is relative to the label's padded content
-     * box. Cancel the 70px text reserve so the badge is physically
-     * 14px from the card edge (same rule as compact-list rows). */
-    lv_obj_align(quality, LV_ALIGN_RIGHT_MID, BOARD_SCALE_PX(-14), 0);
-    lv_obj_remove_flag(quality, LV_OBJ_FLAG_CLICKABLE);
-    layout_track_row(row);
 }

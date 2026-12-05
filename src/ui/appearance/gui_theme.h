@@ -11,16 +11,18 @@
  * background, Normal and Inactive text. Pressed is the text mixed 12.5% over
  * a row; border is Breeze's frame, the text mixed 20% over a card. */
 #define GUI_COLOR_SCREEN 0x141618
-#define GUI_COLOR_ROW 0x1D1F22
+#define GUI_COLOR_ROW GUI_COLOR_SCREEN
 #define GUI_COLOR_PANEL 0x292C30
 #define GUI_COLOR_PRESSED 0x393B3D
 #define GUI_COLOR_PRIMARY 0xFCFCFC
 #define GUI_COLOR_SECONDARY 0xA1A9B1
 #define GUI_COLOR_BORDER 0x535659
-#define GUI_ROW_GAP BOARD_SCALE_PX(8)
-/* List rows are cards inset this far from each screen edge. */
-#define GUI_LIST_SIDE_MARGIN BOARD_SCALE_PX(10)
-#define GUI_TEXT_INSET BOARD_SCALE_PX(24)
+#define GUI_ROW_GAP 0
+/* Frameless Breeze views reach the page edges. */
+#define GUI_LIST_SIDE_MARGIN 0
+/* Kirigami largeSpacing (doubled for this screen): page edge to content that is not a frameless list. */
+#define PAGE_CONTENT_INSET BOARD_SCALE_PX(16)
+#define GUI_TEXT_INSET PAGE_CONTENT_INSET
 #define GUI_ROW_HEIGHT BOARD_SCALE_PX(96)
 /* Compatibility names for call sites that need to express row content, not
  * a separate ordinary-row density. Font/content minimums may still expand. */
@@ -31,14 +33,14 @@
  * fixed-size progress_bg.png/progress.png art (gui_player.c's own comment
  * at that call site explains why; confirmed via the real asset files,
  * both exactly 440x12 -- LVGL doesn't stretch a bg_image to fit). */
-#define SLIDER_TRACK_HEIGHT BOARD_SCALE_PX(16)
+#define SLIDER_TRACK_HEIGHT BOARD_SCALE_PX(12)
 /* Knob diameter is track height plus pad on both sides -- lv_slider.c's
- * position_knob() ignores LV_PART_KNOB width/height. 32px sits just above
- * the 16px track; 4px inward white border leaves a 24px accent disc.
+ * position_knob() ignores LV_PART_KNOB width/height. Breeze at 2x density:
+ * a 40px handle over a 12px groove, with a 2px outline.
  * (Both scale together with SLIDER_TRACK_HEIGHT so the knob keeps the same
  * proportional relationship to the track on narrower boards.) */
-#define SLIDER_KNOB_SIZE BOARD_SCALE_PX(32)
-#define SLIDER_KNOB_BORDER_WIDTH BOARD_SCALE_PX(4)
+#define SLIDER_KNOB_SIZE BOARD_SCALE_PX(40)
+#define SLIDER_KNOB_BORDER_WIDTH BOARD_SCALE_PX(2)
 #define SLIDER_KNOB_PAD ((SLIDER_KNOB_SIZE - SLIDER_TRACK_HEIGHT) / 2)
 
 typedef enum {

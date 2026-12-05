@@ -1153,24 +1153,6 @@ static void player_rating_style_changed(lv_event_t * e) {
     player_rating_sync_colors(lv_event_get_current_target(e));
 }
 
-static int32_t player_rating_inset(lv_obj_t * card) {
-    int32_t radius = lv_obj_get_style_radius(card, 0);
-    radius = LV_MIN(radius, LV_MIN(lv_obj_get_width(card), lv_obj_get_height(card)) / 2);
-    /* At 45 degrees, a rounded corner needs r * (1 - 1/sqrt(2)).
-     * Round upward and retain a small margin inside the visible clip. */
-    return (radius * 293 + 999) / 1000 + BOARD_SCALE_PX(4);
-}
-
-/* Anchor on the cover: it moves to the cover's bottom-right corner. */
-static void player_rating_place_on_cover(const player_roles_t * r) {
-    if (lv_obj_get_parent(r->fav_circle) != r->cover_card)
-        lv_obj_set_parent(r->fav_circle, r->cover_card);
-    int32_t size = player_rating_hit_size();
-    lv_obj_set_size(r->fav_circle, size, size);
-    int32_t inset = player_rating_inset(r->cover_card);
-    lv_obj_align(r->fav_circle, LV_ALIGN_BOTTOM_RIGHT, -inset, -inset);
-}
-
 static void player_bind_rating(const player_roles_t * r) {
     player_rating_control = NULL;
     if (!r->fav_circle) return;
@@ -1193,7 +1175,7 @@ static void player_bind_rating(const player_roles_t * r) {
     lv_obj_update_layout(player_rating_control);
     /* Off the cover the layout keeps the anchor's parent, position and size;
      * the control is centred in it and the digit may overhang it. */
-    if (on_cover) player_rating_place_on_cover(r);
+    if (on_cover) star_rating_place_on_cover(r->fav_circle, r->cover_card, player_rating_hit_size());
     else lv_obj_add_flag(r->fav_circle, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     lv_obj_center(player_rating_control);
     star_rating_set(player_rating_control, now_playing_stars);

@@ -338,16 +338,13 @@ lv_obj_t * build_popup_surface(lv_event_cb_t backdrop_cb, lv_obj_t ** out_backdr
     lv_obj_set_style_max_height(popup,
         lv_display_get_vertical_resolution(lv_display_get_default()) - 2 * STATUS_BAR_CLEARANCE, 0);
     lv_obj_align(popup, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_radius(popup, LIST_ROW_RADIUS, 0);
-    /* The card's Breeze frame (its border color follows the theme). */
-    lv_obj_add_style(popup, &style_theme_card_bg, 0);
-    lv_obj_set_style_bg_opa(popup, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(popup, ICON_GRID_TILE_BORDER, 0);
-    lv_obj_set_style_pad_all(popup, BOARD_SCALE_PX(12), 0);
+    lv_obj_set_style_radius(popup, GUI_CORNER_RADIUS, 0);
+    lv_obj_add_style(popup, &style_theme_popup_surface, 0);
+    lv_obj_set_style_pad_all(popup, BOARD_SCALE_PX(8), 0);
     ui_marquee_list_enable(popup);
     lv_obj_set_style_pad_row(popup, GUI_ROW_GAP, 0);
     lv_obj_set_scroll_dir(popup, LV_DIR_VER);
-    screen_builders_configure_content_scrollbar(popup);
+    screen_builders_configure_scrollbar(popup);
     lv_obj_add_flag(popup, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_flex_flow(popup, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(popup, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -361,9 +358,13 @@ void style_popup_action_row(lv_obj_t * row) {
     lv_obj_set_width(row, lv_pct(100));
     lv_obj_set_height(row, LV_SIZE_CONTENT);
     lv_obj_set_style_min_height(row, BOARD_SCALE_PX(76), 0);
-    lv_obj_set_style_pad_all(row, BOARD_SCALE_PX(14), 0);
+    lv_obj_set_style_pad_ver(row, BOARD_SCALE_PX(8), 0);
+    lv_obj_set_style_pad_hor(row, GUI_TEXT_INSET, 0);
     lv_obj_add_style(row, &pill_row_bg_style, 0);
-    lv_obj_set_style_radius(row, BOARD_SCALE_PX(12), 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_radius(row, 0, 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_add_style(row, &list_row_pressed_style, LV_STATE_PRESSED);
     lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
@@ -371,6 +372,12 @@ void style_popup_action_row(lv_obj_t * row) {
      * labels without reducing the surrounding touch target. */
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+}
+
+void style_popup_action_separator(lv_obj_t * row) {
+    lv_obj_set_style_margin_top(row, BOARD_SCALE_PX(8), 0);
+    lv_obj_set_style_border_width(row, BOARD_SCALE_PX_MIN(1, 1), 0);
+    lv_obj_set_style_border_side(row, LV_BORDER_SIDE_TOP, 0);
 }
 
 static bool popup_text_is_cancel(const char * text) {
@@ -394,6 +401,7 @@ lv_obj_t * add_popup_action_row(lv_obj_t * popup, const char * text, lv_color_t 
                                 lv_event_cb_t cb, void * user_data) {
     lv_obj_t * row = lv_obj_create(popup);
     style_popup_action_row(row);
+    if (popup_text_is_cancel(text)) style_popup_action_separator(row);
     lv_obj_add_event_cb(row, cb, LV_EVENT_CLICKED, user_data);
     lv_obj_t * label = lv_label_create(row);
     lv_obj_set_width(label, lv_pct(100));
@@ -434,12 +442,23 @@ void build_titled_popup(gui_popup_t * popup, lv_event_cb_t backdrop_cb, lv_obj_t
         lv_obj_set_style_max_height(scroll, BOARD_SCALE_PX(180), 0);
         lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
         lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_scrollbar_mode(scroll, LV_SCROLLBAR_MODE_AUTO);
+        screen_builders_configure_scrollbar(scroll);
         *body_out = popup_label(scroll, "", LV_LABEL_LONG_WRAP, &style_theme_text_muted,
                                 GUI_FONT_ROLE_SUBTEXT);
         lv_obj_remove_flag(popup->popup, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_scroll_dir(popup->popup, LV_DIR_NONE);
     }
+}
+
+lv_obj_t * build_text_popup(gui_popup_t * popup, const char * title_text, const char * body_text,
+                            lv_event_cb_t backdrop_cb, void * backdrop_data) {
+    lv_obj_t * title, * body;
+    build_titled_popup(popup, NULL, &title, &body);
+    lv_label_set_text(title, title_text);
+    lv_label_set_text(body, body_text);
+    if (backdrop_cb)
+        lv_obj_add_event_cb(popup->backdrop, backdrop_cb, LV_EVENT_CLICKED, backdrop_data);
+    return body;
 }
 
 lv_obj_t * build_confirm_popup_with_labels(const char * title_text, lv_label_long_mode_t title_long_mode,
@@ -493,7 +512,7 @@ static lv_obj_t * power_hub_card(lv_obj_t * parent, const char * title,
     lv_obj_set_width(card, lv_pct(48));
     lv_obj_set_height(card, LV_SIZE_CONTENT);
     lv_obj_set_style_min_height(card, BOARD_SCALE_PX(132), 0);
-    lv_obj_set_style_radius(card, BOARD_SCALE_PX(16), 0);
+    lv_obj_set_style_radius(card, GUI_CORNER_RADIUS, 0);
     lv_obj_add_style(card, &pill_row_bg_style, 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(card, BOARD_SCALE_PX(8), 0);
@@ -548,14 +567,14 @@ lv_obj_t * build_power_hub_panel(lv_obj_t * parent, lv_event_cb_t action_cb,
     lv_obj_align(panel, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_add_style(panel, &style_theme_card_bg, 0);
     lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(panel, BOARD_SCALE_PX(24), 0);
+    lv_obj_set_style_radius(panel, GUI_CORNER_RADIUS, 0);
     lv_obj_set_style_border_width(panel, 0, 0);
     lv_obj_set_style_pad_hor(panel, BOARD_SCALE_PX(16), 0);
     lv_obj_set_style_pad_top(panel, BOARD_SCALE_PX(20), 0);
     lv_obj_set_style_pad_bottom(panel, BOARD_SCALE_PX(20), 0);
     lv_obj_set_style_pad_row(panel, BOARD_SCALE_PX(12), 0);
     lv_obj_set_scroll_dir(panel, LV_DIR_VER);
-    screen_builders_configure_content_scrollbar(panel);
+    screen_builders_configure_scrollbar(panel);
     lv_obj_add_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -604,7 +623,7 @@ lv_obj_t * build_power_hub_panel(lv_obj_t * parent, lv_event_cb_t action_cb,
     lv_obj_set_width(cancel, lv_pct(100));
     lv_obj_set_height(cancel, LV_SIZE_CONTENT);
     lv_obj_set_style_min_height(cancel, LV_MAX(44, BOARD_SCALE_PX(64)), 0);
-    lv_obj_set_style_radius(cancel, BOARD_SCALE_PX(14), 0);
+    lv_obj_set_style_radius(cancel, GUI_CORNER_RADIUS, 0);
     lv_obj_add_style(cancel, &pill_row_bg_style, 0);
     lv_obj_add_style(cancel, &list_row_pressed_style, LV_STATE_PRESSED);
     lv_obj_set_style_pad_all(cancel, BOARD_SCALE_PX(12), 0);

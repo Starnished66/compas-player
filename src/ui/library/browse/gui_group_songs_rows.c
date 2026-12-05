@@ -99,7 +99,8 @@ static void group_compact_add(compact_list_item_t * items, group_compact_kind_t 
     item->subtitle = row->subtitle ? row->subtitle : "";
     item->identity = kind == GROUP_COMPACT_SONG ? group_songs_entries[source].song_id : 0;
     item->artwork_key = kind == GROUP_COMPACT_SONG ? group_songs_entries[source].artwork_key : 0;
-    item->trailing_asset = kind == GROUP_COMPACT_SONG
+    /* The album page shows the format once in its header, not on every track. */
+    item->trailing_asset = kind == GROUP_COMPACT_SONG && !group_songs_album_layout()
         ? song_quality_asset_for_path(group_songs_entries[source].path) : NULL;
     item->is_action = kind == GROUP_COMPACT_PREV || kind == GROUP_COMPACT_NEXT;
     item->is_section_header = kind == GROUP_COMPACT_DISC;
@@ -147,6 +148,7 @@ static void group_compact_populate(int page_end, bool album_layout, bool restore
         char nav[96]; snprintf(nav, sizeof(nav), TR("Next  •  %d–%d of %d"), start + 1, page_end, group_songs_count);
         group_compact_add(items, GROUP_COMPACT_NEXT, nav, NULL, -1);
     }
+    compact_list_set_alternate_rows(group_songs_list, album_layout);
     compact_list_set_items(group_songs_list, items, group_compact_count);
     free(items);
     compact_list_set_row_height(group_songs_list, album_layout ? BOARD_SCALE_PX(76) : ui_music_row_height());
@@ -207,11 +209,7 @@ lv_obj_t * group_songs_create_list(lv_obj_t * parent, bool compact) {
         ? build_compact_list_widget(parent, NULL, 0, group_compact_click, group_compact_long_press,
                                     LIST_ROW_WIDTH, true, gui_theme_accent_style())
         : build_song_list_body(parent);
-    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(list, BOARD_SCALE_PX(3), LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(list, BOARD_SCALE_PX(2), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(list, LV_OPA_50, LV_PART_SCROLLBAR);
-    lv_obj_add_style(list, gui_theme_accent_style(), LV_PART_SCROLLBAR);
+    screen_builders_configure_scrollbar(list);
     if (compact) compact_list_set_row_decorator(list, group_compact_decorate, NULL);
     return list;
 }

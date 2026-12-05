@@ -302,6 +302,7 @@ static gui_popup_t * create_batch_popup(gui_popup_t * popup, const char * title_
     lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
     lv_obj_add_flag(body, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(body, LV_DIR_VER);
+    screen_builders_configure_scrollbar(body);
     lv_obj_add_style(body, &style_theme_text_muted, 0);
     lv_obj_set_style_text_font(body, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
     if (body_out) *body_out = body;

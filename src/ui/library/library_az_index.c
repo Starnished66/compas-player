@@ -23,6 +23,8 @@ typedef struct {
     lv_obj_t * popup;
     lv_obj_t * popup_label;
     bool reverse;
+    bool scrollbar_hidden;
+    lv_scrollbar_mode_t scrollbar_mode;
     unsigned lifetime;
     int jump[27];
     int32_t generation;
@@ -67,6 +69,33 @@ static az_index_binding_t * find_az_binding_for_screen(lv_obj_t * screen) {
     return NULL;
 }
 
+/* The index and scrollbar share an edge. Save the list's own policy while
+ * the index is visible and restore it on every hide/unregister path. */
+static void az_index_set_visible(az_index_binding_t * b, bool visible) {
+    if (visible) {
+        if (!b->scrollbar_hidden) {
+            b->scrollbar_mode = lv_obj_get_scrollbar_mode(b->list);
+            b->scrollbar_hidden = true;
+            lv_obj_set_scrollbar_mode(b->list, LV_SCROLLBAR_MODE_OFF);
+        }
+        lv_obj_remove_flag(b->strip, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(b->strip, LV_OBJ_FLAG_HIDDEN);
+        if (b->scrollbar_hidden) {
+            b->scrollbar_hidden = false;
+            lv_obj_set_scrollbar_mode(b->list, b->scrollbar_mode);
+        }
+    }
+}
+
+void library_az_index_set_strip_visible(lv_obj_t * strip, bool visible) {
+    for (int i = 0; i < az_index_registered_count; i++) {
+        if (az_index_bindings[i].strip != strip) continue;
+        az_index_set_visible(&az_index_bindings[i], visible);
+        return;
+    }
+}
+
 static void az_index_visibility_timeout_cb(lv_timer_t * timer) {
     (void) timer;
     if (az_index_dragging) {
@@ -74,7 +103,7 @@ static void az_index_visibility_timeout_cb(lv_timer_t * timer) {
         return;
     }
     if (az_index_visibility_binding && az_index_visibility_binding->strip)
-        lv_obj_add_flag(az_index_visibility_binding->strip, LV_OBJ_FLAG_HIDDEN);
+        az_index_set_visible(az_index_visibility_binding, false);
     az_index_visibility_binding = NULL;
     lv_timer_pause(az_index_visibility_timer);
 }
@@ -107,7 +136,7 @@ static void az_index_refresh(lv_timer_t *timer) {
             b->generation = generation;
             b->available = az_index_job->available;
             b->loaded = true;
-            if (!b->available) lv_obj_add_flag(b->strip, LV_OBJ_FLAG_HIDDEN);
+            if (!b->available) az_index_set_visible(b, false);
         }
         free(az_index_job);
         az_index_job = NULL;
@@ -159,13 +188,13 @@ static void az_index_scroll_visibility_cb(lv_event_t * e) {
     }
     if (!binding) return;
     if (!az_binding_allowed(binding)) {
-        lv_obj_add_flag(binding->strip, LV_OBJ_FLAG_HIDDEN);
+        az_index_set_visible(binding, false);
         return;
     }
     if (az_index_visibility_binding && az_index_visibility_binding != binding)
-        lv_obj_add_flag(az_index_visibility_binding->strip, LV_OBJ_FLAG_HIDDEN);
+        az_index_set_visible(az_index_visibility_binding, false);
     az_index_visibility_binding = binding;
-    lv_obj_remove_flag(binding->strip, LV_OBJ_FLAG_HIDDEN);
+    az_index_set_visible(binding, true);
     if (!az_index_visibility_timer) {
         az_index_visibility_timer = lv_timer_create(az_index_visibility_timeout_cb,
                                                      AZ_INDEX_HIDE_DELAY_MS, NULL);
@@ -191,11 +220,12 @@ static void drop_bindings(lv_obj_t * screen) {
     for (int i = 0; i < az_index_registered_count; i++) {
         az_index_binding_t * b = &az_index_bindings[i];
         if (screen ? b->screen == screen : !b->table) {
+            az_index_set_visible(b, false);
             if (b == az_index_active_binding) cancel_drag_state();
             continue;
         }
         if (b == az_index_active_binding) az_index_active_binding = &az_index_bindings[kept];
-        lv_obj_add_flag(b->strip, LV_OBJ_FLAG_HIDDEN);
+        az_index_set_visible(b, false);
         az_index_bindings[kept++] = *b;
     }
     az_index_registered_count = kept;

@@ -150,6 +150,7 @@ static lv_obj_t * icon_grid_container(lv_obj_t * scr, int row_count, int32_t row
     lv_obj_set_style_pad_column(grid, 0, 0);
     /* Vertical-only scroll direction so horizontal swipes pass through to gesture handling. */
     lv_obj_set_scroll_dir(grid, LV_DIR_VER);
+    screen_builders_configure_scrollbar(grid);
     lv_obj_set_grid_dsc_array(grid, col_dsc, row_dsc);
     lv_obj_set_layout(grid, LV_LAYOUT_GRID);
     return grid;
@@ -324,7 +325,7 @@ static lv_obj_t * screen_list_body(lv_obj_t * scr, int32_t header_h, int32_t bot
     /* Zero container padding so rows center across the full display width. */
     lv_obj_set_style_pad_all(list, 0, 0);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    screen_builders_configure_content_scrollbar(list);
+    screen_builders_configure_scrollbar(list);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
     ui_marquee_list_enable(list);
     /* track_cross_place (3rd arg) set to CENTER centers the column track within

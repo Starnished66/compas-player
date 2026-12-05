@@ -248,6 +248,8 @@ bool compact_list_row_span(lv_obj_t * list, int logical_index, int32_t * top, in
 void compact_list_set_provider_lifetime(lv_obj_t *list, void (*retain)(void *), void (*release)(void *));
 /* Optional single-line ellipsis; default keeps Music's marquee policy. */
 void compact_list_set_title_ellipsis(lv_obj_t *list, bool enabled);
+/* Breeze striping: every other row on the View alternate background. */
+void compact_list_set_alternate_rows(lv_obj_t *list, bool enabled);
 /* Optional selection gutter. Negative = hidden, 0 = unchecked, 1 = checked.
  * Called on UI row binding; only visible checkboxes reserve the gutter.
  * A visible checkbox replaces the row's trailing accessory. */

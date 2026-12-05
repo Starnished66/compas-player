@@ -713,7 +713,7 @@ void gui_library_apply_sorting(gui_library_sort_scope_t scope) {
         lv_obj_scroll_to_y(all_songs_list, 0, LV_ANIM_OFF);
         library_az_index_set_reverse(all_songs_screen, all_songs_title_reversed());
         lv_obj_t *strip = library_az_index_strip_for_screen(all_songs_screen);
-        if (strip) lv_obj_add_flag(strip, LV_OBJ_FLAG_HIDDEN);
+        if (strip) library_az_index_set_strip_visible(strip, false);
     } else if (scope == GUI_LIBRARY_SORT_FILES) {
         if (library_search_is_active(SEARCH_BINDING_FILES)) search_close_if_active_for_screen(files_screen);
         file_browser_set_sort_reverse(current_settings.file_sort_reverse);
@@ -724,7 +724,7 @@ void gui_library_apply_sorting(gui_library_sort_scope_t scope) {
         compact_list_scroll_to_index(albums_list, 0);
         library_az_index_set_reverse(albums_screen, (effective_album_sort() & METADATA_DB_ALBUM_SORT_REVERSE) != 0);
         lv_obj_t * az_strip = library_az_index_strip_for_screen(albums_screen);
-        if (az_strip) lv_obj_add_flag(az_strip, LV_OBJ_FLAG_HIDDEN);
+        if (az_strip) library_az_index_set_strip_visible(az_strip, false);
     } else if ((scope == GUI_LIBRARY_SORT_ARTIST_ALBUMS ||
                 scope == GUI_LIBRARY_SORT_ALBUM_ARTIST_ALBUMS) && artist_albums_list) {
         char name[128];

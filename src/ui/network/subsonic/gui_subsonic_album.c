@@ -31,7 +31,7 @@ static lv_obj_t * bar; /* the Play / Shuffle bar above a compact songs list */
 lv_obj_t * gui_subsonic_album_list_build(lv_obj_t * screen) {
     list = build_song_list_body(screen);
     lv_obj_set_style_pad_hor(list, GUI_LIST_SIDE_MARGIN, 0);
-    screen_builders_configure_content_scrollbar(list);
+    screen_builders_configure_scrollbar(list);
     lv_obj_add_flag(list, LV_OBJ_FLAG_HIDDEN);
     return list;
 }
@@ -90,9 +90,10 @@ static void row_long_press_cb(lv_event_t * e) {
 /* ---- Rows ------------------------------------------------------------------ */
 static int shown_number(const subsonic_song_t * songs, int i) { return songs[i].track > 0 ? songs[i].track : i + 1; }
 
-static void add_row(const subsonic_song_t * songs, int i) {
+static void add_row(const subsonic_song_t * songs, int i, int row_index) {
     lv_obj_t * row = build_music_list_row(list, songs[i].title, NULL, BOARD_SCALE_PX(70));
-    gui_album_view_row_badge(row, gui_song_quality_asset(songs[i].suffix));
+    style_list_row_alternate(row, row_index, true);
+    lv_obj_set_style_border_width(row, 0, 0); /* Stripes replace separators. */
     gui_album_view_decorate_row(row, shown_number(songs, i), view.num_w,
                                 songs[i].duration_seconds > 0 ? songs[i].duration_seconds : -1);
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
@@ -103,6 +104,7 @@ static void add_row(const subsonic_song_t * songs, int i) {
 static void add_rows(const subsonic_song_t * songs, int count) {
     bool discs = gui_album_view_has_multiple_discs(songs, count, sizeof(*songs),
                                                     offsetof(subsonic_song_t, disc));
+    int row_index = 0; /* Include disc headers in parity, as compact_list does. */
     for (int i = 0; i < count; i++) {
         int disc = gui_album_view_disc_number(songs[i].disc);
         int previous_disc = i > 0 ? gui_album_view_disc_number(songs[i - 1].disc) : 0;
@@ -110,8 +112,9 @@ static void add_rows(const subsonic_song_t * songs, int count) {
             char header[32];
             snprintf(header, sizeof(header), TR("Disc %d"), disc);
             add_section_header(list, header);
+            row_index++;
         }
-        add_row(songs, i);
+        add_row(songs, i, row_index++);
     }
 }
 

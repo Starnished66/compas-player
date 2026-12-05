@@ -148,14 +148,17 @@ void gui_theme_update_surface_contrast(void) {
     lv_style_set_bg_color(&style_theme_tile, card.color);
     lv_style_set_border_color(&style_theme_tile, lv_color_mix(text.color, card.color, 51));
     lv_style_set_bg_color(&style_theme_tile_pressed, lv_color_mix(text.color, card.color, 32));
+    /* Window lies 60% from View to Window alternate (32,35,38). */
+    lv_color_t popup = lv_color_mix(card.color, row.color, 153);
+    lv_style_set_bg_color(&style_theme_popup_surface, popup);
+    lv_style_set_border_color(&style_theme_popup_surface, lv_color_mix(text.color, popup, 51));
+    /* Breeze View alternate: (20,22,24) -> (29,31,34), the text about 4% over the surface. */
+    lv_style_set_bg_color(&style_theme_row_alternate, lv_color_mix(text.color, row.color, 10));
     /* Rows take the same frame over their own surface. */
     lv_color_t frame = lv_color_mix(text.color, row.color, 51);
     lv_style_set_border_color(&list_row_style, frame);
     lv_style_set_border_color(&pill_row_bg_style, frame);
-    lv_style_value_t muted;
-    lv_color_t secondary = lv_style_get_prop(&style_theme_text_muted, LV_STYLE_TEXT_COLOR, &muted) ==
-                           LV_STYLE_RES_FOUND ? muted.color : text.color;
-    lv_style_set_bg_color(&style_theme_scrollbar, secondary);
+    lv_style_set_bg_color(&style_theme_scrollbar, text.color);
     lv_style_set_bg_color(&style_theme_switch_track, lv_color_mix(text.color, row.color, 64));
     /* The knob is the lighter of text and surface: light on a dark theme,
      * a framed white knob on a light one. */
@@ -172,6 +175,8 @@ void gui_theme_update_surface_contrast(void) {
     lv_obj_report_style_change(&style_theme_card_bg);
     lv_obj_report_style_change(&style_theme_tile);
     lv_obj_report_style_change(&style_theme_tile_pressed);
+    lv_obj_report_style_change(&style_theme_popup_surface);
+    lv_obj_report_style_change(&style_theme_row_alternate);
 }
 
 /* Recolors the shared styles and the decoded accent art. Skipped when the

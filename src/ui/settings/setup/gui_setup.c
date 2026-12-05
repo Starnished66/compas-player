@@ -1627,6 +1627,7 @@ bool gui_setup_show_if_needed(void) {
     lv_obj_set_flex_align(content, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_flag(content, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(content, LV_DIR_VER);
+    screen_builders_configure_scrollbar(content);
     render_async(NULL);
     intro_start();
     nav_push(setup_screen);

@@ -63,7 +63,8 @@ int32_t ui_list_row_width(void);
 #define LIST_ROW_WIDTH_WIDE (ui_list_row_width())
 #define LIST_ROW_HEIGHT GUI_ROW_HEIGHT
 #define MUSIC_LIST_ROW_HEIGHT GUI_MUSIC_ROW_HEIGHT
-#define LIST_ROW_RADIUS BOARD_SCALE_PX(16)
+#define LIST_ROW_RADIUS 0
+#define GUI_CORNER_RADIUS BOARD_SCALE_PX(10)
 #define LIST_ROW_BG_COLOR lv_color_hex(GUI_COLOR_ROW)
 #define LIST_ROW_FONT app_font_22 /* see fallback_font.h -- same metrics as lv_font_montserrat_22, plus a non-Latin fallback */
 #define LIST_ROW_LABEL_INSET GUI_TEXT_INSET
@@ -121,7 +122,8 @@ void row_label_enable_marquee(lv_obj_t * label);
 void ui_marquee_list_enable(lv_obj_t * list);
 /* Notify after rebinding rows, including text changes with unchanged geometry. */
 void ui_marquee_list_changed(lv_obj_t * list);
-void screen_builders_configure_content_scrollbar(lv_obj_t * list);
+/* Every scrollable view uses this one scrollbar (style_theme_scrollbar). */
+void screen_builders_configure_scrollbar(lv_obj_t * obj);
 /* Restarts every circular-scroll label under root from offset 0 with its
  * pause, so a screen that was built before it became visible does not show
  * marquees already mid-scroll. */
@@ -191,6 +193,10 @@ extern lv_style_t style_theme_text_muted;
  * by gui_theme_update_surface_contrast(). */
 extern lv_style_t style_theme_tile;
 extern lv_style_t style_theme_tile_pressed;
+extern lv_style_t style_theme_popup_surface;
+extern lv_style_t style_theme_row_alternate;
+/* Apply row-index parity; callers exclude headers/actions and remove separators at setup. */
+void style_list_row_alternate(lv_obj_t * row, int index, bool enabled);
 /* List scrollbars and every lv_switch (track and knob), in Breeze's neutral
  * colors; see gui_theme_update_surface_contrast(). */
 extern lv_style_t style_theme_scrollbar;
@@ -208,7 +214,7 @@ typedef void (*setting_value_fmt_t)(char * buf, size_t size, int value);
 #else
 #define FILL_SLIDER_HEIGHT BOARD_SCALE_PY(72)
 #endif
-#define FILL_SLIDER_RADIUS BOARD_SCALE_PX(23)
+#define FILL_SLIDER_RADIUS GUI_CORNER_RADIUS
 
 typedef struct {
     int32_t width, height, radius, min, max, value;
@@ -569,6 +575,7 @@ lv_obj_t * add_cover_card(lv_obj_t * list, const char * label,
 /* Shared modal surface and full-width actions; callbacks remain owned by callers. */
 lv_obj_t * build_popup_surface(lv_event_cb_t backdrop_cb, lv_obj_t ** out_backdrop);
 void style_popup_action_row(lv_obj_t * row);
+void style_popup_action_separator(lv_obj_t * row);
 
 lv_obj_t * build_confirm_popup(const char * title_text, lv_label_long_mode_t title_long_mode,
                                lv_obj_t ** out_title, const char * body_text, const char * confirm_text,
@@ -618,6 +625,10 @@ void popup_body_fit_content(lv_obj_t *popup, lv_obj_t *body);
  * scrolling description under it. Action rows are added by the caller. */
 void build_titled_popup(gui_popup_t * popup, lv_event_cb_t backdrop_cb, lv_obj_t ** title_out,
                         lv_obj_t ** body_out);
+
+/* Populate a titled popup; action rows and visibility remain with the caller. */
+lv_obj_t * build_text_popup(gui_popup_t * popup, const char * title_text, const char * body_text,
+                            lv_event_cb_t backdrop_cb, void * backdrop_data);
 
 lv_obj_t * add_pill_row_base(lv_obj_t * parent, const char * label_text);
 lv_obj_t * add_pill_summary_label(lv_obj_t * row);

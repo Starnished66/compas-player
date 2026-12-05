@@ -357,11 +357,7 @@ static lv_obj_t * build_text_reader_screen(void) {
     lv_obj_set_scroll_dir(text_reader_scroll, LV_DIR_VER);
     lv_obj_set_style_pad_all(text_reader_scroll, BOARD_SCALE_PX(16), 0);
     lv_obj_set_style_pad_bottom(text_reader_scroll, BOARD_SCALE_PX(8), 0);
-    lv_obj_set_scrollbar_mode(text_reader_scroll, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(text_reader_scroll, BOARD_SCALE_PX(3), LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(text_reader_scroll, BOARD_SCALE_PX(2), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(text_reader_scroll, LV_OPA_50, LV_PART_SCROLLBAR);
-    lv_obj_add_style(text_reader_scroll, gui_theme_accent_style(), LV_PART_SCROLLBAR);
+    screen_builders_configure_scrollbar(text_reader_scroll);
 
     book_position_bind(scr);
     text_reader_content_label = lv_label_create(text_reader_scroll);

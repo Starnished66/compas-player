@@ -1,4 +1,3 @@
-#include <stdatomic.h>
 #ifndef FILE_BROWSER_H
 #define FILE_BROWSER_H
 
@@ -132,15 +131,6 @@ bool file_browser_selected_paths(const file_browser_t * browser, char *** out_pa
  * up one folder. False when there is no
  * browser on screen or it is already at its root (the caller pops the screen). */
 bool file_browser_go_up_for_screen(lv_obj_t * screen);
-
-/* One-shot lookup that doesn't touch (or require) any browser UI state:
- * scans path's containing directory and builds the same kind of playlist
- * tapping it in the browser would have, for resuming a track on launch
- * before the user has ever opened the browser screen. On success, the
- * caller owns *out_playlist the same way as the select callback above.
- * Returns false if the directory can't be read or path isn't among its
- * playable files (e.g. it was deleted/moved since). */
-bool file_browser_build_playlist_for_path(const char * path, char *** out_playlist, int * out_count, int * out_selected_index);
 
 /* Snapshot of the directory + on-screen row a file/playlist was last
  * tapped from -- for the player's "List" option to reopen the folder a

@@ -121,7 +121,7 @@ static lv_obj_t * header_button_create(lv_obj_t * scr, lv_align_t alignment, lv_
     lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_style(btn, &list_row_pressed_style, LV_STATE_PRESSED);
-    lv_obj_set_style_radius(btn, V1_SCALE_PX(12), 0);
+    lv_obj_set_style_radius(btn, GUI_CORNER_RADIUS, 0);
     if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
     return btn;
 }
@@ -347,6 +347,17 @@ static lv_obj_t * build_title(lv_obj_t * scr, const char * title) {
 
 lv_obj_t * build_screen_header(lv_obj_t * scr, const char * title, lv_event_cb_t back_cb,
                               const char * trailing_asset, lv_event_cb_t trailing_cb) {
+    if (title || back_cb || trailing_asset) {
+        lv_obj_t * band = lv_obj_create(scr);
+        lv_obj_remove_style_all(band);
+        lv_obj_set_pos(band, 0, STATUS_BAR_CLEARANCE);
+        lv_obj_set_size(band, lv_pct(100), TITLE_ROW_HEIGHT);
+        lv_obj_add_style(band, &style_theme_card_bg, 0);
+        lv_obj_set_style_bg_opa(band, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(band, BOARD_SCALE_PX_MIN(1, 1), 0);
+        lv_obj_set_style_border_side(band, LV_BORDER_SIDE_BOTTOM, 0);
+        lv_obj_remove_flag(band, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    }
     if (back_cb) build_header_back_button(scr, back_cb);
     lv_obj_t * label = title ? build_title(scr, title) : NULL;
     if (trailing_asset) {

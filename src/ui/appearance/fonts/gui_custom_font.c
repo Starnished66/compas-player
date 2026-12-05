@@ -206,7 +206,7 @@ static lv_obj_t * build_custom_font_screen(void) {
     custom_font_list = lv_obj_create(body);
     lv_obj_set_size(custom_font_list, lv_pct(100), 0);
     lv_obj_set_flex_grow(custom_font_list, 1);
-    lv_obj_set_scrollbar_mode(custom_font_list, LV_SCROLLBAR_MODE_ACTIVE);
+    screen_builders_configure_scrollbar(custom_font_list);
     lv_obj_set_style_bg_opa(custom_font_list, 0, 0);
     lv_obj_set_style_border_width(custom_font_list, 0, 0);
     lv_obj_set_style_pad_all(custom_font_list, 0, 0);

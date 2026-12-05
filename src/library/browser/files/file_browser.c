@@ -110,7 +110,6 @@ struct file_browser {
      * is empty. */
     char home_dir[PATH_MAX];
     char root_label[USB_DRIVE_LABEL_BYTES];
-    bool storage_roots;
     bool roots_view;
     unsigned list_flags;
     file_browser_options_t callbacks;
@@ -182,7 +181,7 @@ static bool at_root(const file_browser_t *fb);
 
 /* Complete display-only path; filesystem paths remain untouched. */
 
-static void format_friendly_path(const file_browser_t *fb, char *friendly, size_t capacity) {
+void file_browser_friendly_path(const file_browser_t *fb, char *friendly, size_t capacity) {
     if (fb->roots_view) {
         snprintf(friendly, capacity, "%s", TR("Storage"));
         return;
@@ -224,13 +223,9 @@ static void format_friendly_path(const file_browser_t *fb, char *friendly, size_
     }
 }
 
-void file_browser_friendly_path(const file_browser_t *fb, char *out, size_t capacity) {
-    format_friendly_path(fb, out, capacity);
-}
-
 static void set_path_label(file_browser_t *fb) {
     char friendly[FILE_BROWSER_FRIENDLY_PATH_MAX];
-    format_friendly_path(fb, friendly, sizeof(friendly));
+    file_browser_friendly_path(fb, friendly, sizeof(friendly));
     const char *current = fb->current_dir;
     size_t current_len = strlen(current);
     while (current_len > 1 && current[current_len - 1] == '/') current_len--;
@@ -1143,7 +1138,7 @@ static bool at_root(const file_browser_t * fb) {
 
 /* With a USB drive mounted the top level is the list of storages. */
 static bool storage_list_wanted(const file_browser_t * fb) {
-    return fb->storage_roots && storage_roots_drive_count() > 0;
+    return fb->callbacks.storage_roots && storage_roots_drive_count() > 0;
 }
 
 /* Nothing above: the storage list, or the root when there is no list. */
@@ -1249,13 +1244,9 @@ static void path_open_cb(lv_event_t * e) {
     file_browser_t * fb = lv_event_get_user_data(e);
     if (fb->roots_view) return;
     gui_popup_teardown(&fb->path_popup);
-    lv_obj_t * title, * body;
-    build_titled_popup(&fb->path_popup, NULL, &title, &body);
-    lv_label_set_text(title, TR("Location"));
     char friendly[FILE_BROWSER_FRIENDLY_PATH_MAX];
     file_browser_friendly_path(fb, friendly, sizeof(friendly));
-    lv_label_set_text(body, friendly);
-    lv_obj_add_event_cb(fb->path_popup.backdrop, path_close_cb, LV_EVENT_CLICKED, fb);
+    build_text_popup(&fb->path_popup, TR("Location"), friendly, path_close_cb, fb);
     if (!at_top(fb))
         add_popup_action_row(fb->path_popup.popup, TR("Up"), accent_lv_color(), path_up_cb, fb);
     add_popup_action_row(fb->path_popup.popup, TR("Cancel"), accent_lv_color(), path_close_cb, fb);
@@ -1299,6 +1290,17 @@ static bool filename_contains(const char * name, const char * query) {
     return false;
 }
 
+static void show_find_match(file_browser_t *fb, unsigned ordinal) {
+    bool wrapped = fb->find_wrapped;
+    find_cancel(fb, false);
+    find_clear_mark(fb);
+    fb->find_mark_ordinal = (int)ordinal;
+    compact_list_scroll_to_index(fb->list, (int)ordinal);
+    compact_list_refresh_visible(fb->list);
+    fb->find_mark_timer = lv_timer_create(find_mark_expired, 2500, fb);
+    if (wrapped) show_info_toast(TR("Search wrapped"));
+}
+
 /* Explicit-submit search: bounded slices over existing index records. The
  * cursor continues after a hit, so Next match does not rescan earlier entries. */
 static void find_tick(lv_timer_t * timer) {
@@ -1321,14 +1323,7 @@ static void find_tick(lv_timer_t * timer) {
         fb->find_remaining--;
         fb->find_cursor = (ordinal + 1) % fb->current_index->count;
         if (filename_contains(entry.name, fb->find_query)) {
-            bool wrapped = fb->find_wrapped;
-            find_cancel(fb, false);
-            find_clear_mark(fb);
-            fb->find_mark_ordinal = (int)ordinal;
-            compact_list_scroll_to_index(fb->list, (int)ordinal);
-            compact_list_refresh_visible(fb->list);
-            fb->find_mark_timer = lv_timer_create(find_mark_expired, 2500, fb);
-            if (wrapped) show_info_toast(TR("Search wrapped"));
+            show_find_match(fb, ordinal);
             return;
         }
         if (!fb->find_cursor) fb->find_wrapped = true;
@@ -1339,11 +1334,7 @@ static void find_tick(lv_timer_t * timer) {
     } else if (fb->find_pending_popup && lv_tick_elaps(fb->find_started) >= 300) {
         fb->find_pending_popup = false;
         if (!fb->find_popup.popup) {
-            lv_obj_t * title, * body;
-            build_titled_popup(&fb->find_popup, NULL, &title, &body);
-            lv_label_set_text(title, TR("Find"));
-            lv_label_set_text(body, TR("This may take a while"));
-            lv_obj_add_event_cb(fb->find_popup.backdrop, find_cancel_cb, LV_EVENT_CLICKED, fb);
+            build_text_popup(&fb->find_popup, TR("Find"), TR("This may take a while"), find_cancel_cb, fb);
             add_popup_action_row(fb->find_popup.popup, TR("Cancel"), accent_lv_color(), find_cancel_cb, fb);
         }
         gui_popup_show(&fb->find_popup);
@@ -1389,17 +1380,19 @@ static void set_selected(file_browser_t * fb, unsigned ordinal, bool on) {
     else fb->selected_count--;
 }
 
-/* Refresh only the recycled rows after a mode change. Fixed row heights
- * keep the current scroll position while labels gain/lose the checkbox gutter. */
-static void rebuild_list_in_place(file_browser_t * fb, int anchor_ordinal) {
-    (void)anchor_ordinal;
-    find_clear_mark(fb);
-}
+static void enter_child_directory(file_browser_t *fb, const char *path) {
+    snprintf(fb->current_dir, sizeof(fb->current_dir), "%s", path);
+    if (fb->position_depth < FILE_BROWSER_POSITION_STACK) {
 
-static lv_obj_t * file_row_check_box(lv_obj_t * row, bool checked) {
-    lv_obj_t * box = build_selection_check_box(row, checked);
-    lv_obj_align(box, LV_ALIGN_RIGHT_MID, -GUI_TEXT_INSET, 0);
-    return box;
+        fb->position_stack[fb->position_depth].scroll_y = lv_obj_get_scroll_y(fb->list);
+        fb->position_depth++;
+    } else {
+        fb->position_overflow++;
+    }
+    fb->restore_pending = false;
+
+    scan_current_dir(fb);
+    rebuild_list(fb);
 }
 
 static void entry_click(file_browser_t *fb, int index) {
@@ -1424,18 +1417,7 @@ static void entry_click(file_browser_t *fb, int index) {
     char path[PATH_MAX];
     if (!join_child_path(path, sizeof(path), fb->current_dir, clicked.name)) return;
     if (clicked.is_dir) {
-        snprintf(fb->current_dir, sizeof(fb->current_dir), "%s", path);
-        if (fb->position_depth < FILE_BROWSER_POSITION_STACK) {
-
-            fb->position_stack[fb->position_depth].scroll_y = lv_obj_get_scroll_y(fb->list);
-            fb->position_depth++;
-        } else {
-            fb->position_overflow++;
-        }
-        fb->restore_pending = false;
-
-        scan_current_dir(fb);
-        rebuild_list(fb);
+        enter_child_directory(fb, path);
     } else if (fb->callbacks.on_pick_file) {
         fb->callbacks.on_pick_file(path);
     } else if (clicked.is_playlist) {
@@ -1479,7 +1461,7 @@ static void entry_long_press(file_browser_t *fb, int index) {
         fb->selecting = true;
         /* Consume the release that follows the selection-mode transition. */
         lv_indev_wait_release(lv_indev_active());
-        rebuild_list_in_place(fb, (int) ordinal);
+        find_clear_mark(fb);
         notify_selection(fb);
         return;
     }
@@ -1488,30 +1470,24 @@ static void entry_long_press(file_browser_t *fb, int index) {
     if (!index_entry_at(fb->current_index, ordinal, &entry) ||
         (!entry.is_dir && !index_row_playable(&entry))) return;
     char path[PATH_MAX];
-    int n = snprintf(path, sizeof(path), "%s/%s", fb->current_dir, entry.name);
-    if (n <= 0 || (size_t)n >= sizeof(path)) return;
+    if (!join_child_path(path, sizeof(path), fb->current_dir, entry.name)) return;
     lv_indev_wait_release(lv_indev_active());
     fb->callbacks.on_long_press(path, entry.is_dir);
 }
 
 /* A single touch-list row, shared geometry/style with every other row list
- * in the app (LIST_ROW_* in screen_builders.h). `icon_asset` is NULL for a
+ * in the app (LIST_ROW_* in screen_builders.h). `icon_src` is NULL for a
  * plain file (just an indented label); directories and playlists each get
- * their own real icon. In selection mode entry rows end in a check box. */
+ * their own real icon. */
 /* Breeze glyphs come pre-tinted in the current text color. */
-typedef struct {
-    const char * src;
-    bool text_color;
-} file_row_icon_t;
-
-static file_row_icon_t resolve_file_row_icon(const char * stock) {
+static const char * resolve_file_row_icon(const char * stock) {
     char breeze[96];
     bool use_breeze = breeze_row_icon(stock, breeze, sizeof(breeze));
-    return (file_row_icon_t){ use_breeze ? text_glyph_asset(breeze) : asset_path(stock), false };
+    return use_breeze ? text_glyph_asset(breeze) : asset_path(stock);
 }
 
-static lv_obj_t * add_file_row(file_browser_t * fb, const char * label_text, const file_row_icon_t * icon_asset,
-                               lv_event_cb_t cb, void * user_data, bool check_box, bool checked) {
+static lv_obj_t * add_file_row(file_browser_t * fb, const char * label_text, const char * icon_src,
+                               lv_event_cb_t cb, void * user_data) {
     lv_obj_t * row = lv_obj_create(fb->state_list);
     /* Files uses the same font-aware ordinary row height as other native
      * lists, including the music browser, as a minimum. */
@@ -1528,7 +1504,7 @@ static lv_obj_t * add_file_row(file_browser_t * fb, const char * label_text, con
      * reserve the box and gap, so entering selection never reflows names. */
     const int32_t border = lv_obj_get_style_border_width(row, LV_PART_MAIN);
     const int32_t pad_right = lv_obj_get_style_pad_right(row, LV_PART_MAIN);
-    const bool has_icon = icon_asset && icon_asset->src;
+    const bool has_icon = icon_src != NULL;
     const int32_t label_x = has_icon ? LIST_ROW_LABEL_WITH_ICON_INSET : LIST_ROW_LABEL_INSET;
     const bool reserve_selection = fb->callbacks.on_selection && !fb->roots_view;
     const int32_t right_space = reserve_selection
@@ -1544,10 +1520,8 @@ static lv_obj_t * add_file_row(file_browser_t * fb, const char * label_text, con
 
     lv_obj_t * icon = NULL;
     if (has_icon) {
-        icon = scaled_icon_create(row, icon_asset->src, LIST_ROW_ICON_SIZE,
+        icon = scaled_icon_create(row, icon_src, LIST_ROW_ICON_SIZE,
                                   LIST_ROW_ICON_SIZE, false, NULL);
-        if (icon_asset->text_color)
-            lv_obj_add_style(lv_obj_get_child(icon, 0), &style_theme_text_primary, 0);
     }
     const bool tall = ui_row_fit_label_bounded(row, label, &LIST_ROW_FONT,
         LIST_ROW_WIDTH_WIDE, label_x, label_w, 3);
@@ -1563,11 +1537,6 @@ static lv_obj_t * add_file_row(file_browser_t * fb, const char * label_text, con
         lv_obj_align(icon, LV_ALIGN_TOP_LEFT, LIST_ROW_ICON_INSET,
                      (row_h - LIST_ROW_ICON_SIZE) / 2 - pad_ver - border);
     }
-    /* Stays vertically centred on the whole row, whatever its height. */
-    if (check_box) {
-        file_row_check_box(row, checked);
-    }
-
     if (cb) {
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(row, cb, LV_EVENT_CLICKED, user_data);
@@ -1659,8 +1628,8 @@ static const char *entry_icon(file_browser_t *fb, unsigned kind) {
                        LV_STYLE_RES_FOUND ? text.color : lv_color_white();
     uint32_t epoch = assets_path_cache_epoch();
     if (!fb->icons_ready || fb->icon_epoch != epoch || !lv_color_eq(fb->icon_text, color)) {
-        fb->icons[1] = resolve_file_row_icon("touch_list/list_folder.png").src;
-        fb->icons[2] = resolve_file_row_icon("sub_back/btn_playlist.png").src;
+        fb->icons[1] = resolve_file_row_icon("touch_list/list_folder.png");
+        fb->icons[2] = resolve_file_row_icon("sub_back/btn_playlist.png");
         fb->icons[3] = LV_SYMBOL_FILE;
         char breeze[96];
         fb->icons[4] = breeze_row_icon("touch_list/list_song.png", breeze, sizeof(breeze))
@@ -1731,8 +1700,8 @@ static void rebuild_list(file_browser_t * fb) {
         build_list_message(fb->state_list, oversized
             ? TR("Folder too large to index (tap Back)")
             : TR("Unable to read folder"), NULL);
-        if (!oversized) add_file_row(fb, TR("Retry"), NULL, recovery_retry_cb, NULL, false, false);
-        if (!at_top(fb)) add_file_row(fb, TR("Up"), NULL, recovery_up_cb, NULL, false, false);
+        if (!oversized) add_file_row(fb, TR("Retry"), NULL, recovery_retry_cb, NULL);
+        if (!at_top(fb)) add_file_row(fb, TR("Up"), NULL, recovery_up_cb, NULL);
         return;
     }
 
@@ -1744,10 +1713,10 @@ static void rebuild_list(file_browser_t * fb) {
         else if (fb->list_flags & LIST_ALL_FILES) {
             build_list_message(fb->state_list, TR("This folder is empty"), NULL);
             if (fb->callbacks.on_new_folder && !fb->roots_view)
-                add_file_row(fb, TR("New folder"), NULL, recovery_new_cb, NULL, false, false);
+                add_file_row(fb, TR("New folder"), NULL, recovery_new_cb, NULL);
             if (!(fb->list_flags & LIST_HIDDEN))
-                add_file_row(fb, TR("Show hidden files"), NULL, recovery_hidden_cb, NULL, false, false);
-            if (!at_top(fb)) add_file_row(fb, TR("Up"), NULL, recovery_up_cb, NULL, false, false);
+                add_file_row(fb, TR("Show hidden files"), NULL, recovery_hidden_cb, NULL);
+            if (!at_top(fb)) add_file_row(fb, TR("Up"), NULL, recovery_up_cb, NULL);
         }
         else
             build_list_message(fb->state_list,
@@ -1759,10 +1728,10 @@ static void rebuild_list(file_browser_t * fb) {
     }
 
     if (fb->roots_view) {
-        const file_row_icon_t folder = resolve_file_row_icon("touch_list/list_folder.png");
+        const char *folder = resolve_file_row_icon("touch_list/list_folder.png");
         for (int i = 0; i < fb->entry_count; i++)
-            add_file_row(fb, fb->entries[i].name, &folder, storage_click_cb,
-                         (void *)(intptr_t)i, false, false);
+            add_file_row(fb, fb->entries[i].name, folder, storage_click_cb,
+                         (void *)(intptr_t)i);
         return;
     }
     lv_obj_add_flag(fb->state_list, LV_OBJ_FLAG_HIDDEN);
@@ -1771,29 +1740,8 @@ static void rebuild_list(file_browser_t * fb) {
     compact_list_set_paged_provider(fb->list, fetch_entries, fb->current_index, fb->entry_count);
 }
 
-file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
-                                     const file_browser_options_t * options) {
-    file_browser_t * fb = calloc(1, sizeof(*fb));
-    if (!fb) return NULL;
-    fb->screen = parent;
-    fb->find_mark_ordinal = -1;
-    fb->callbacks = *options;
-    fb->list_flags = ((options->on_cue_select || options->on_pick_file) ? LIST_CUE : 0u) |
-                     ((options->on_open_other || options->on_pick_file) ? LIST_ALL_FILES : 0u);
-    fb->storage_roots = options->storage_roots;
-    snprintf(fb->home_dir, sizeof(fb->home_dir), "%s", root);
-    set_root_dir(fb, root, "SD");
-    if (storage_list_wanted(fb)) {
-        fb->roots_view = true;
-        notify_storage_list(fb);
-        fb->current_dir[0] = '\0';
-    }
-    fb->next = browsers;
-    browsers = fb;
-    lv_obj_add_event_cb(parent, browser_delete_cb, LV_EVENT_DELETE, fb);
-    lv_obj_add_event_cb(parent, browser_screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, fb);
-
-    fb->path_label = lv_label_create(parent);
+static void build_browser_path_label(file_browser_t *fb) {
+    fb->path_label = lv_label_create(fb->screen);
     lv_obj_add_flag(fb->path_label, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(fb->path_label, BOARD_SCALE_PX(4));
     lv_obj_add_event_cb(fb->path_label, path_open_cb, LV_EVENT_CLICKED, fb);
@@ -1806,10 +1754,12 @@ file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
     lv_obj_align(fb->path_label, LV_ALIGN_TOP_LEFT, BOARD_SCALE_PX(34),
                  STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT + BOARD_SCALE_PX(4));
     set_path_label(fb);
+}
 
+static void build_browser_lists(file_browser_t *fb) {
     /* Plain flex-column container, not lv_list -- rows are hand-built pill
      * shapes (add_file_row), not lv_list's own button/text item API. */
-    lv_obj_t * list = lv_obj_create(parent);
+    lv_obj_t * list = lv_obj_create(fb->screen);
     fb->state_list = list;
     lv_obj_set_user_data(list, fb);
     lv_obj_set_size(list, lv_pct(100),
@@ -1822,7 +1772,7 @@ file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
     /* Vertical-only scrolling so horizontal back-swipe gestures can escalate
      * to LV_EVENT_GESTURE instead of being consumed as scroll events. */
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
-    screen_builders_configure_content_scrollbar(list);
+    screen_builders_configure_scrollbar(list);
     /* Clear default theme padding so rows center properly without edge clipping. */
     lv_obj_set_style_pad_all(list, 0, 0);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
@@ -1835,18 +1785,45 @@ file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
     lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_update_layout(list);
     fb->list_full_height = lv_obj_get_height(list);
-    fb->list = build_compact_list_widget(parent, NULL, 0, compact_entry_click,
-        (options->on_selection || options->on_long_press) ? compact_entry_long_press : NULL,
+    fb->list = build_compact_list_widget(fb->screen, NULL, 0, compact_entry_click,
+        (fb->callbacks.on_selection || fb->callbacks.on_long_press) ? compact_entry_long_press : NULL,
         LIST_ROW_WIDTH, false, NULL);
     lv_obj_set_size(fb->list, lv_pct(100), fb->list_full_height);
     lv_obj_align(fb->list, LV_ALIGN_BOTTOM_MID, 0, -HOME_INDICATOR_CONTENT_INSET);
     compact_list_set_row_height(fb->list, MUSIC_LIST_ROW_HEIGHT);
     compact_list_set_title_ellipsis(fb->list, true);
+    compact_list_set_alternate_rows(fb->list, true);
     compact_list_set_empty_heading(fb->list, "");
     compact_list_set_provider_lifetime(fb->list, retain_provider, release_provider);
     compact_list_set_row_decorator(fb->list, decorate_entry, fb);
     if (fb->callbacks.on_selection) compact_list_set_selection(fb->list, selection_state, fb);
-    library_az_index_register_table(parent, fb->list, browser_az_table, browser_az_allowed);
+    library_az_index_register_table(fb->screen, fb->list, browser_az_table, browser_az_allowed);
+}
+
+file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
+                                     const file_browser_options_t * options) {
+    file_browser_t * fb = calloc(1, sizeof(*fb));
+    if (!fb) return NULL;
+    fb->screen = parent;
+    fb->find_mark_ordinal = -1;
+    fb->callbacks = *options;
+    fb->list_flags = ((options->on_cue_select || options->on_pick_file) ? LIST_CUE : 0u) |
+                     ((options->on_open_other || options->on_pick_file) ? LIST_ALL_FILES : 0u);
+    snprintf(fb->home_dir, sizeof(fb->home_dir), "%s", root);
+    set_root_dir(fb, root, "SD");
+    if (storage_list_wanted(fb)) {
+        fb->roots_view = true;
+        notify_storage_list(fb);
+        fb->current_dir[0] = '\0';
+    }
+    fb->next = browsers;
+    browsers = fb;
+    lv_obj_add_event_cb(parent, browser_delete_cb, LV_EVENT_DELETE, fb);
+    lv_obj_add_event_cb(parent, browser_screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, fb);
+
+    build_browser_path_label(fb);
+
+    build_browser_lists(fb);
 
     fb->index_poll_timer = lv_timer_create(index_poll_cb, 100, fb);
     scan_current_dir(fb);
@@ -1887,7 +1864,7 @@ void file_browser_storage_changed(void) {
     storage_root_t roots[STORAGE_ROOTS_MAX];
     size_t count = storage_roots_list(roots, STORAGE_ROOTS_MAX);
     for (file_browser_t * fb = browsers; fb; fb = fb->next) {
-        if (!fb->storage_roots) continue;
+        if (!fb->callbacks.storage_roots) continue;
         bool in_home = strcmp(fb->root_dir, fb->home_dir) == 0;
         if (fb->roots_view && count > 1) show_storage_list(fb); /* the names or the set changed */
         else if (fb->roots_view || !storage_roots_find_path(roots, count, fb->root_dir, NULL)) reset_to_home(fb);
@@ -1915,7 +1892,7 @@ bool file_browser_open_dir(file_browser_t * fb, const char * dir) {
     storage_root_t storage[STORAGE_ROOTS_MAX];
     size_t storage_index = 0;
     const char * root = fb->root_dir;
-    if (fb->storage_roots) {
+    if (fb->callbacks.storage_roots) {
         size_t count = storage_roots_list(storage, STORAGE_ROOTS_MAX);
         if (!storage_roots_find_path(storage, count, dir, &storage_index)) return false;
         root = storage[storage_index].path;
@@ -1930,7 +1907,7 @@ bool file_browser_open_dir(file_browser_t * fb, const char * dir) {
     path[len] = '\0';
     if (!file_op_path_in_root(path, root) || stat(path, &st) != 0 || !S_ISDIR(st.st_mode))
         return false;
-    if (fb->storage_roots) enter_storage(fb, &storage[storage_index]);
+    if (fb->callbacks.storage_roots) enter_storage(fb, &storage[storage_index]);
     memcpy(fb->current_dir, path, len + 1);
     show_listing_from_top(fb);
     return true;
@@ -1966,7 +1943,7 @@ void file_browser_set_selecting(file_browser_t * fb, bool selecting) {
     }
     if (fb->selecting == selecting) return;
     fb->selecting = selecting;
-    rebuild_list_in_place(fb, -1);
+    find_clear_mark(fb);
     notify_selection(fb);
 }
 
@@ -1974,7 +1951,7 @@ void file_browser_select_all(file_browser_t * fb) {
     if (!fb->selected) return;
     for (unsigned i = 0; i < listed_count(fb); i++) set_selected(fb, i, true);
     fb->selecting = true;
-    rebuild_list_in_place(fb, -1);
+    find_clear_mark(fb);
     notify_selection(fb);
 }
 
@@ -2011,62 +1988,6 @@ const char * file_browser_get_last_selected_dir(void) {
 
 int file_browser_get_last_selected_row(void) {
     return last_selected_row;
-}
-
-bool file_browser_build_playlist_for_path(const char * path, char *** out_playlist, int * out_count, int * out_selected_index) {
-    const char * slash = strrchr(path, '/');
-    if (!slash) return false;
-
-    char dir_path[PATH_MAX];
-    size_t dir_len = (size_t) (slash - path);
-    if (dir_len >= sizeof(dir_path)) return false;
-    memcpy(dir_path, path, dir_len);
-    dir_path[dir_len] = '\0';
-
-    dir_entry_t * scanned = NULL;
-    int scanned_count = scan_directory(dir_path, &scanned, sort_mode_snapshot(), LIST_CUE);
-    if (scanned_count < 0) return false;
-
-    char ** playlist = malloc(sizeof(char *) * (size_t) (scanned_count > 0 ? scanned_count : 1));
-    if (!playlist) {
-        free(scanned);
-        return false;
-    }
-    int count = 0;
-    int selected = -1;
-
-    bool reverse = file_browser_get_sort_reverse();
-    unsigned dirs = scan_directory_count(scanned, (unsigned)scanned_count);
-    for (int r = 0; r < scanned_count; r++) {
-        unsigned i = reverse_row((unsigned)scanned_count, dirs, (unsigned)r, reverse);
-        if (scanned[i].is_dir || scanned[i].is_playlist || scanned[i].is_cue) continue;
-
-        char full_path[PATH_MAX];
-        if (!join_child_path(full_path, sizeof(full_path), dir_path, scanned[i].name)) continue;
-        if (strcmp(full_path, path) == 0) selected = count;
-
-        playlist[count] = strdup(full_path);
-        if (!playlist[count]) {
-            for (int j = 0; j < count; j++) free(playlist[j]);
-            free(playlist);
-            free(scanned);
-            return false;
-        }
-        count++;
-    }
-
-    free(scanned);
-
-    if (selected < 0) {
-        for (int i = 0; i < count; i++) free(playlist[i]);
-        free(playlist);
-        return false;
-    }
-
-    *out_playlist = playlist;
-    *out_count = count;
-    *out_selected_index = selected;
-    return true;
 }
 
 bool file_browser_open_lazy_directory(const char *track_path, file_browser_index_t **out_index,

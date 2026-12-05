@@ -54,7 +54,7 @@ static void marquee_label_changed_cb(lv_event_t * e) {
         ui_marquee_list_changed(lv_event_get_target(e));
 }
 
-/* Card tiles: a rounded card with a hairline Breeze outline. */
+/* Card tiles: a filled squircle card, no outline. */
 #define ICON_GRID_TILE_RADIUS BOARD_SCALE_PX(20)
 
 /* Theming: three shared, mutable-in-place bg_color styles, one per
@@ -77,6 +77,8 @@ lv_style_t style_theme_screen_bg;
 lv_style_t style_theme_card_bg;
 lv_style_t style_theme_tile;
 lv_style_t style_theme_tile_pressed;
+lv_style_t style_theme_popup_surface;
+lv_style_t style_theme_row_alternate;
 lv_style_t style_theme_scrollbar;
 lv_style_t style_theme_switch_track;
 lv_style_t style_theme_switch_knob;
@@ -92,7 +94,7 @@ void gui_style_settings_dropdown(lv_obj_t * dropdown) {
     lv_obj_add_style(dropdown, &style_theme_text_primary, 0);
     lv_obj_set_style_text_font(dropdown, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
     lv_obj_set_style_border_width(dropdown, 0, 0);
-    lv_obj_set_style_radius(dropdown, BOARD_SCALE_PX(12), 0);
+    lv_obj_set_style_radius(dropdown, GUI_CORNER_RADIUS, 0);
     lv_obj_set_style_pad_all(dropdown, BOARD_SCALE_PX(16), 0);
     lv_obj_t * list = lv_dropdown_get_list(dropdown);
     lv_obj_add_style(list, &style_theme_card_bg, 0);
@@ -104,21 +106,18 @@ void gui_style_settings_dropdown(lv_obj_t * dropdown) {
 }
 
 /* Runtime geometry replaces the original panel-specific 448/464/476px
- * constants. Rows are Breeze cards inset from both screen edges, the same
- * edge spacing as the Home cards; lists centre them. */
+ * constants. Frameless Breeze list rows reach both page edges. */
 int32_t screen_builders_active_display_width(void) {
     lv_display_t * display = lv_display_get_default();
     int32_t width = display ? lv_display_get_horizontal_resolution(display) : 480;
     return width > 0 ? width : 480;
 }
 
-/* Keep the scrollbar easy to follow while it is moving, then let LVGL hide
- * it again. Breeze draws it neutral, in the theme's secondary text color. */
-void screen_builders_configure_content_scrollbar(lv_obj_t * list) {
-    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(list, BOARD_SCALE_PX(3), LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(list, BOARD_SCALE_PX(2), LV_PART_SCROLLBAR);
-    lv_obj_add_style(list, &style_theme_scrollbar, LV_PART_SCROLLBAR);
+/* The one scrollbar: shown while scrolling, then LVGL hides it again. Its
+ * look lives in style_theme_scrollbar. */
+void screen_builders_configure_scrollbar(lv_obj_t * obj) {
+    lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_add_style(obj, &style_theme_scrollbar, LV_PART_SCROLLBAR);
 }
 
 lv_obj_t * build_song_list_body(lv_obj_t * screen) {
@@ -151,6 +150,8 @@ static lv_theme_t breeze_theme;
 static void breeze_theme_apply(lv_theme_t * theme, lv_obj_t * obj) {
     (void)theme;
     if (lv_obj_check_type(obj, &lv_switch_class)) {
+        lv_obj_set_size(obj, BOARD_SCALE_PX(72), BOARD_SCALE_PX(36));
+        lv_obj_set_ext_click_area(obj, BOARD_MIN_TOUCH_PX / 2);
         lv_obj_add_style(obj, &style_theme_switch_track, LV_PART_MAIN);
         lv_obj_add_style(obj, &style_theme_switch_knob, LV_PART_KNOB);
     }
@@ -206,7 +207,8 @@ void screen_builders_init_list_row_style(void) {
     lv_style_set_radius(&list_row_style, LIST_ROW_RADIUS);
     lv_style_set_bg_color(&list_row_style, LIST_ROW_BG_COLOR);
     lv_style_set_bg_opa(&list_row_style, LV_OPA_COVER);
-    lv_style_set_border_width(&list_row_style, 0);
+    lv_style_set_border_width(&list_row_style, BOARD_SCALE_PX_MIN(1, 1));
+    lv_style_set_border_side(&list_row_style, LV_BORDER_SIDE_BOTTOM);
     lv_style_set_pad_left(&list_row_style, LIST_ROW_LABEL_INSET);
     lv_style_set_pad_top(&list_row_style, (LIST_ROW_HEIGHT - lv_font_get_line_height(&LIST_ROW_FONT)) / 2);
     lv_style_set_text_color(&list_row_style, lv_color_hex(GUI_COLOR_PRIMARY));
@@ -220,7 +222,8 @@ void screen_builders_init_list_row_style(void) {
     lv_style_set_radius(&pill_row_bg_style, LIST_ROW_RADIUS);
     lv_style_set_bg_color(&pill_row_bg_style, LIST_ROW_BG_COLOR);
     lv_style_set_bg_opa(&pill_row_bg_style, LV_OPA_COVER);
-    lv_style_set_border_width(&pill_row_bg_style, 0);
+    lv_style_set_border_width(&pill_row_bg_style, BOARD_SCALE_PX_MIN(1, 1));
+    lv_style_set_border_side(&pill_row_bg_style, LV_BORDER_SIDE_BOTTOM);
 
     /* Visual feedback for pressed song rows (attached with LV_STATE_PRESSED).
      * Provides a lighter background and recolor overlay during tap or hold. */
@@ -270,24 +273,32 @@ void screen_builders_init_list_row_style(void) {
 
     lv_style_init(&style_theme_tile);
     lv_style_set_bg_opa(&style_theme_tile, LV_OPA_COVER);
-    lv_style_set_border_width(&style_theme_tile, ICON_GRID_TILE_BORDER);
-    lv_style_set_border_opa(&style_theme_tile, LV_OPA_COVER);
+    lv_style_set_border_width(&style_theme_tile, 0);
     lv_style_set_radius(&style_theme_tile, ICON_GRID_TILE_RADIUS);
     lv_style_init(&style_theme_tile_pressed);
+    /* Breeze popups and menus: a Window surface inside a frame outline;
+     * colours are set per theme in gui_theme_update_surface_contrast(). */
+    lv_style_init(&style_theme_popup_surface);
+    lv_style_set_bg_opa(&style_theme_popup_surface, LV_OPA_COVER);
+    lv_style_set_border_width(&style_theme_popup_surface, BOARD_SCALE_PX_MIN(1, 1));
+    lv_style_set_border_opa(&style_theme_popup_surface, LV_OPA_COVER);
+    /* Breeze "View alternate" background for striped lists; colour per theme. */
+    lv_style_init(&style_theme_row_alternate);
     lv_style_set_bg_opa(&style_theme_tile_pressed, LV_OPA_COVER);
 
-    /* Rows carry the same Breeze frame as the tiles. */
-    lv_style_set_border_width(&list_row_style, ICON_GRID_TILE_BORDER);
-    lv_style_set_border_opa(&list_row_style, LV_OPA_COVER);
-    lv_style_set_border_width(&pill_row_bg_style, ICON_GRID_TILE_BORDER);
-    lv_style_set_border_opa(&pill_row_bg_style, LV_OPA_COVER);
+    /* A thin round bar just inside the edge, text colour at half opacity
+     * like Breeze (colour set in gui_theme_update_surface_contrast()). */
     lv_style_init(&style_theme_scrollbar);
-    lv_style_set_bg_opa(&style_theme_scrollbar, LV_OPA_COVER);
+    lv_style_set_width(&style_theme_scrollbar, BOARD_SCALE_PX(6));
+    lv_style_set_radius(&style_theme_scrollbar, LV_RADIUS_CIRCLE);
+    lv_style_set_pad_hor(&style_theme_scrollbar, BOARD_SCALE_PX(2));
+    lv_style_set_bg_opa(&style_theme_scrollbar, LV_OPA_50);
     lv_style_init(&style_theme_switch_track);
     lv_style_set_bg_opa(&style_theme_switch_track, LV_OPA_COVER);
     lv_style_init(&style_theme_switch_knob);
     lv_style_set_bg_opa(&style_theme_switch_knob, LV_OPA_COVER);
     lv_style_set_shadow_width(&style_theme_switch_knob, 0);
+    lv_style_set_pad_all(&style_theme_switch_knob, BOARD_SCALE_PX(2));
     install_breeze_theme();
     gui_theme_update_surface_contrast();
 }
@@ -318,7 +329,7 @@ static void row_label_layout_identity(lv_obj_t * row, lv_obj_t * secondary, int3
     bool has_subtitle = lv_label_get_text(secondary)[0] != '\0';
     int32_t title_h = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_ROW));
     int32_t sub_h = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT));
-    int32_t text_h = title_h + (has_subtitle ? sub_h + 8 : 0);
+    int32_t text_h = title_h + (has_subtitle ? sub_h : 0);
     int32_t top = (height - text_h) / 2;
     if (top < 0) top = 0;
     int32_t old_top = lv_obj_get_style_pad_top(row, 0);
@@ -336,7 +347,7 @@ static void row_label_layout_identity(lv_obj_t * row, lv_obj_t * secondary, int3
     if (has_subtitle) {
         lv_obj_set_width(secondary, lv_pct(100));
         lv_obj_set_height(secondary, sub_h + 4);
-        lv_obj_set_pos(secondary, 0, title_h + 8);
+        lv_obj_set_pos(secondary, 0, title_h);
         lv_obj_remove_flag(secondary, LV_OBJ_FLAG_HIDDEN);
     } else lv_obj_add_flag(secondary, LV_OBJ_FLAG_HIDDEN);
 }
@@ -353,7 +364,7 @@ static void layout_music_list_row(lv_obj_t * row) {
     const lv_font_t *subtitle_font = lv_obj_get_style_text_font(subtitle, LV_PART_MAIN);
     int32_t title_height = row_label_bounded_height(title_font);
     int32_t subtitle_height = row_label_bounded_height(subtitle_font);
-    int32_t gap = has_subtitle ? BOARD_SCALE_PX(4) : 0;
+    int32_t gap = 0;
     int32_t group_height = title_height + (has_subtitle ? gap + subtitle_height : 0);
     int32_t height = group_height + 2 * BOARD_SCALE_PX(8);
     if (height < ui_music_row_height()) height = ui_music_row_height();

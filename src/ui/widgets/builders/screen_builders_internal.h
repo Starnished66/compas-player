@@ -9,9 +9,8 @@
 int32_t screen_builders_active_display_width(void);
 void compact_list_refresh_font_layout(lv_obj_t * list);
 
-/* Private bridges between the screen_builders*.c files. */
-/* The hairline frame of Breeze cards: tiles, rows and popup surfaces. */
-#define ICON_GRID_TILE_BORDER BOARD_SCALE_PX_MIN(1, 1)
+/* Private bridges between the screen_builders*.c files. Cards (tiles, rows,
+ * popups) have no outline: their fill sets them apart from the background. */
 void scaled_icon_set_src(lv_obj_t * img, const char * src, int32_t target_px, int32_t fallback_native_px,
                          bool prescaled, int32_t * out_w, int32_t * out_h);
 /* Re-places an icon-grid tile's icon and caption after a font change (menus). */

@@ -2,6 +2,7 @@
 #include "star_rating_icons.h"
 #include "../builders/screen_builders.h"
 #include <stdlib.h>
+#include "../../appearance/gui_theme.h"
 
 extern lv_style_t style_theme_screen_bg;
 
@@ -147,5 +148,62 @@ lv_obj_t * star_rating_create(lv_obj_t * parent, int32_t star_px, bool compact) 
     if (compact) add_chip(control, star_px);
     star_rating_set(control, 0);
     star_rating_set_on_change(control, NULL, NULL);
+    return control;
+}
+
+void star_rating_style_circle(lv_obj_t * circle) {
+    lv_obj_set_style_radius(circle, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(circle, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(circle, LV_OPA_40, 0);
+    lv_obj_add_style(circle, gui_theme_accent_outline_style(), 0);
+    lv_obj_remove_flag(circle, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+void star_rating_place_on_cover(lv_obj_t * circle, lv_obj_t * cover, int32_t size) {
+    if (lv_obj_get_parent(circle) != cover) lv_obj_set_parent(circle, cover);
+    lv_obj_set_size(circle, size, size);
+    int32_t radius = lv_obj_get_style_radius(cover, 0);
+    radius = LV_MIN(radius, LV_MIN(lv_obj_get_width(cover), lv_obj_get_height(cover)) / 2);
+    /* At 45 degrees, a rounded corner needs r * (1 - 1/sqrt(2)).
+     * Round upward and retain a small margin inside the visible clip. */
+    int32_t inset = (radius * 293 + 999) / 1000 + BOARD_SCALE_PX(4);
+    lv_obj_align(circle, LV_ALIGN_BOTTOM_RIGHT, -inset, -inset);
+}
+
+static void cover_rating_event(lv_event_t * e) {
+    lv_obj_t * control = lv_event_get_user_data(e);
+    switch (lv_event_get_code(e)) {
+        case LV_EVENT_PRESSED: lv_obj_add_state(control, LV_STATE_PRESSED); break;
+        case LV_EVENT_RELEASED:
+        case LV_EVENT_PRESS_LOST: lv_obj_remove_state(control, LV_STATE_PRESSED); break;
+        case LV_EVENT_CLICKED:
+            if (lv_event_get_current_target(e) == lv_obj_get_parent(control))
+                lv_obj_send_event(lv_obj_get_child(control, 0), LV_EVENT_CLICKED, NULL);
+            break;
+        default: break;
+    }
+}
+
+lv_obj_t * star_rating_create_on_cover(lv_obj_t * cover, int32_t cover_px) {
+    lv_obj_t * circle = lv_obj_create(cover);
+    lv_obj_remove_style_all(circle);
+    star_rating_style_circle(circle);
+    /* NP uses a 48 px star and 72 px circle on a 350 px cover.
+     * Preserve that ratio until legibility and touch-size floors apply. */
+    int32_t star_px = LV_MAX(24, cover_px * 48 / 350);
+    int32_t size = LV_MAX(BOARD_MIN_TOUCH_PX, cover_px * 72 / 350);
+    lv_obj_t * control = star_rating_create(circle, star_px, true);
+    if (!control) { lv_obj_delete(circle); return NULL; }
+    lv_obj_set_style_opa(control, LV_OPA_60, LV_STATE_PRESSED);
+    lv_obj_update_layout(cover);
+    star_rating_place_on_cover(circle, cover, size);
+    /* The circle is small on a small cover; accept taps around it too. */
+    lv_obj_set_ext_click_area(circle, size / 2);
+    lv_obj_center(control);
+    /* Route every point in the circle through the compact star's callback. */
+    lv_obj_add_flag(circle, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(circle, cover_rating_event, LV_EVENT_ALL, control);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(control); ++i)
+        lv_obj_add_event_cb(lv_obj_get_child(control, i), cover_rating_event, LV_EVENT_ALL, control);
     return control;
 }

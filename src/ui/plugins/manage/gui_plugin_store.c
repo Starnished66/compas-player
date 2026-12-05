@@ -327,6 +327,7 @@ static void build_popups(void) {
     lv_obj_set_flex_align(picker_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(picker_list, BOARD_SCALE_PX(6), 0);
     lv_obj_set_scroll_dir(picker_list, LV_DIR_VER);
+    screen_builders_configure_scrollbar(picker_list);
     lv_obj_add_flag(picker_list, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(picker_list, LV_OBJ_FLAG_CLICKABLE);
     int32_t popup_height = lv_display_get_vertical_resolution(lv_display_get_default()) -

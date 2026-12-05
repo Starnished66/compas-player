@@ -222,22 +222,11 @@ done:
     return NULL;
 }
 
-static void file_folder_play_sequential_cb(lv_event_t * e) {
+static void file_folder_run_menu_job_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    gui_folder_action_t action = (gui_folder_action_t)(intptr_t)lv_event_get_user_data(e);
     hide_file_folder_menu();
-    (void)file_folder_start_menu_job(GUI_FOLDER_ACTION_PLAY_SEQUENTIAL, file_folder_menu_path);
-}
-
-static void file_folder_play_shuffle_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    hide_file_folder_menu();
-    (void)file_folder_start_menu_job(GUI_FOLDER_ACTION_PLAY_SHUFFLE, file_folder_menu_path);
-}
-
-static void file_folder_add_queue_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    hide_file_folder_menu();
-    (void)file_folder_start_menu_job(GUI_FOLDER_ACTION_QUEUE, file_folder_menu_path);
+    (void)file_folder_start_menu_job(action, file_folder_menu_path);
 }
 
 static void file_folder_menu_backdrop_cb(lv_event_t * e) {
@@ -246,9 +235,9 @@ static void file_folder_menu_backdrop_cb(lv_event_t * e) {
 
 void gui_folder_actions_build_menu(void) {
     const menu_popup_row_t rows[] = {
-        { TR("Play all (sequential)"), file_folder_play_sequential_cb, false, false, NULL },
-        { TR("Play all (shuffle)"), file_folder_play_shuffle_cb, false, false, NULL },
-        { TR("Add to queue"), file_folder_add_queue_cb, false, false, NULL },
+        { TR("Play all (sequential)"), file_folder_run_menu_job_cb, false, false, (void *)(intptr_t)GUI_FOLDER_ACTION_PLAY_SEQUENTIAL },
+        { TR("Play all (shuffle)"), file_folder_run_menu_job_cb, false, false, (void *)(intptr_t)GUI_FOLDER_ACTION_PLAY_SHUFFLE },
+        { TR("Add to queue"), file_folder_run_menu_job_cb, false, false, (void *)(intptr_t)GUI_FOLDER_ACTION_QUEUE },
         { TR("Add to playlist"), file_folder_add_playlist_cb, false, false, NULL },
         { TR("Cancel"), file_folder_menu_backdrop_cb, false, true, NULL },
     };

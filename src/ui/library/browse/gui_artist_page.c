@@ -49,6 +49,7 @@ typedef struct {
     bool tiles_due;            /* the tile set changed: look the cache up once */
     uint32_t thumb_commits;    /* library_thumbnails_commit_count() at the last look */
     int32_t cover_px;
+    int32_t info_w; /* text column beside the cover, set by create_header() */
     lv_obj_t * songs_all_label;   /* "All N songs >" on the Songs row (NULL without songs) */
     int32_t songs_all_w;          /* room for it beside the row's title */
 } page_t;
@@ -93,24 +94,6 @@ static lv_obj_t * text_label(lv_obj_t * parent, const char * text, gui_font_role
     lv_label_set_text(label, ""); /* so fit_label() sizes it for `text` */
     fit_label(label, text, role, width, max_lines);
     return label;
-}
-
-static lv_obj_t * chip(lv_obj_t * parent, lv_obj_t ** label_out) {
-    const lv_font_t * font = gui_theme_font(GUI_FONT_ROLE_SUBTEXT);
-    lv_obj_t * c = plain(parent);
-    lv_obj_set_size(c, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(c, 1, 0);
-    lv_obj_set_style_border_opa(c, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_hor(c, BOARD_SCALE_PX(12), 0);
-    lv_obj_set_style_pad_ver(c, BOARD_SCALE_PX(5), 0);
-    lv_obj_add_style(c, &style_theme_card_bg, 0);
-    lv_obj_t * label = lv_label_create(c);
-    lv_obj_set_style_text_font(label, font, 0);
-    lv_obj_add_style(label, &style_theme_text_primary, 0);
-    *label_out = label;
-    return c;
 }
 
 static void button_click_cb(lv_event_t * e) {
@@ -268,7 +251,7 @@ static void apply_params(page_t * p);
 /* Brings the header's text, chips and mosaic in line with `s`. Only what
  * changed is touched; returns true when something that can move the layout did. */
 static bool apply_summary(page_t * p, const gui_artist_summary_t * s) {
-    int32_t info_w = LIST_ROW_WIDTH_WIDE - p->cover_px - BOARD_SCALE_PX(18);
+    int32_t info_w = p->info_w;
     char genre[128], year[32], total[48];
     summary_texts(s, genre, sizeof(genre), year, sizeof(year), total, sizeof(total));
     bool layout = false;
@@ -295,7 +278,6 @@ static bool apply_summary(page_t * p, const gui_artist_summary_t * s) {
         set_hidden(p->total_chip, !total[0]);
         layout = true;
     }
-    if (layout) set_hidden(p->chips, !p->year_text[0] && !p->total_text[0]);
     plan_tiles(p, s);
     layout_tiles(p);
     for (int i = 0; i < p->tile_count; i++) show_tile(p, i);
@@ -322,16 +304,15 @@ static void create_info(page_t * p, lv_obj_t * top, int32_t info_w) {
     p->counts_label = text_label(info, "", GUI_FONT_ROLE_BODY, &style_theme_text_muted, info_w, 2);
     p->genre_label = text_label(info, "", GUI_FONT_ROLE_BODY, &style_theme_text_muted, info_w, 1);
     lv_obj_add_flag(p->genre_label, LV_OBJ_FLAG_HIDDEN);
-    p->chips = plain(info);
-    lv_obj_set_size(p->chips, info_w, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_column(p->chips, BOARD_SCALE_PX(8), 0);
-    lv_obj_set_style_pad_row(p->chips, BOARD_SCALE_PX(6), 0);
-    lv_obj_set_flex_flow(p->chips, LV_FLEX_FLOW_ROW_WRAP);
-    p->year_chip = chip(p->chips, &p->year_label);
-    p->total_chip = chip(p->chips, &p->total_label);
+}
+
+/* Years and total-time chips under the art, filled in when the summary loads. */
+static void create_chips(page_t * p, int32_t row_w) {
+    p->chips = gui_album_view_chip_row(p->root, row_w);
+    p->year_chip = gui_album_view_chip(p->chips, NULL, &p->year_label);
+    p->total_chip = gui_album_view_chip(p->chips, NULL, &p->total_label);
     lv_obj_add_flag(p->year_chip, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(p->total_chip, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(p->chips, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void create_songs_labels(page_t * p, lv_obj_t * row, int32_t row_w, int32_t pad, const lv_font_t * row_font) {
@@ -379,10 +360,11 @@ static void create_songs_row(page_t * p, int32_t row_w) {
 }
 
 static void create_header(page_t * p) {
-    int32_t row_w = LIST_ROW_WIDTH_WIDE, cs = BOARD_SCALE_PX(170), gap = BOARD_SCALE_PX(18);
-    int32_t info_w = row_w - cs - gap;
+    int32_t row_w = LIST_ROW_WIDTH_WIDE - 2 * PAGE_CONTENT_INSET, cs = BOARD_SCALE_PX(170), gap = BOARD_SCALE_PX(18);
+    int32_t info_w = p->info_w = row_w - cs - gap;
     p->root = plain(p->list);
-    lv_obj_set_size(p->root, row_w, LV_SIZE_CONTENT);
+    lv_obj_set_size(p->root, LIST_ROW_WIDTH_WIDE, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_hor(p->root, PAGE_CONTENT_INSET, 0);
     lv_obj_set_style_pad_row(p->root, BOARD_SCALE_PX(14), 0);
     lv_obj_set_flex_flow(p->root, LV_FLEX_FLOW_COLUMN);
 
@@ -394,6 +376,7 @@ static void create_header(page_t * p) {
     create_mosaic(p, top, cs);
 
     create_info(p, top, info_w);
+    create_chips(p, row_w);
 
     p->has_buttons = p->params.songs > 0;
     if (p->has_buttons) {
@@ -408,7 +391,7 @@ static void create_header(page_t * p) {
 
 /* Name and counts: known at once, from the opening list row. */
 static void apply_params(page_t * p) {
-    int32_t info_w = LIST_ROW_WIDTH_WIDE - p->cover_px - BOARD_SCALE_PX(18);
+    int32_t info_w = p->info_w;
     char text[160], part[64];
     fit_label(p->name_label, p->name, GUI_FONT_ROLE_TITLE, info_w, 2);
     snprintf(text, sizeof(text), TR_N("%d album", "%d albums", p->params.albums), p->params.albums);

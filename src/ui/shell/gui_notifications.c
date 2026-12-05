@@ -58,12 +58,14 @@ static lv_obj_t * build_toast(lv_obj_t ** out_label, int32_t width, int32_t y_of
     lv_obj_set_style_min_height(toast, BOARD_SCALE_PX(56), 0);
     lv_obj_set_style_max_height(toast,
         lv_display_get_vertical_resolution(lv_display_get_default()) - 2 * STATUS_BAR_CLEARANCE, 0);
-    lv_obj_set_style_pad_all(toast, BOARD_SCALE_PX(16), 0);
+    lv_obj_set_style_pad_hor(toast, GUI_TEXT_INSET, 0);
+    lv_obj_set_style_pad_ver(toast, LIST_ROW_TEXT_VERTICAL_PADDING / 2, 0);
     lv_obj_set_flex_flow(toast, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(toast, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_align(toast, LV_ALIGN_CENTER, 0, y_offset);
-    lv_obj_set_style_radius(toast, 16, 0);
-    lv_obj_set_style_border_width(toast, 0, 0);
+    lv_obj_add_style(toast, &pill_row_bg_style, 0);
+    lv_obj_add_style(toast, &style_theme_card_bg, 0);
+    lv_obj_set_style_border_width(toast, 0, 0); /* no row separator */
     lv_obj_remove_flag(toast, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(toast, LV_OBJ_FLAG_HIDDEN);
 
@@ -78,9 +80,7 @@ static lv_obj_t * build_toast(lv_obj_t ** out_label, int32_t width, int32_t y_of
 
 static void build_error_toast(void) {
     error_toast.obj = build_toast(&error_toast.label, BOARD_SCALE_PX(400), -BOARD_SCALE_PX(180));
-    lv_obj_set_style_bg_color(error_toast.obj, lv_color_make(40, 20, 20), 0);
-    lv_obj_set_style_bg_opa(error_toast.obj, LV_OPA_80, 0);
-    lv_obj_set_style_text_color(error_toast.label, lv_color_make(255, 200, 200), 0);
+    lv_obj_set_style_text_color(error_toast.label, lv_color_hex(GUI_BREEZE_NEGATIVE), 0);
 
     error_toast.timer = lv_timer_create(toast_hide_timer_cb, 2500, &error_toast);
     lv_timer_pause(error_toast.timer);
@@ -106,8 +106,6 @@ void show_error_toast(const char * msg) {
 
 static void build_info_toast(void) {
     info_toast.obj = build_toast(&info_toast.label, BOARD_SCALE_PX(420), -BOARD_SCALE_PX(160));
-    lv_obj_add_style(info_toast.obj, &style_theme_card_bg, 0);
-    lv_obj_set_style_bg_opa(info_toast.obj, LV_OPA_80, 0);
     lv_obj_add_style(info_toast.label, &style_theme_text_primary, 0);
 
     info_toast.timer = lv_timer_create(toast_hide_timer_cb, 5000, &info_toast);
@@ -333,7 +331,7 @@ lv_obj_t * build_menu_popup(const menu_popup_row_t * rows, int row_count, lv_eve
         lv_display_get_vertical_resolution(lv_display_get_default()) - 2 * STATUS_BAR_CLEARANCE -
             2 * popup_pad - 2 * popup_border, 0);
     lv_obj_set_scroll_dir(body, LV_DIR_VER);
-    screen_builders_configure_content_scrollbar(body);
+    screen_builders_configure_scrollbar(body);
     lv_obj_set_style_pad_row(body, GUI_ROW_GAP, 0);
     lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -343,7 +341,7 @@ lv_obj_t * build_menu_popup(const menu_popup_row_t * rows, int row_count, lv_eve
     for (int i = 0; i < row_count; i++) {
         lv_obj_t * row = lv_obj_create(body);
         style_popup_action_row(row);
-        if (rows[i].group_start) lv_obj_set_style_margin_top(row, BOARD_SCALE_PX(8), 0);
+        if (rows[i].group_start || rows[i].cancel) style_popup_action_separator(row);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(row, rows[i].cb, LV_EVENT_CLICKED, rows[i].user_data);
 
@@ -358,11 +356,13 @@ lv_obj_t * build_menu_popup(const menu_popup_row_t * rows, int row_count, lv_eve
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         if (rows[i].checkable) {
-            lv_obj_set_width(label, lv_pct(100));
-            lv_obj_set_style_pad_right(row, BOARD_SCALE_PX(52), 0);
+            if (rows[i].checked) {
+                lv_obj_add_style(row, &list_row_pressed_style, 0);
+                lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+            }
+            lv_obj_set_style_pad_right(row, BOARD_SCALE_PX(64), 0);
             lv_obj_t * box = build_selection_check_box(row, rows[i].checked);
-            lv_obj_add_flag(box, LV_OBJ_FLAG_FLOATING);
-            lv_obj_align(box, LV_ALIGN_RIGHT_MID, BOARD_SCALE_PX(32), 0);
+            lv_obj_align(box, LV_ALIGN_RIGHT_MID, BOARD_SCALE_PX(48), 0);
         }
 
     }

@@ -2,6 +2,7 @@
 #include "gui_file_manager.h"
 #include "lvgl/src/core/lv_obj_event_private.h"
 #include "gui_folder_actions.h"
+#include "../playlists/gui_playlist_target.h"
 #include "gui_image_view.h"
 #include "../../../library/browser/files/file_browser.h"
 #include "../../../library/browser/files/file_ops.h"
@@ -74,13 +75,8 @@ static file_op_kind_t own_op_kind;
 static char operation_destination[PATH_MAX];
 static char progress_last[PATH_MAX + 512];
 
-static void free_paths(char ** paths, int count) {
-    for (int i = 0; i < count; i++) free(paths[i]);
-    free(paths);
-}
-
 static void clear_clipboard(void) {
-    free_paths(clipboard, clipboard_count);
+    gui_playlist_paths_free(clipboard, clipboard_count);
     clipboard = NULL;
     clipboard_count = 0;
     update_clipboard_strip();
@@ -156,6 +152,24 @@ static void open_other_cb(const char * path) {
 
 /* ---- File operations ---- */
 
+static void report_operation_result(const file_op_status_t *status) {
+    if (status->storage_busy) {
+        show_error_toast(TR("Disconnect USB storage from the computer before changing files."));
+    } else if (status->stopped) {
+        show_info_toast(TR("Stopped"));
+    } else if (status->failed) {
+        char message[160];
+        snprintf(message, sizeof(message),
+                 TR_N("%u item could not be completed", "%u items could not be completed", status->failed),
+                 status->failed);
+        show_error_toast(message);
+    } else if (status->touched_library) {
+        show_info_toast(TR("Done. Update the music database to see the changes in your library."));
+    } else {
+        show_info_toast(TR("Done"));
+    }
+}
+
 static void progress_timer_cb(lv_timer_t * timer) {
     (void) timer;
     file_op_status_t status;
@@ -181,21 +195,7 @@ static void progress_timer_cb(lv_timer_t * timer) {
     file_browser_refresh_all();
     /* A plugin's operation replaced the result before this tick saw it. */
     if (!own) return;
-    if (status.storage_busy) {
-        show_error_toast(TR("Disconnect USB storage from the computer before changing files."));
-    } else if (status.stopped) {
-        show_info_toast(TR("Stopped"));
-    } else if (status.failed) {
-        char message[160];
-        snprintf(message, sizeof(message),
-                 TR_N("%u item could not be completed", "%u items could not be completed", status.failed),
-                 status.failed);
-        show_error_toast(message);
-    } else if (status.touched_library) {
-        show_info_toast(TR("Done. Update the music database to see the changes in your library."));
-    } else {
-        show_info_toast(TR("Done"));
-    }
+    report_operation_result(&status);
 }
 
 static void progress_cancel_cb(lv_event_t * e) {
@@ -211,10 +211,9 @@ static void progress_cancel_cb(lv_event_t * e) {
 /* Shows progress until the running operation ends, then reports it. */
 static void show_progress(void) {
     gui_popup_teardown(&progress_popup);
-    lv_obj_t * title;
-    build_titled_popup(&progress_popup, NULL, &title, &progress_body);
-    lv_label_set_text(title, own_op_kind == FILE_OP_COPY ? TR("Copying") :
-                            own_op_kind == FILE_OP_MOVE ? TR("Moving") : TR("Deleting"));
+    progress_body = build_text_popup(&progress_popup,
+        own_op_kind == FILE_OP_COPY ? TR("Copying") :
+        own_op_kind == FILE_OP_MOVE ? TR("Moving") : TR("Deleting"), "", NULL, NULL);
     add_popup_action_row(progress_popup.popup, TR("Stop"), accent_lv_color(), progress_cancel_cb, NULL);
     progress_last[0] = '\0';
     lv_label_set_text(progress_body, stopping ? TR("Stopping...") : TR("This may take a while"));
@@ -268,12 +267,10 @@ static void paste_confirm_cb(lv_event_t * e) {
 static void ask_paste(void) {
     if (!browser || !clipboard_count || file_browser_at_storage_list(browser)) return;
     gui_popup_teardown(&paste_popup);
-    lv_obj_t * title, * body;
-    build_titled_popup(&paste_popup, paste_close_cb, &title, &body);
-    lv_label_set_text(title, clipboard_kind == FILE_OP_MOVE ? TR("Move") : TR("Copy"));
     char friendly[FILE_BROWSER_FRIENDLY_PATH_MAX];
     file_browser_friendly_path(browser, friendly, sizeof(friendly));
-    lv_label_set_text(body, friendly);
+    build_text_popup(&paste_popup, clipboard_kind == FILE_OP_MOVE ? TR("Move") : TR("Copy"),
+                     friendly, paste_close_cb, NULL);
     add_popup_action_row(paste_popup.popup, TR("Paste here"), accent_lv_color(), paste_confirm_cb, NULL);
     add_popup_action_row(paste_popup.popup, TR("Cancel"), accent_lv_color(), paste_close_cb, NULL);
     gui_popup_show(&paste_popup);
@@ -281,6 +278,38 @@ static void ask_paste(void) {
 static void clipboard_paste_cb(lv_event_t * e) { (void)e; ask_paste(); }
 static void clipboard_cancel_cb(lv_event_t * e) { (void)e; clear_clipboard(); }
 static void clipboard_storage_cb(bool showing) { (void)showing; update_clipboard_strip(); }
+
+static void build_clipboard_strip(void) {
+    clipboard_strip = lv_obj_create(screen);
+    lv_obj_add_style(clipboard_strip, &pill_row_bg_style, 0);
+    lv_obj_set_width(clipboard_strip, LIST_ROW_WIDTH_WIDE);
+    lv_obj_set_height(clipboard_strip, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(clipboard_strip, BOARD_SCALE_PX(8), 0);
+    lv_obj_set_style_pad_row(clipboard_strip, BOARD_SCALE_PX(4), 0);
+    lv_obj_set_flex_flow(clipboard_strip, LV_FLEX_FLOW_COLUMN);
+    lv_obj_remove_flag(clipboard_strip, LV_OBJ_FLAG_SCROLLABLE);
+    clipboard_label = lv_label_create(clipboard_strip);
+    lv_obj_add_style(clipboard_label, &style_theme_text_muted, 0);
+    lv_obj_set_style_text_font(clipboard_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+    lv_obj_set_width(clipboard_label, lv_pct(100));
+    lv_label_set_long_mode(clipboard_label, LV_LABEL_LONG_DOT);
+    lv_obj_t * actions = lv_obj_create(clipboard_strip);
+    lv_obj_remove_style_all(actions);
+    lv_obj_set_size(actions, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(actions, BOARD_SCALE_PX(8), 0);
+    lv_obj_remove_flag(actions, LV_OBJ_FLAG_SCROLLABLE);
+    clipboard_paste = add_popup_action_row(actions, TR("Paste here"), accent_lv_color(), clipboard_paste_cb, NULL);
+    lv_obj_t * cancel = add_popup_action_row(actions, TR("Cancel"), accent_lv_color(), clipboard_cancel_cb, NULL);
+    lv_obj_t * buttons[] = {clipboard_paste, cancel};
+    for (unsigned i = 0; i < 2; i++) {
+        lv_obj_set_width(buttons[i], 0);
+        lv_obj_set_flex_grow(buttons[i], 1);
+        lv_obj_set_style_min_height(buttons[i], BOARD_MIN_TOUCH_PX, 0);
+        lv_obj_set_style_pad_all(buttons[i], BOARD_SCALE_PX(8), 0);
+        lv_obj_set_style_text_font(lv_obj_get_child(buttons[i], 0), gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+    }
+}
 
 static void update_clipboard_strip(void) {
     if (!screen || !browser) return;
@@ -290,35 +319,7 @@ static void update_clipboard_strip(void) {
         return;
     }
     if (!clipboard_strip) {
-        clipboard_strip = lv_obj_create(screen);
-        lv_obj_add_style(clipboard_strip, &pill_row_bg_style, 0);
-        lv_obj_set_width(clipboard_strip, LIST_ROW_WIDTH_WIDE);
-        lv_obj_set_height(clipboard_strip, LV_SIZE_CONTENT);
-        lv_obj_set_style_pad_all(clipboard_strip, BOARD_SCALE_PX(8), 0);
-        lv_obj_set_style_pad_row(clipboard_strip, BOARD_SCALE_PX(4), 0);
-        lv_obj_set_flex_flow(clipboard_strip, LV_FLEX_FLOW_COLUMN);
-        lv_obj_remove_flag(clipboard_strip, LV_OBJ_FLAG_SCROLLABLE);
-        clipboard_label = lv_label_create(clipboard_strip);
-        lv_obj_add_style(clipboard_label, &style_theme_text_muted, 0);
-        lv_obj_set_style_text_font(clipboard_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-        lv_obj_set_width(clipboard_label, lv_pct(100));
-        lv_label_set_long_mode(clipboard_label, LV_LABEL_LONG_DOT);
-        lv_obj_t * actions = lv_obj_create(clipboard_strip);
-        lv_obj_remove_style_all(actions);
-        lv_obj_set_size(actions, lv_pct(100), LV_SIZE_CONTENT);
-        lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
-        lv_obj_set_style_pad_column(actions, BOARD_SCALE_PX(8), 0);
-        lv_obj_remove_flag(actions, LV_OBJ_FLAG_SCROLLABLE);
-        clipboard_paste = add_popup_action_row(actions, TR("Paste here"), accent_lv_color(), clipboard_paste_cb, NULL);
-        lv_obj_t * cancel = add_popup_action_row(actions, TR("Cancel"), accent_lv_color(), clipboard_cancel_cb, NULL);
-        lv_obj_t * buttons[] = {clipboard_paste, cancel};
-        for (unsigned i = 0; i < 2; i++) {
-            lv_obj_set_width(buttons[i], 0);
-            lv_obj_set_flex_grow(buttons[i], 1);
-            lv_obj_set_style_min_height(buttons[i], BOARD_MIN_TOUCH_PX, 0);
-            lv_obj_set_style_pad_all(buttons[i], BOARD_SCALE_PX(8), 0);
-            lv_obj_set_style_text_font(lv_obj_get_child(buttons[i], 0), gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-        }
+        build_clipboard_strip();
     }
     lv_label_set_text_fmt(clipboard_label, TR("%s · %d"), clipboard_kind == FILE_OP_MOVE ? TR("Move") : TR("Copy"), clipboard_count);
     if (file_browser_at_storage_list(browser)) lv_obj_add_flag(clipboard_paste, LV_OBJ_FLAG_HIDDEN);
@@ -335,7 +336,7 @@ static bool selection_has_player_folder(void) {
     if (!file_browser_selected_paths(browser, &paths, &count)) return false;
     bool found = false;
     for (int i = 0; i < count && !found; i++) found = file_op_is_player_folder(paths[i], FILE_MANAGER_ROOT);
-    free_paths(paths, count);
+    gui_playlist_paths_free(paths, count);
     return found;
 }
 
@@ -350,7 +351,7 @@ static void confirm_cb(lv_event_t * e) {
     int count;
     if (!file_browser_selected_paths(browser, &paths, &count)) return;
     start_operation(FILE_OP_DELETE, paths, count, NULL);
-    free_paths(paths, count);
+    gui_playlist_paths_free(paths, count);
 }
 
 static void confirm_cancel_cb(lv_event_t * e) {
@@ -410,7 +411,7 @@ static void ask_rename(void) {
     int count;
     if (!file_browser_selected_paths(browser, &paths, &count)) return;
     snprintf(rename_path, sizeof(rename_path), "%s", paths[0]);
-    free_paths(paths, count);
+    gui_playlist_paths_free(paths, count);
     show_text_entry(TR("Rename"), name_of(rename_path), false, false, rename_done_cb, NULL);
 }
 
@@ -455,10 +456,7 @@ static void show_details(void) {
     if (n > 0 && (size_t)n < sizeof(text))
         snprintf(text + n, sizeof(text) - (size_t)n, "\n\n%s\n%s", TR("Modified"), modified);
     gui_popup_teardown(&details_popup);
-    lv_obj_t * title, * body;
-    build_titled_popup(&details_popup, details_close_cb, &title, &body);
-    lv_label_set_text(title, TR("Details"));
-    lv_label_set_text(body, text);
+    lv_obj_t * body = build_text_popup(&details_popup, TR("Details"), text, details_close_cb, NULL);
     lv_obj_set_style_text_align(body, LV_TEXT_ALIGN_LEFT, 0);
     add_popup_action_row(details_popup.popup, TR("Done"), accent_lv_color(), details_close_cb, NULL);
     popup_body_fit_content(details_popup.popup, body);
@@ -507,16 +505,13 @@ static void run_menu_action(enum menu_action action) {
     }
 }
 
-/* Action of each menu row, by row position (build_menu_popup() gives every
- * row the same callback data). */
 #define MENU_MAX_ROWS 16
-static enum menu_action menu_actions[MENU_MAX_ROWS];
 
 static void menu_row_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    uint32_t row = lv_obj_get_index(lv_event_get_current_target_obj(e));
+    enum menu_action action = (enum menu_action)(intptr_t)lv_event_get_user_data(e);
     gui_popup_hide(&menu_popup);
-    if (row < MENU_MAX_ROWS) run_menu_action(menu_actions[row]);
+    run_menu_action(action);
 }
 
 static void menu_backdrop_cb(lv_event_t * e) {
@@ -526,14 +521,29 @@ static void menu_backdrop_cb(lv_event_t * e) {
 
 static void add_menu_row(menu_popup_row_t * rows, int * count, const char * label, enum menu_action action) {
     rows[*count] = (menu_popup_row_t) {
-        .label = label, .cb = menu_row_cb,
+        .label = label, .cb = menu_row_cb, .user_data = (void *)(intptr_t)action,
         .destructive = action == MENU_DELETE, .cancel = action == MENU_CANCEL,
         .checkable = action == MENU_TOGGLE_HIDDEN,
         .checked = action == MENU_TOGGLE_HIDDEN && file_browser_shows_hidden(browser),
         .group_start = *count > 0 && (action == MENU_DELETE || action == MENU_SELECT_ALL ||
                                     action == MENU_CANCEL),
     };
-    menu_actions[(*count)++] = action;
+    (*count)++;
+}
+
+static void add_selection_menu_rows(menu_popup_row_t *rows, int *count) {
+    unsigned selected = file_browser_selected_count(browser);
+    if (selected) {
+        add_menu_row(rows, count, TR("Copy"), MENU_COPY);
+        add_menu_row(rows, count, TR("Move"), MENU_MOVE);
+        if (selected == 1) {
+            add_menu_row(rows, count, TR("Rename"), MENU_RENAME);
+            add_menu_row(rows, count, TR("Details"), MENU_DETAILS);
+        }
+        add_menu_row(rows, count, TR("Delete"), MENU_DELETE);
+    }
+    add_menu_row(rows, count, TR("Select all"), MENU_SELECT_ALL);
+    add_menu_row(rows, count, TR("Done"), MENU_DONE);
 }
 
 /* The rows depend on the current state, so the menu is rebuilt each time. */
@@ -543,18 +553,7 @@ static void menu_button_cb(lv_event_t * e) {
     menu_popup_row_t rows[MENU_MAX_ROWS];
     int count = 0;
     if (file_browser_is_selecting(browser)) {
-        unsigned selected = file_browser_selected_count(browser);
-        if (selected) {
-            add_menu_row(rows, &count, TR("Copy"), MENU_COPY);
-            add_menu_row(rows, &count, TR("Move"), MENU_MOVE);
-            if (selected == 1) {
-                add_menu_row(rows, &count, TR("Rename"), MENU_RENAME);
-                add_menu_row(rows, &count, TR("Details"), MENU_DETAILS);
-            }
-            add_menu_row(rows, &count, TR("Delete"), MENU_DELETE);
-        }
-        add_menu_row(rows, &count, TR("Select all"), MENU_SELECT_ALL);
-        add_menu_row(rows, &count, TR("Done"), MENU_DONE);
+        add_selection_menu_rows(rows, &count);
     } else if (file_browser_at_storage_list(browser)) {
         /* Storages are not files: nothing to paste into, select or create. */
         add_menu_row(rows, &count, TR("Hidden files"),
@@ -594,7 +593,7 @@ static void selection_title_cb(lv_event_t * e) {
 
 /* ---- Screen ---- */
 
-/* Share back-swipe behavior: dismiss the page picker or selection mode,
+/* Share back-swipe behavior: dismiss selection mode,
  * then step up a folder, and leave File Manager at its root. */
 static void back_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;

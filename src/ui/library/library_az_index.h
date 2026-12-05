@@ -40,6 +40,8 @@ void library_az_index_reset_bindings(void);
 /* The letter bubble of an A-Z strip: hidden, centred in `parent`; `*label` is its text. */
 lv_obj_t * library_az_index_bubble_create(lv_obj_t * parent, lv_obj_t ** label);
 lv_obj_t * library_az_index_strip_for_screen(lv_obj_t * screen);
+/* Keep the owning list's scrollbar policy in sync with index visibility. */
+void library_az_index_set_strip_visible(lv_obj_t * strip, bool visible);
 bool library_az_index_overlay_visible(void);
 void library_az_index_resume_timer(void);
 void library_az_index_reset_drag(void);

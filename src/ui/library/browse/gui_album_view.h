@@ -24,6 +24,12 @@ typedef struct {
 
 /* Builds the page header as the last child of `list`. The cover stays hidden until shown. */
 void gui_album_view_build(gui_album_view_t * v, lv_obj_t * list, const gui_album_view_params_t * p);
+/* The chip row under a page's art (album and artist pages): one line, wrapping
+ * only on a narrow panel, and one chip tall while empty so chips that arrive
+ * later do not move the page. */
+lv_obj_t * gui_album_view_chip_row(lv_obj_t * parent, int32_t width);
+/* One chip in `row`; *label_out (optional) gets its label for later updates. */
+lv_obj_t * gui_album_view_chip(lv_obj_t * row, const char * text, lv_obj_t ** label_out);
 /* Replaces the chips; empty text and !hires leave that chip out. */
 void gui_album_view_set_chips(gui_album_view_t * v, const char * format, bool hires, const char * total);
 /* "H hr M min" or "M min" for a total of `seconds`; empty when there is no time. */
@@ -50,5 +56,3 @@ void gui_album_view_decorate_row(lv_obj_t * row, int number, int num_w, int seco
 void gui_album_view_row_set_duration(lv_obj_t * row, unsigned seconds);
 void gui_album_view_decorate_compact_row(lv_obj_t * row, int number, int num_w, int seconds);
 void gui_album_view_clear_compact_row(lv_obj_t * row);
-/* The quality badge at the right end of a track row. */
-void gui_album_view_row_badge(lv_obj_t * row, const char * asset);

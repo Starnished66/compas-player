@@ -1054,7 +1054,7 @@ static lv_obj_t * build_eq_band_options_screen(void) {
     lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_gap(content, BOARD_SCALE_PY(16), 0);
     lv_obj_set_scroll_dir(content, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(content, LV_SCROLLBAR_MODE_AUTO);
+    screen_builders_configure_scrollbar(content);
     /* Keep the last action clear of the bottom swipe gesture area. */
     lv_obj_set_style_pad_bottom(content, BOARD_SCALE_PY(64), 0);
     eq_type_menu = add_pill_option_menu_row(content, TR("Filter type"),
@@ -1089,7 +1089,7 @@ static lv_obj_t * build_crossfeed_screen(void) {
     lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_gap(content, BOARD_SCALE_PY(16), 0);
     lv_obj_set_scroll_dir(content, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(content, LV_SCROLLBAR_MODE_AUTO);
+    screen_builders_configure_scrollbar(content);
     lv_obj_set_style_pad_bottom(content, BOARD_SCALE_PY(64), 0);
     lv_obj_t * crossfeed = eq_make_fill_card(content, EQ_FIELD_CROSSFEED, TR("Crossfeed"), &eq_crossfeed_value_label, &eq_crossfeed_slider, 0, 100);
     eq_crossfeed_angle_menu = add_pill_option_menu_row(content, TR("Crossfeed angle"),
@@ -1169,6 +1169,7 @@ static lv_obj_t * build_eq_screen(void) {
     lv_obj_set_style_border_width(content, 0, 0);
     lv_obj_set_style_pad_all(content, 0, 0);
     lv_obj_set_scroll_dir(content, LV_DIR_VER);
+    screen_builders_configure_scrollbar(content);
     lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(content, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_gap(content, GUI_ROW_GAP, 0);

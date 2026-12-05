@@ -8,6 +8,7 @@
 #include "../../input/gesture_detector.h"
 #include "player_layout_internal.h"
 #include "player_layout_builtin.h"
+#include "../../widgets/controls/star_rating.h"
 
 static lv_obj_t * create_cover_card(lv_obj_t * scr) {
     /* Cover card (clipped, crisp, unblurred) */
@@ -46,11 +47,7 @@ static lv_obj_t * create_cover_card(lv_obj_t * scr) {
     lv_obj_set_pos(fav_circle, player_s(296), player_s(296)); /* 352-44-12=296 from each edge */
     lv_obj_set_size(fav_circle, player_s(44), player_s(44));
 #endif
-    lv_obj_set_style_radius(fav_circle, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(fav_circle, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(fav_circle, LV_OPA_40, 0);
-    lv_obj_add_style(fav_circle, gui_theme_accent_outline_style(), 0);
-    lv_obj_remove_flag(fav_circle, LV_OBJ_FLAG_SCROLLABLE);
+    star_rating_style_circle(fav_circle);
 
     lv_obj_t * fav_icon = lv_image_create(fav_circle);
     lv_obj_set_name_static(fav_icon, "favorite_icon");

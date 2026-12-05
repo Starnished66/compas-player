@@ -2,6 +2,7 @@
 #include "gui_album_facts.h"
 #include "gui_album_cover.h"
 #include "../../widgets/controls/star_rating.h"
+#include "../../widgets/controls/gui_rating_popup.h"
 #include "../../../library/metadata/db/album_rating.h"
 #include "../library_thumbnails.h"
 #include "../../text/i18n/i18n.h"
@@ -37,6 +38,12 @@ static int displayed_rating(void) {
     return pending_rating >= 0 ? pending_rating : gui_album_facts_rating(A.key);
 }
 
+static void rating_clicked(int stars, void *data) {
+    (void)stars;
+    (void)data;
+    gui_rating_popup_open(TR("Rate album"), displayed_rating(), rating_changed, NULL);
+}
+
 bool gui_album_header_rating(const char *artist, const char *album, int *stars) {
     if (!rating_control || lv_obj_get_screen(rating_control) != lv_screen_active() ||
         strcmp(artist, rating_artist) || strcmp(album, rating_album)) return false;
@@ -54,15 +61,12 @@ static void build_rating(const gui_album_header_params_t *p) {
     }
     snprintf(rating_artist, sizeof(rating_artist), "%s", p->album_artist ? p->album_artist : "");
     snprintf(rating_album, sizeof(rating_album), "%s", p->album ? p->album : "");
-    int px = lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT));
-    rating_control = star_rating_create(A.view.info, px, false);
+    rating_control = star_rating_create_on_cover(lv_obj_get_parent(A.view.cover_img), A.view.cover_px);
     if (!rating_control) return;
-    lv_obj_add_style(A.view.info, &style_theme_text_primary, 0);
-    lv_obj_move_to_index(rating_control, rating_artist[0] ? 2 : 1);
     star_rating_set(rating_control, displayed_rating());
     char key[ALBUM_RATING_KEY_SIZE];
     if (album_rating_key(rating_artist, rating_album, key, sizeof(key)))
-        star_rating_set_on_change(rating_control, rating_changed, NULL);
+        star_rating_set_on_change(rating_control, rating_clicked, NULL);
 }
 
 static void load_record(void) {
@@ -83,9 +87,8 @@ static int widest_track_number(void) {
 
 /* Hides a chip whose data is not known; never shows a partial total. The chips
  * are only rebuilt when what they show changes, so a probe result that adds no
- * chip costs nothing. The column's height needs no measuring: it is content
- * sized with the cover as its minimum (see gui_album_header_build()), so LVGL's
- * normal layout pass grows it when wrapping chips need more room. */
+ * chip costs nothing. The chip row keeps its height while empty (see
+ * gui_album_view_build()), so chips arriving later do not move the page. */
 static bool update_chips(void) {
     if (!A.view.chips) return false;
     char format[sizeof(A.chip_format)] = "", total_text[sizeof(A.chip_total)] = "";
