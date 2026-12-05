@@ -85,12 +85,23 @@ static void md5_hex(const char * data, size_t len, char out_hex[33]) {
 
 /* Generates random alphanumeric salt for Subsonic token generation. */
 static void random_salt(char * out, size_t out_size) {
-    static bool seeded = false;
-    if (!seeded) { srand((unsigned int) time(NULL)); seeded = true; }
-
+    if (out_size == 0) return;
     static const char alphabet[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     size_t n = out_size - 1;
-    for (size_t i = 0; i < n; i++) out[i] = alphabet[rand() % (sizeof(alphabet) - 1)];
+    FILE * random = fopen("/dev/urandom", "rb");
+    size_t got = random ? fread(out, 1, n, random) : 0;
+    if (random) fclose(random);
+    for (size_t i = 0; i < got; i++) out[i] = alphabet[(unsigned char) out[i] % (sizeof(alphabet) - 1)];
+    if (got < n) {
+        /* Keep fallback state private; do not reseed another module's RNG. */
+        static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+        static bool seeded = false;
+        static unsigned int seed;
+        pthread_mutex_lock(&mutex);
+        if (!seeded) { seed = (unsigned int) time(NULL); seeded = true; }
+        for (size_t i = got; i < n; i++) out[i] = alphabet[rand_r(&seed) % (sizeof(alphabet) - 1)];
+        pthread_mutex_unlock(&mutex);
+    }
     out[n] = '\0';
 }
 
