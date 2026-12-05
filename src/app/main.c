@@ -195,15 +195,21 @@ static char * crash_put_i(char * p, char * end, int v) {
     return crash_put_u(p, end, (unsigned long) v);
 }
 
-static char * crash_put_hex8(char * p, char * end, unsigned long v) {
+static char * crash_put_hex(char * p, char * end, unsigned long v, int width) {
     const char * digits = "0123456789abcdef";
-    char tmp[8];
-    for (int i = 7; i >= 0; i--) {
-        tmp[i] = digits[v & 0xful];
+    char tmp[2 * sizeof(unsigned long)];
+    int n = 0;
+    do {
+        tmp[n++] = digits[v & 0xful];
         v >>= 4;
-    }
-    for (int i = 0; i < 8 && p < end; i++) *p++ = tmp[i];
+    } while (v);
+    while (n < width && n < (int) sizeof(tmp)) tmp[n++] = '0';
+    while (n > 0 && p < end) *p++ = tmp[--n];
     return p;
+}
+
+static char * crash_put_hex8(char * p, char * end, unsigned long v) {
+    return crash_put_hex(p, end, v, 8);
 }
 
 static void crash_write_all(int fd, const char * buf, size_t len) {
@@ -303,25 +309,49 @@ static void crash_diag_handler(int sig, siginfo_t * info, void * ucontext_v) {
         unsigned long a0 = (unsigned long) uc->uc_mcontext.gregs[4];
         unsigned long a1 = (unsigned long) uc->uc_mcontext.gregs[5];
         char buf[256];
-        int len = snprintf(buf, sizeof(buf),
-            "[pid=%ld] *** CRASH sig=%d fault_addr=%p pc=%08lx ra=%08lx sp=%08lx a0=%08lx a1=%08lx ***\n",
-            (long) getpid(), sig, info ? info->si_addr : NULL, pc, ra, sp, a0, a1);
-        if (len > 0) { ssize_t r = write(fd, buf, (size_t) len); (void) r; }
+        char * p = buf;
+        char * end = buf + sizeof(buf) - 1;
+        unsigned long pid = (unsigned long) getpid();
+        p = crash_put(p, end, "[pid=");
+        p = crash_put_u(p, end, pid);
+        p = crash_put(p, end, "] *** CRASH sig=");
+        p = crash_put_i(p, end, sig);
+        p = crash_put(p, end, " fault_addr=");
+        unsigned long fault_addr = info ? (unsigned long) info->si_addr : 0;
+        /* Match the target musl %p spelling, including bare 0 for NULL. */
+        if (fault_addr) p = crash_put(p, end, "0x");
+        p = crash_put_hex(p, end, fault_addr, 1);
+        p = crash_put(p, end, " pc=");
+        p = crash_put_hex8(p, end, pc);
+        p = crash_put(p, end, " ra=");
+        p = crash_put_hex8(p, end, ra);
+        p = crash_put(p, end, " sp=");
+        p = crash_put_hex8(p, end, sp);
+        p = crash_put(p, end, " a0=");
+        p = crash_put_hex8(p, end, a0);
+        p = crash_put(p, end, " a1=");
+        p = crash_put_hex8(p, end, a1);
+        p = crash_put(p, end, " ***\n");
+        crash_write_all(fd, buf, (size_t) (p - buf));
         if (g_scan_last_path[0]) {
-            len = snprintf(buf, sizeof(buf), "[pid=%ld]   scan_last_path = %s\n",
-                            (long) getpid(), g_scan_last_path);
-            if (len > 0) {
-                /* snprintf returns the required length even when truncated. */
-                size_t written = (size_t) len < sizeof(buf) ? (size_t) len : sizeof(buf) - 1;
-                ssize_t r = write(fd, buf, written); (void) r;
-            }
+            p = crash_put(buf, end, "[pid=");
+            p = crash_put_u(p, end, pid);
+            p = crash_put(p, end, "]   scan_last_path = ");
+            p = crash_put(p, end, g_scan_last_path);
+            p = crash_put(p, end, "\n");
+            crash_write_all(fd, buf, (size_t) (p - buf));
         }
         for (unsigned long addr = sp; addr < sp + 2048 && addr >= sp; addr += 4) {
             unsigned long word = *(unsigned long *) addr;
             if (word >= 0x400000UL && word < 0x9d0000UL) {
-                len = snprintf(buf, sizeof(buf), "[pid=%ld]   stack[+%04lx] = %08lx\n",
-                                (long) getpid(), addr - sp, word);
-                if (len > 0) { ssize_t r = write(fd, buf, (size_t) len); (void) r; }
+                p = crash_put(buf, end, "[pid=");
+                p = crash_put_u(p, end, pid);
+                p = crash_put(p, end, "]   stack[+");
+                p = crash_put_hex(p, end, addr - sp, 4);
+                p = crash_put(p, end, "] = ");
+                p = crash_put_hex8(p, end, word);
+                p = crash_put(p, end, "\n");
+                crash_write_all(fd, buf, (size_t) (p - buf));
             }
         }
         fsync(fd);
