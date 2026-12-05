@@ -2,6 +2,8 @@
 #include "app_registry.h"
 #include "../../network/store/plugins/store_common.h"
 
+#include "../../library/artwork/support/library_endian.h"
+#include <libgen.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -58,5 +60,5 @@ bool app_approval_grant(const char * file, const char * id, const char * sha256)
     ok = (fclose(out) == 0) && ok;
     if (ok) ok = rename(tmp, file) == 0;
     if (!ok) (void) remove(tmp);
-    return ok;
+    return ok && library_fsync_dir(dirname(tmp));
 }
