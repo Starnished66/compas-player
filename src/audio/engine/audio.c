@@ -2725,9 +2725,6 @@ static void * audio_thread_func(void * arg) {
     };
     playback_session_t * s = &session;
 
-    s->buf_cur = malloc((size_t) MAX_CHUNK_FRAMES * MAX_CHANNELS * sizeof(int16_t));
-    s->buf_next = malloc((size_t) MAX_CHUNK_FRAMES * MAX_CHANNELS * sizeof(int16_t));
-    s->buf_out = malloc((size_t) MAX_CHUNK_FRAMES * MAX_CHANNELS * sizeof(int16_t));
 #ifndef HOST_BUILD
     /* File-scope statics so the eligibility gates can verify allocation.
      * A missing primary buffer disables all wide playback; missing optional
@@ -2752,6 +2749,22 @@ static void * audio_thread_func(void * arg) {
         s->tempo_finished = false;
         startup_request_t req;
         session_wait_for_request(s, &req);
+        /* Allocate for a request so failure reaches the UI through fail_startup,
+         * and a later request can retry without losing the worker. */
+        if (!s->buf_cur) {
+            s->buf_cur = malloc((size_t) MAX_CHUNK_FRAMES * MAX_CHANNELS * sizeof(int16_t));
+            s->buf_next = malloc((size_t) MAX_CHUNK_FRAMES * MAX_CHANNELS * sizeof(int16_t));
+            s->buf_out = malloc((size_t) MAX_CHUNK_FRAMES * MAX_CHANNELS * sizeof(int16_t));
+            if (!s->buf_cur || !s->buf_next || !s->buf_out) {
+                fprintf(stderr, "audio: playback buffer allocation failed\n");
+                free(s->buf_cur);
+                free(s->buf_next);
+                free(s->buf_out);
+                s->buf_cur = s->buf_next = s->buf_out = NULL;
+                fail_startup(s->cur_generation, AUDIO_ERROR_OUTPUT_FAILED);
+                continue;
+            }
+        }
         if (!session_start_track(s, &req)) continue;
 
         session_play_track(s);
