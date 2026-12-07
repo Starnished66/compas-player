@@ -46,6 +46,9 @@ bool bt_control_dac_route_stop(void);
 
 bool bt_control_is_powered(void);
 
+/* One device query; blocking, call from a worker. Empty on failure. */
+void bt_control_get_device_name(const char *mac, char *out, size_t size);
+
 /* Developer Options "Enable debug logging": records an HCI capture with btmon
  * to .logs/bluetooth.snoop on the SD card (opens in Wireshark). No-op on the
  * simulator or when btmon is missing. */

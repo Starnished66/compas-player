@@ -8,6 +8,7 @@
 #include "../bindings/ui/plugin_info_bindings.h"
 #include "../bindings/library/plugin_library_bindings.h"
 #include "../bindings/audio/plugin_equalizer_bindings.h"
+#include "../bindings/io/plugin_headset_bindings.h"
 #include "../bindings/io/plugin_http_bindings.h"
 #include "../bindings/ui/plugin_text_view_bindings.h"
 #include "../bindings/io/plugin_archive_bindings.h"
@@ -170,6 +171,7 @@ static void register_plugin_api(lua_State * L) {
     plugin_lib_add(L, plugin_files_funcs);
     plugin_lib_add(L, plugin_playback_funcs);
     plugin_lib_add(L, plugin_soundstage_funcs);
+    plugin_lib_add(L, plugin_headset_funcs);
     plugin_lib_add(L, plugin_ui_funcs);
     plugin_lib_add(L, plugin_registries_funcs);
     plugin_lib_add(L, plugin_list_screens_funcs);
@@ -193,10 +195,12 @@ bool failed_load_owner_matches(lua_State * owner, lua_State * L) {
 }
 
 static void discard_failed_plugin_resources(lua_State * L, bool aborted) {
+    plugin_settings_handles_clear_owner(L);
     if (failed_load_owner_matches(button_lock_owner, L)) {
         button_lock_owner = NULL;
         hw_buttons_set_button_lock_enabled(false);
     }
+    plugin_headset_clear_owner(L);
     plugin_instance_t * failed_inst = plugin_instance_for_state(L);
     plugin_player_actions_clear_owner(L, failed_inst && failed_inst->defined ? failed_inst->id : NULL, aborted);
     if (failed_load_owner_matches(plugin_order_editor_callback.L, L)) {
@@ -554,6 +558,7 @@ static void deinit_diag(const char * step) {
  * PLUGIN_THEME_OVERRIDE_ROOT on disk -- that is exactly the icon-override
  * state a reload exists to re-read, not something to clear. */
 void plugin_manager_deinit(void) {
+    plugin_settings_handles_clear_owner(NULL);
     remote_track_stream_cancel_all();
     for (int i = 0; i < PLUGIN_MAX_FILES; i++)
         if (plugin_instances[i].L) remote_track_stream_cancel_owner((uintptr_t) plugin_instances[i].L);
@@ -564,6 +569,8 @@ void plugin_manager_deinit(void) {
     /* Layout events can be queued while plugin Lua states are being closed. */
     for (int i = 0; i < plugin_instance_count; i++)
         if (plugin_instances[i].defined) player_layouts_clear_plugin_owner(plugin_instances[i].id);
+    for (int i = 0; i < plugin_instance_count; i++)
+        plugin_headset_clear_owner(plugin_instances[i].L);
     plugin_player_actions_clear_all();
     assets_release_overrides(NULL); /* enabled plugins re-claim when their top-level code reruns */
     plugin_unref(plugin_order_editor_callback.L, plugin_order_editor_callback.callback_ref);

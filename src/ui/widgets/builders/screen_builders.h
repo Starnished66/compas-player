@@ -471,6 +471,7 @@ static inline int32_t pill_row_default_width(void) { return ui_list_row_width();
  * and slider fill the rest of the card), so this isn't hardcoded. See this
  * file's own top-of-block comment for why icon_path is a raw filesystem
  * path, not a theme2-relative one. */
+lv_obj_t * plugin_icon_create(lv_obj_t * parent, const char * icon_path, int32_t icon_px);
 void pill_row_apply_icon(lv_obj_t * row, lv_obj_t * label, const char * icon_path, int32_t icon_px,
                           lv_align_t align, int32_t x, int32_t y);
 

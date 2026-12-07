@@ -63,6 +63,9 @@
  * system_screen() sizes its own static items[] array off this. */
 #define PLUGIN_MAX_SYSTEM_LIST_ITEMS 8
 
+/* Rows on Home > Wireless > Bluetooth. */
+#define PLUGIN_MAX_BLUETOOTH_LIST_ITEMS 8
+
 /* Same shape as the other native list targets, for the player screen's
  * three-dot menu. The six built-in actions plus these rows fit the popup's
  * existing vertical scroll area. */
@@ -107,6 +110,7 @@
 /* Row type tags, passed as plain ints across the gui.c/plugin_list_screens.c
  * boundary (parallel-array style, matching every other plugin.* bridge in
  * this codebase -- no shared struct type needed across the two headers). */
+#define PLUGIN_SETTINGS_ROW_TEXT   3 /* non-interactive text */
 #define PLUGIN_SETTINGS_ROW_TAP    0 /* plain tap row -- on_select(), no args */
 #define PLUGIN_SETTINGS_ROW_TOGGLE 1 /* on/off switch -- on_change(new_value: bool) */
 #define PLUGIN_SETTINGS_ROW_SLIDER 2 /* on_change(new_value: number), fires on release only */
@@ -341,6 +345,13 @@ int plugin_manager_get_system_list_item_count(void);
 const char * plugin_manager_get_system_list_item_label(int index);
 void plugin_manager_system_list_item_clicked(int index);
 void plugin_manager_get_system_list_item_options(int index, const char ** out_icon, int32_t * out_height,
+                                                  int32_t * out_width, const char ** out_text_size);
+
+/* plugin.register_list_item("bluetooth", ...) */
+int plugin_manager_get_bluetooth_list_item_count(void);
+const char * plugin_manager_get_bluetooth_list_item_label(int index);
+void plugin_manager_bluetooth_list_item_clicked(int index);
+void plugin_manager_get_bluetooth_list_item_options(int index, const char ** out_icon, int32_t * out_height,
                                                   int32_t * out_width, const char ** out_text_size);
 
 /* Same shape again, for plugin.register_list_item("more", ...) -- gui_settings.c's

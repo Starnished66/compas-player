@@ -1,6 +1,7 @@
 #include "../application/gui.h"
 #include "../text/i18n/i18n.h"
 #include "gui_network.h"
+#include "../../plugins/manager/plugin_manager.h"
 #include "../widgets/builders/screen_builders.h"
 #include "../../network/bluetooth/control/bt_pairing_agent.h"
 #include "../../network/bluetooth/reconnect/bluetooth_reconnect.h"
@@ -110,7 +111,24 @@ void gui_network_bt_output_snapshot_ready(void) {
  * sleep to add, unlike the Wi-Fi scan thread. */
 
 static lv_obj_t * bt_list;
+static uint32_t bt_plugin_generation;
 
+static void bt_plugin_row_clicked(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED ||
+        bt_plugin_generation != plugin_manager_get_list_registry_generation()) return;
+    plugin_manager_bluetooth_list_item_clicked((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void add_bt_plugin_rows(void) {
+    pill_list_item_t rows[PLUGIN_MAX_BLUETOOTH_LIST_ITEMS];
+    int count = append_plugin_list_rows(rows, 0, PLUGIN_MAX_BLUETOOTH_LIST_ITEMS,
+        plugin_manager_get_bluetooth_list_item_count, plugin_manager_get_bluetooth_list_item_label,
+        plugin_manager_get_bluetooth_list_item_options, bt_plugin_row_clicked);
+    bt_plugin_generation = plugin_manager_get_list_registry_generation();
+    if (!count) return;
+    add_section_header(bt_list, TR("Plugins"));
+    add_pill_list_rows(bt_list, rows, count);
+}
 
 static pthread_t bt_connect_thread;
 static bool bt_connect_active = false;
@@ -895,6 +913,8 @@ static uint64_t bt_sig_add_str(uint64_t h, const char * s) {
  * left alone. Any input of add_bt_device_row() or the section layout belongs here. */
 static uint64_t bt_screen_signature(bool powered) {
     uint64_t h = 14695981039346656037ULL;
+    uint32_t generation = plugin_manager_get_list_registry_generation();
+    h = bt_sig_add(h, &generation, sizeof(generation));
     int32_t row_h = ui_list_row_height();
     const lv_font_t * fonts[2] = {gui_theme_font(GUI_FONT_ROLE_BODY), gui_theme_font(GUI_FONT_ROLE_SUBTEXT)};
     h = bt_sig_add(h, &powered, sizeof(powered));
@@ -993,6 +1013,7 @@ void populate_bt_screen(void) {
     add_pill_toggle_row(bt_list, TR("Bluetooth"), powered, quick_drawer_bt_event_cb);
 
     if (!powered) {
+        add_bt_plugin_rows();
         build_list_message(bt_list, TR("Bluetooth is off"), TR("Turn on Bluetooth to see paired and nearby devices."));
         goto finish;
     }
@@ -1000,6 +1021,7 @@ void populate_bt_screen(void) {
     add_pill_chevron_row(bt_list, TR("Bluetooth DAC"), bt_dac_settings_row_cb);
     add_pill_chevron_row(bt_list, TR("Advanced"), bt_advanced_settings_row_cb);
 
+    add_bt_plugin_rows();
     add_section_header(bt_list, TR("Paired devices"));
     if (add_bt_device_section(true) == 0 && bt_paired_snapshot_loaded) {
         build_list_message(bt_list, TR("No paired devices"), TR("Previously connected accessories will appear here."));

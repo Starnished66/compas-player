@@ -84,6 +84,8 @@ typedef struct {
     /* Set before lua_close() on a failed load so __gc finalizers cannot
      * republish native plugin resources during teardown. */
     bool disposing;
+    bool headset_active;
+    int headset_backend;
     /* Set when a plugin call blew past the hard time budget and was
      * longjmp-aborted (see plugin_call()). Its lua_State is then left frozen
      * mid-execution and must never be run again. */
@@ -117,7 +119,7 @@ bool plugin_call_report(lua_State * L, int nargs, bool user_action, const char *
 
 /* Registries for plugin.register_list_item(list_id, ...) -- native screens
  * (books, music, settings, display, playback, music_audio, music_controls,
- * music_timers, music_library, power, system, player) append their plugin rows
+ * music_timers, music_library, power, system, bluetooth, player) append their plugin rows
  * after built-in items. Storage is organized into a shared 2D array indexed
  * by target descriptor, while enforcing each target's individual max_items. */
 typedef enum {
@@ -132,6 +134,7 @@ typedef enum {
     PLUGIN_LIST_TARGET_MUSIC_LIBRARY,
     PLUGIN_LIST_TARGET_POWER,
     PLUGIN_LIST_TARGET_SYSTEM,
+    PLUGIN_LIST_TARGET_BLUETOOTH,
     PLUGIN_LIST_TARGET_PLAYER,
     PLUGIN_LIST_TARGET_MORE,
     PLUGIN_LIST_TARGET_COUNT
@@ -171,6 +174,8 @@ typedef struct {
     int hold_ref; /* options.on_hold, or LUA_NOREF */
     lua_Integer handle; /* show_list()'s return value for the list now in this slot */
 } plugin_list_callback_t;
+
+void plugin_settings_handles_clear_owner(lua_State * L);
 
 /* Per-(pool slot, row) Lua callback ref storage for plugin.show_settings_list()
  * -- a settings-list screen carries per-row toggle/slider state that

@@ -1,5 +1,6 @@
 #include "gui_plugins.h"
 #include "plugin_control_dashboard.h"
+#include "plugin_status.h"
 #include "../text/i18n/i18n.h"
 #include "../application/gui.h"
 #include "../library/browse/gui_file_manager.h"
@@ -1123,6 +1124,16 @@ static lv_obj_t * plugin_settings_list_lists[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SI
  * may rewrite the label's displayed text, which must not affect update lookup. */
 static char * plugin_settings_list_titles[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE];
 static int plugin_settings_list_pool_next = 0;
+static bool plugin_settings_status_enabled[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE];
+static plugin_status_options_t plugin_settings_status_options[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE];
+static plugin_status_view_t * plugin_settings_status_views[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE];
+static lv_obj_t * plugin_settings_row_objects[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE][PLUGIN_SETTINGS_LIST_MAX_ROWS];
+
+bool gui_plugin_settings_is_top(int slot) {
+    return slot >= 0 && slot < PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE &&
+           gui_navigation_is_top(plugin_settings_list_screens[slot]);
+}
+
 static bool plugin_settings_list_preview_enabled[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE];
 static gui_lock_screen_options_t plugin_settings_list_previews[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE];
 static bool plugin_settings_list_dashboard_enabled[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE];
@@ -1214,7 +1225,9 @@ static void plugin_settings_toggle_row_click_cb(lv_event_t * e) {
      * toggle row already uses (e.g. dlna_toggle_cb() -> populate_dlna_screen()),
      * rather than reaching into the row's own image object to swap it in
      * place. */
-    populate_plugin_settings_list_screen(slot);
+    if (plugin_settings_status_enabled[slot])
+        gui_pill_toggle_row_set_checked(plugin_settings_row_objects[slot][row], st->toggle_value);
+    else populate_plugin_settings_list_screen(slot);
 }
 
 /* Same VALUE_CHANGED-updates-live/RELEASED-notifies-Lua split as every
@@ -1250,92 +1263,117 @@ static void plugin_settings_dashboard_value_cb(int slot, int row, int value) {
     plugin_manager_settings_list_slid(slot, row, value);
 }
 
-/* Rebuilds pool slot `slot` from plugin_settings_list_row_state[slot][] --
- * shared by gui_plugin_show_settings_list() (initial build) and
- * plugin_settings_toggle_row_click_cb() (rebuild after a toggle flips). */
-static void populate_plugin_settings_list_screen(int slot) {
-    for (int i = 0; i < plugin_settings_list_slider_card_count[slot]; i++) {
-        unregister_swipe_dead_zone(plugin_settings_list_slider_cards[slot][i]);
+static void clear_plugin_settings_rows(int slot) {
+    lv_obj_t * list = plugin_settings_list_lists[slot];
+    if (plugin_settings_status_enabled[slot] && plugin_settings_status_views[slot]) {
+        /* Keep the status widgets even when ordinary rows change shape. */
+        while (lv_obj_get_child_count(list) > 1) lv_obj_delete(lv_obj_get_child(list, -1));
+    } else {
+        lv_obj_clean(list);
+        plugin_settings_status_views[slot] = NULL;
+        if (plugin_settings_status_enabled[slot])
+            plugin_settings_status_views[slot] = plugin_status_build(list, slot);
     }
-    plugin_settings_list_slider_card_count[slot] = 0;
+    memset(plugin_settings_row_objects[slot], 0, sizeof(plugin_settings_row_objects[slot]));
+    if (plugin_settings_status_enabled[slot])
+        plugin_status_update(plugin_settings_status_views[slot], &plugin_settings_status_options[slot]);
+}
 
+static bool build_plugin_settings_dashboard(int slot) {
+    plugin_control_dashboard_row_t rows[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    int count = plugin_settings_list_row_state_count[slot];
+    for (int i = 0; i < count; i++) {
+        plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][i];
+        rows[i].type = st->type;
+        rows[i].label = st->label;
+        rows[i].toggle_value = st->toggle_value;
+        rows[i].slider_min = st->slider_min;
+        rows[i].slider_max = st->slider_max;
+        rows[i].slider_value = st->slider_value;
+        rows[i].icon_path = st->icon_path[0] ? st->icon_path : NULL;
+        rows[i].detail = NULL;
+    }
+    plugin_control_dashboard_callbacks_t callbacks = {
+        .tap = plugin_manager_settings_list_row_selected,
+        .value = plugin_settings_dashboard_value_cb
+    };
+    return plugin_control_dashboard_build(plugin_settings_list_lists[slot], rows, count, slot,
+            &plugin_settings_list_dashboard_options[slot], &callbacks);
+}
+
+static void build_plugin_settings_slider(int slot, int row) {
+    plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][row];
+    lv_obj_t * card = add_pill_slider_row(plugin_settings_list_lists[slot], st->label,
+        st->slider_min, st->slider_max, st->slider_value, plugin_settings_slider_event_cb,
+        pack_plugin_settings_slot_row(slot, row), st->icon_path[0] ? st->icon_path : NULL,
+        st->text_size[0] ? st->text_size : NULL);
+    lv_obj_set_width(card, pill_row_clamp_width(st->row_width > 0 ? st->row_width : pill_row_default_width()));
+    if (plugin_settings_list_slider_card_count[slot] < PLUGIN_SETTINGS_LIST_MAX_SLIDERS)
+        plugin_settings_list_slider_cards[slot][plugin_settings_list_slider_card_count[slot]++] = card;
+}
+
+static void build_plugin_settings_row(int slot, int row) {
+    plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][row];
+    if (st->type == PLUGIN_SETTINGS_ROW_SLIDER) {
+        build_plugin_settings_slider(slot, row);
+        return;
+    }
+    lv_obj_t * list = plugin_settings_list_lists[slot];
+    bool toggle = st->type == PLUGIN_SETTINGS_ROW_TOGGLE;
+    bool text_only = st->type == PLUGIN_SETTINGS_ROW_TEXT;
+    lv_obj_t * row_obj = toggle ? add_pill_toggle_row(list, st->label, st->toggle_value, NULL)
+        : text_only ? add_pill_row_base(list, st->label) : add_pill_chevron_row(list, st->label, NULL);
+    if (text_only) lv_obj_remove_flag(row_obj, LV_OBJ_FLAG_CLICKABLE);
+    plugin_settings_row_objects[slot][row] = row_obj;
+    if (!text_only) lv_obj_add_event_cb(row_obj,
+        toggle ? plugin_settings_toggle_row_click_cb : plugin_settings_tap_row_click_cb,
+        LV_EVENT_CLICKED, pack_plugin_settings_slot_row(slot, row));
+    lv_obj_t * label = lv_obj_get_child(row_obj, 0);
+    const char * icon = st->icon_path[0] ? st->icon_path : NULL;
+    lv_obj_set_style_text_font(label, pill_row_resolve_text_size(st->text_size[0] ? st->text_size : NULL), 0);
+    pill_row_apply_icon(row_obj, label, icon, LIST_ROW_ICON_SIZE, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
+    apply_plugin_pill_row_resize(row_obj, st->row_height, st->row_width);
+    int32_t left = icon ? LIST_ROW_LABEL_WITH_ICON_INSET : LIST_ROW_LABEL_INSET;
+    lv_obj_align(label, LV_ALIGN_LEFT_MID, left, 0);
+    int32_t label_width = toggle ? pill_row_toggle_label_width(row_obj, label, lv_obj_get_child(row_obj, 1))
+        : pill_row_clamp_width(st->row_width > 0 ? st->row_width : pill_row_default_width()) - left
+            - (text_only ? LIST_ROW_LABEL_INSET : LIST_ROW_CHEVRON_RESERVE);
+    configure_plugin_row_label(row_obj, label, label_width, st->wrap);
+}
+
+/* Rebuild rows while preserving status widgets and the current scroll position. */
+static void populate_plugin_settings_list_screen(int slot) {
+    for (int i = 0; i < plugin_settings_list_slider_card_count[slot]; i++)
+        unregister_swipe_dead_zone(plugin_settings_list_slider_cards[slot][i]);
+    plugin_settings_list_slider_card_count[slot] = 0;
     lv_obj_t * list = plugin_settings_list_lists[slot];
     int32_t scroll_y = lv_obj_get_scroll_y(list);
-    lv_obj_clean(list);
-
+    clear_plugin_settings_rows(slot);
     if (plugin_settings_list_preview_enabled[slot])
         gui_lock_screen_create_preview(list, &plugin_settings_list_previews[slot]);
-
-    if (plugin_settings_list_dashboard_enabled[slot]) {
-        plugin_control_dashboard_row_t rows[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-        int count = plugin_settings_list_row_state_count[slot];
-        for (int i = 0; i < count; i++) {
-            plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][i];
-            rows[i].type = st->type;
-            rows[i].label = st->label;
-            rows[i].toggle_value = st->toggle_value;
-            rows[i].slider_min = st->slider_min;
-            rows[i].slider_max = st->slider_max;
-            rows[i].slider_value = st->slider_value;
-            rows[i].icon_path = st->icon_path[0] ? st->icon_path : NULL;
-            rows[i].detail = NULL;
-        }
-        plugin_control_dashboard_callbacks_t callbacks = {
-            .tap = plugin_manager_settings_list_row_selected,
-            .value = plugin_settings_dashboard_value_cb
-        };
-        if (plugin_control_dashboard_build(list, rows, count, slot,
-                &plugin_settings_list_dashboard_options[slot], &callbacks)) goto restore_scroll;
-    }
-
-    int count = plugin_settings_list_row_state_count[slot];
-    if (count <= 0) {
-        add_plugin_empty_state(list, TR("No plugin settings available"));
+    if (plugin_settings_list_dashboard_enabled[slot] && build_plugin_settings_dashboard(slot))
         goto restore_scroll;
-    }
-
-    for (int row = 0; row < count; row++) {
-        plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][row];
-        void * packed = pack_plugin_settings_slot_row(slot, row);
-        const char * icon = st->icon_path[0] ? st->icon_path : NULL;
-        const char * text_size = st->text_size[0] ? st->text_size : NULL;
-
-        if (st->type == PLUGIN_SETTINGS_ROW_TOGGLE) {
-            lv_obj_t * row_obj = add_pill_toggle_row(list, st->label, st->toggle_value, NULL);
-            lv_obj_add_event_cb(row_obj, plugin_settings_toggle_row_click_cb, LV_EVENT_CLICKED, packed);
-            lv_obj_t * label = lv_obj_get_child(row_obj, 0); /* add_pill_row_base()'s own child-0-is-the-label layout */
-            lv_obj_set_style_text_font(label, pill_row_resolve_text_size(text_size), 0);
-            pill_row_apply_icon(row_obj, label, icon, LIST_ROW_ICON_SIZE, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
-            apply_plugin_pill_row_resize(row_obj, st->row_height, st->row_width);
-            int32_t left = icon ? LIST_ROW_LABEL_WITH_ICON_INSET : LIST_ROW_LABEL_INSET;
-            lv_obj_align(label, LV_ALIGN_LEFT_MID, left, 0);
-            int32_t label_width = pill_row_toggle_label_width(row_obj, label, lv_obj_get_child(row_obj, 1));
-            configure_plugin_row_label(row_obj, label, label_width, st->wrap);
-        } else if (st->type == PLUGIN_SETTINGS_ROW_SLIDER) {
-            lv_obj_t * card = add_pill_slider_row(list, st->label, st->slider_min, st->slider_max, st->slider_value,
-                                                   plugin_settings_slider_event_cb, packed, icon, text_size);
-            int32_t row_width = pill_row_clamp_width(st->row_width > 0 ? st->row_width : pill_row_default_width());
-            lv_obj_set_width(card, row_width);
-            if (plugin_settings_list_slider_card_count[slot] < PLUGIN_SETTINGS_LIST_MAX_SLIDERS) {
-                plugin_settings_list_slider_cards[slot][plugin_settings_list_slider_card_count[slot]++] = card;
-            }
-        } else { /* PLUGIN_SETTINGS_ROW_TAP */
-            lv_obj_t * row_obj = add_pill_chevron_row(list, st->label, NULL);
-            lv_obj_add_event_cb(row_obj, plugin_settings_tap_row_click_cb, LV_EVENT_CLICKED, packed);
-            lv_obj_t * label = lv_obj_get_child(row_obj, 0);
-            lv_obj_set_style_text_font(label, pill_row_resolve_text_size(text_size), 0);
-            pill_row_apply_icon(row_obj, label, icon, LIST_ROW_ICON_SIZE, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
-            apply_plugin_pill_row_resize(row_obj, st->row_height, st->row_width);
-            int32_t row_width = pill_row_clamp_width(st->row_width > 0 ? st->row_width : pill_row_default_width());
-            int32_t left = icon ? LIST_ROW_LABEL_WITH_ICON_INSET : LIST_ROW_LABEL_INSET;
-            lv_obj_align(label, LV_ALIGN_LEFT_MID, left, 0);
-            configure_plugin_row_label(row_obj, label, row_width - left - LIST_ROW_CHEVRON_RESERVE, st->wrap);
-        }
-    }
-
+    int count = plugin_settings_list_row_state_count[slot];
+    if (count <= 0 && !plugin_settings_status_enabled[slot])
+        add_plugin_empty_state(list, TR("No plugin settings available"));
+    for (int row = 0; row < count; row++) build_plugin_settings_row(slot, row);
 restore_scroll:
     lv_obj_update_layout(list);
     lv_obj_scroll_to_y(list, scroll_y, LV_ANIM_OFF);
+}
+
+static void refresh_plugin_settings_status(int slot) {
+    plugin_status_update(plugin_settings_status_views[slot], &plugin_settings_status_options[slot]);
+    for (int i = 0; i < plugin_settings_list_row_state_count[slot]; i++) {
+        lv_obj_t * row = plugin_settings_row_objects[slot][i];
+        plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][i];
+        lv_obj_t * label = lv_obj_get_child(row, 0);
+        lv_label_set_text(label, st->label);
+        /* Width already includes the icon and switch/chevron reserves. */
+        configure_plugin_row_label(row, label, lv_obj_get_width(label), st->wrap);
+        if (st->type == PLUGIN_SETTINGS_ROW_TOGGLE)
+            gui_pill_toggle_row_set_checked(row, st->toggle_value);
+    }
 }
 
 int gui_plugin_show_settings_list(const char * title, const int * row_types, const char * const * labels,
@@ -1344,7 +1382,8 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
                                    const int32_t * widths, const char * const * text_sizes,
                                    const bool * wrap_labels, int count, bool update_existing,
                                    const gui_lock_screen_options_t * preview,
-                                   const struct plugin_control_dashboard_options * dashboard) {
+                                   const struct plugin_control_dashboard_options * dashboard,
+                                   const struct plugin_status_options * status) {
     const char * raw_title = title ? title : "";
     int slot = -1;
     bool updating_existing = false;
@@ -1410,6 +1449,15 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
     int n = count;
     if (n > PLUGIN_SETTINGS_LIST_MAX_ROWS) n = PLUGIN_SETTINGS_LIST_MAX_ROWS;
     if (n < 0) n = 0;
+    bool refresh_status = updating_existing && status && plugin_settings_status_enabled[slot] &&
+                          plugin_settings_status_views[slot] && n == plugin_settings_list_row_state_count[slot];
+    for (int i = 0; refresh_status && i < n; i++) {
+        plugin_settings_list_row_state_t * old = &plugin_settings_list_row_state[slot][i];
+        refresh_status = old->type == row_types[i] && old->row_height == heights[i] &&
+                         old->row_width == widths[i] && old->wrap == (wrap_labels && wrap_labels[i]) &&
+                         strcmp(old->icon_path, icon_paths[i] ? icon_paths[i] : "") == 0 &&
+                         strcmp(old->text_size, text_sizes[i] ? text_sizes[i] : "") == 0;
+    }
     for (int i = 0; i < n; i++) {
         plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][i];
         st->type = row_types[i];
@@ -1426,6 +1474,8 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
     }
     plugin_settings_list_row_state_count[slot] = n;
 
+    plugin_settings_status_enabled[slot] = status != NULL;
+    if (status) plugin_settings_status_options[slot] = *status;
     plugin_settings_list_preview_enabled[slot] = preview != NULL;
     if (preview) plugin_settings_list_previews[slot] = *preview;
     else memset(&plugin_settings_list_previews[slot], 0, sizeof(plugin_settings_list_previews[slot]));
@@ -1436,7 +1486,8 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
     if (!updating_existing)
         lv_obj_scroll_to_y(plugin_settings_list_lists[slot], 0, LV_ANIM_OFF);
 
-    populate_plugin_settings_list_screen(slot);
+    if (refresh_status) refresh_plugin_settings_status(slot);
+    else populate_plugin_settings_list_screen(slot);
     if (!updating_existing) nav_push(plugin_settings_list_screens[slot]);
     return slot;
 }
@@ -1450,6 +1501,9 @@ void gui_plugins_init(void) {
         plugin_settings_list_screens[i] = build_subsonic_list_screen(TR("Plugin Settings"), &plugin_settings_list_title_labels[i], &plugin_settings_list_lists[i]);
         plugin_settings_list_preview_enabled[i] = false;
         memset(&plugin_settings_list_previews[i], 0, sizeof(plugin_settings_list_previews[i]));
+        plugin_settings_status_enabled[i] = false;
+        plugin_settings_status_views[i] = NULL;
+        memset(plugin_settings_row_objects[i], 0, sizeof(plugin_settings_row_objects[i]));
         plugin_settings_list_dashboard_enabled[i] = false;
         memset(&plugin_settings_list_dashboard_options[i], 0, sizeof(plugin_settings_list_dashboard_options[i]));
     }
@@ -1485,6 +1539,9 @@ void gui_plugins_teardown(void) {
         plugin_settings_list_slider_card_count[i] = 0;
         plugin_settings_list_preview_enabled[i] = false;
         memset(&plugin_settings_list_previews[i], 0, sizeof(plugin_settings_list_previews[i]));
+        plugin_settings_status_enabled[i] = false;
+        plugin_settings_status_views[i] = NULL;
+        memset(plugin_settings_row_objects[i], 0, sizeof(plugin_settings_row_objects[i]));
         plugin_settings_list_dashboard_enabled[i] = false;
         memset(&plugin_settings_list_dashboard_options[i], 0, sizeof(plugin_settings_list_dashboard_options[i]));
     }

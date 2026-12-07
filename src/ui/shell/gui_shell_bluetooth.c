@@ -1,3 +1,4 @@
+#include "../../network/bluetooth/headset/headset.h"
 #include "../../core/text/utf8_util.h"
 #include "gui_shell_internal.h"
 
@@ -155,6 +156,7 @@ bool gui_shell_get_bt_audio_device_mac(char * out, size_t out_size) {
     return true;
 }
 static void bt_drop_audio_link(void) {
+    headset_set_device(NULL, NULL);
     bt_disconnect_epoch++;
     bt_is_a2dp_connected_ui = false;
     bt_connected_mac_cached[0] = '\0';
@@ -401,6 +403,11 @@ void poll_refresh_bt_icon(void) {
     snprintf(previous_mac, sizeof(previous_mac), "%s", bt_connected_mac_cached);
     snprintf(bt_connected_mac_cached, sizeof(bt_connected_mac_cached), "%s", a2dp_connected ? refresh_bt_icon_result_mac : "");
     if (strcmp(previous_mac, bt_connected_mac_cached) != 0) {
+        const char *name = "";
+        for (int i = 0; i < bt_paired_states_count; ++i)
+            if (strcmp(bt_paired_states_result[i].mac, bt_connected_mac_cached) == 0)
+                name = bt_paired_states_result[i].name;
+        headset_set_device(bt_connected_mac_cached, name);
         /* The right transport rate belongs to the accessory, so the effective
          * one follows whatever is connected: 44.1 kHz headphones and a 96 kHz
          * LDAC speaker each keep their own. Only on a real change, so a

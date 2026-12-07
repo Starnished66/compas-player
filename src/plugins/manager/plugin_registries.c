@@ -27,6 +27,7 @@ static const plugin_list_target_desc_t plugin_list_targets[PLUGIN_LIST_TARGET_CO
     [PLUGIN_LIST_TARGET_MUSIC_LIBRARY] = { "music_library", "music_library list item", PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS },
     [PLUGIN_LIST_TARGET_POWER] = { "power", "power list item", PLUGIN_MAX_POWER_LIST_ITEMS },
     [PLUGIN_LIST_TARGET_SYSTEM] = { "system", "system list item", PLUGIN_MAX_SYSTEM_LIST_ITEMS },
+    [PLUGIN_LIST_TARGET_BLUETOOTH] = { "bluetooth", "bluetooth list item", PLUGIN_MAX_BLUETOOTH_LIST_ITEMS },
     [PLUGIN_LIST_TARGET_PLAYER] = { "player", "player menu item", PLUGIN_MAX_PLAYER_LIST_ITEMS },
     [PLUGIN_LIST_TARGET_MORE] = { "more", "more list item", PLUGIN_MAX_MORE_LIST_ITEMS },
 };
@@ -41,6 +42,7 @@ _Static_assert(PLUGIN_MAX_MUSIC_TIMERS_LIST_ITEMS <= PLUGIN_LIST_REGISTRY_CAPACI
 _Static_assert(PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS <= PLUGIN_LIST_REGISTRY_CAPACITY, "music_library registry capacity");
 _Static_assert(PLUGIN_MAX_POWER_LIST_ITEMS <= PLUGIN_LIST_REGISTRY_CAPACITY, "power registry capacity");
 _Static_assert(PLUGIN_MAX_SYSTEM_LIST_ITEMS <= PLUGIN_LIST_REGISTRY_CAPACITY, "system registry capacity");
+_Static_assert(PLUGIN_MAX_BLUETOOTH_LIST_ITEMS <= PLUGIN_LIST_REGISTRY_CAPACITY, "bluetooth registry capacity");
 _Static_assert(PLUGIN_MAX_PLAYER_LIST_ITEMS <= PLUGIN_LIST_REGISTRY_CAPACITY, "player registry capacity");
 _Static_assert(PLUGIN_MAX_MORE_LIST_ITEMS <= PLUGIN_LIST_REGISTRY_CAPACITY, "more registry capacity");
 plugin_list_item_t plugin_list_items[PLUGIN_LIST_TARGET_COUNT][PLUGIN_LIST_REGISTRY_CAPACITY];
@@ -205,11 +207,12 @@ static int l_plugin_register_list_item(lua_State * L) {
                                   plugin_list_targets[i].list_id, plugin_list_targets[i].max_items);
             }
             append_list_item(plugin_list_items[i], &plugin_list_item_counts[i], L, label);
+            advance_list_registry_generation();
             return 0;
         }
     }
 
-    return luaL_error(L, "plugin.register_list_item: unknown list_id '%s' (expected \"books\", \"music\", \"settings\", \"display\", \"playback\", \"music_audio\", \"music_controls\", \"music_timers\", \"music_library\", \"power\", \"system\", or \"player\")", list_id);
+    return luaL_error(L, "plugin.register_list_item: unknown list_id '%s' (expected \"books\", \"music\", \"settings\", \"display\", \"playback\", \"music_audio\", \"music_controls\", \"music_timers\", \"music_library\", \"power\", \"system\", \"bluetooth\", \"more\", or \"player\")", list_id);
 }
 
 /* Registers a Stream Media tile, appended after the built-in Subsonic tile.
@@ -583,13 +586,14 @@ static bool settings_item_matches_file(const plugin_list_item_t * item, const ch
            strcmp(owner->filename, filename) == 0;
 }
 
-/* Every list that is a page under Settings. Books, Music, the player menu and
+/* Configuration pages, including Wireless > Bluetooth. Books, Music, the player menu and
  * More are not settings pages, so their rows never count. Order decides which
  * row is the primary one: Additional Tools first, then the sections. */
 static const int plugin_settings_targets[] = {
     PLUGIN_LIST_TARGET_SETTINGS,       PLUGIN_LIST_TARGET_DISPLAY,        PLUGIN_LIST_TARGET_PLAYBACK,
     PLUGIN_LIST_TARGET_MUSIC_AUDIO,    PLUGIN_LIST_TARGET_MUSIC_CONTROLS, PLUGIN_LIST_TARGET_MUSIC_TIMERS,
     PLUGIN_LIST_TARGET_MUSIC_LIBRARY,  PLUGIN_LIST_TARGET_POWER,          PLUGIN_LIST_TARGET_SYSTEM,
+    PLUGIN_LIST_TARGET_BLUETOOTH,
 };
 
 /* First registered settings row of this exact file, across all settings lists. */
@@ -637,6 +641,8 @@ PLUGIN_LIST_TARGET_ACCESSORS(music_library, MUSIC_LIBRARY)
 PLUGIN_LIST_TARGET_ACCESSORS(power, POWER)
 
 PLUGIN_LIST_TARGET_ACCESSORS(system, SYSTEM)
+
+PLUGIN_LIST_TARGET_ACCESSORS(bluetooth, BLUETOOTH)
 
 PLUGIN_LIST_TARGET_ACCESSORS(more, MORE)
 

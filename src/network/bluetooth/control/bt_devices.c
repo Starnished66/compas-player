@@ -833,3 +833,12 @@ reconnect_fallback:
         return bt_control_reconnect_paired_core(mac, rate, true, cancel_cb, cancel_ctx);
     return false;
 }
+
+void bt_control_get_device_name(const char *mac, char *out, size_t size) {
+    if (!out || !size) return;
+    out[0] = '\0';
+    char info[2048];
+    if (!mac || !bt_device_info_text(mac, info, sizeof(info))) return;
+    copy_info_field(out, size, info, "Alias:");
+    if (!out[0]) copy_info_field(out, size, info, "Name:");
+}

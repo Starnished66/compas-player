@@ -92,6 +92,8 @@ void gui_theme_update_surface_contrast(void);
 #define GUI_BREEZE_MUTED_ON_DARK  0xA1A9B1
 #define GUI_BREEZE_TEXT_ON_LIGHT  0x232629
 #define GUI_BREEZE_MUTED_ON_LIGHT 0x707D8A
+/* Low-battery warning red, as in the status bar. */
+#define GUI_COLOR_BATTERY_WARNING 0xFF4040
 /* Breeze "Negative" text, for destructive actions on either theme. */
 #define GUI_BREEZE_NEGATIVE       0xDA4453
 /* WCAG 2 thresholds: body text, and secondary or large text. */

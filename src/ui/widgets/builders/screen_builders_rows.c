@@ -94,9 +94,8 @@ lv_obj_t * scaled_icon_create(lv_obj_t * parent, const char * src, int32_t targe
     return wrap;
 }
 
-void pill_row_apply_icon(lv_obj_t * row, lv_obj_t * label, const char * icon_path, int32_t icon_px,
-                          lv_align_t align, int32_t x, int32_t y) {
-    if (!icon_path) return;
+lv_obj_t * plugin_icon_create(lv_obj_t * parent, const char * icon_path, int32_t icon_px) {
+    if (!icon_path) return NULL;
 
     /* Relative icon paths are resolved against <sd_root>/.plugins/ (the plugin directory),
      * while absolute paths starting with '/' are preserved verbatim.
@@ -108,17 +107,23 @@ void pill_row_apply_icon(lv_obj_t * row, lv_obj_t * label, const char * icon_pat
     } else {
         resolved_len = snprintf(resolved, sizeof(resolved), "%s/.plugins/%s", MUSIC_ROOT_DIR, icon_path);
     }
-    if (resolved_len < 0 || (size_t)resolved_len >= sizeof(resolved)) return;
+    if (resolved_len < 0 || (size_t)resolved_len >= sizeof(resolved)) return NULL;
 
     /* "S:" is LVGL's POSIX-filesystem driver letter (lv_conf.h). Opens
      * resolved as an absolute filesystem path. Two extra bytes hold that prefix. */
     char src[sizeof(resolved) + 2];
     int src_len = snprintf(src, sizeof(src), "S:%s", resolved);
-    if (src_len < 0 || (size_t)src_len >= sizeof(src)) return;
+    if (src_len < 0 || (size_t)src_len >= sizeof(src)) return NULL;
 
-    /* A plugin icon is cosmetic: an unreadable header renders it at icon_px
-     * (scale 256 = LV_SCALE_NONE) rather than failing the whole row. */
-    lv_obj_t * img_wrap = scaled_icon_create(row, src, icon_px, icon_px, false, NULL);
+    lv_image_header_t header;
+    if (lv_image_decoder_get_info(src, &header) != LV_RESULT_OK) return NULL;
+    return scaled_icon_create(parent, src, icon_px, icon_px, false, NULL);
+}
+
+void pill_row_apply_icon(lv_obj_t * row, lv_obj_t * label, const char * icon_path, int32_t icon_px,
+                          lv_align_t align, int32_t x, int32_t y) {
+    lv_obj_t * img_wrap = plugin_icon_create(row, icon_path, icon_px);
+    if (!img_wrap) return;
     lv_obj_align(img_wrap, align, x, y);
 
     /* Re-align, not re-inset -- label may already be non-default-aligned

@@ -122,13 +122,16 @@ bool gui_plugin_list_reset_scroll(int slot);
  * repopulated in place and is not pushed again; absent a match, a new screen
  * is opened normally. */
 struct plugin_control_dashboard_options;
+struct plugin_status_options;
+bool gui_plugin_settings_is_top(int slot);
 int gui_plugin_show_settings_list(const char * title, const int * row_types, const char * const * labels,
                                    const bool * toggle_initial, const int * slider_min, const int * slider_max,
                                    const int * slider_value, const char * const * icon_paths, const int32_t * heights,
                                    const int32_t * widths, const char * const * text_sizes,
                                    const bool * wrap_labels, int count, bool update_existing,
                                    const gui_lock_screen_options_t * preview,
-                                   const struct plugin_control_dashboard_options * dashboard);
+                                   const struct plugin_control_dashboard_options * dashboard,
+                                   const struct plugin_status_options * status);
 
 /* Starts playback of a brand-new playlist built from `paths[0..count)`,
  * starting at paths[start_index] -- same "starting something new clears

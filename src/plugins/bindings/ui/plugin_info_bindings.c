@@ -16,7 +16,12 @@ int l_plugin_api_version(lua_State * L) {
 }
 
 static const char * const plugin_capabilities[] = {
+    "headset.aap",
+    "headset.galaxy",
+    "headset.page",
+    "ui.settings_text",
     "ui.settings_dashboard",
+    "ui.settings_status",
     "ui.music_layout", "ui.quick_drawer_layout",
     "ui.progress", "network.http.download_progress", "ui.list", "ui.settings", "ui.row_width", "ui.text_input", "ui.confirmation", "ui.toast", "ui.screenshot", "ui.theme",
     "filesystem.sd", "filesystem.realpath", "playback.control", "playback.state", "playback.events",

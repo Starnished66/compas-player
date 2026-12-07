@@ -457,7 +457,7 @@ void refresh_battery_topbar(void) {
     if (topbar_set_image(battery_icon_frame, topbar_icon(battery_asset)))
         layout_battery_topbar_image(battery_icon_frame);
     if (low && !topbar_local_style_is(battery_icon_frame, LV_STYLE_IMAGE_RECOLOR_OPA, LV_OPA_COVER)) {
-        lv_obj_set_style_image_recolor(battery_icon_frame, lv_color_make(255, 64, 64), 0);
+        lv_obj_set_style_image_recolor(battery_icon_frame, lv_color_hex(GUI_COLOR_BATTERY_WARNING), 0);
         lv_obj_set_style_image_recolor_opa(battery_icon_frame, LV_OPA_COVER, 0);
     } else if (!low) {
         lv_obj_remove_local_style_prop(battery_icon_frame, LV_STYLE_IMAGE_RECOLOR, 0);

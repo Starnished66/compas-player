@@ -1,6 +1,7 @@
 /* plugin.show_list(), settings lists, order editor and lock screen, with their UI callbacks. */
 #include "../../ui/application/gui.h"
 #include "../../ui/plugins/plugin_control_dashboard.h"
+#include "../../ui/plugins/plugin_status.h"
 #include "../lua/plugin_lua_runtime.h"
 #include <string.h>
 #include <unistd.h>
@@ -8,6 +9,8 @@
 
 plugin_list_callback_t plugin_list_callbacks[PLUGIN_LIST_SCREEN_POOL_SIZE];
 static lua_Integer plugin_list_next_handle = 1;
+static lua_Integer settings_handles[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE];
+static lua_State * settings_owners[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE];
 
 plugin_settings_list_row_ref_t
     plugin_settings_list_rows[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE][PLUGIN_SETTINGS_LIST_MAX_ROWS];
@@ -286,7 +289,7 @@ static bool plugin_parse_lock_screen_options(lua_State * L, int options_index,
 
 /* plugin.show_settings_list(title, items) -- a nested settings submenu with
  * real toggle/slider rows, see compas-plugins/PLUGINS.md.
- * Each Lua item is a table: { type = "row"|"toggle"|"slider", label = ...,
+ * Each Lua item is a table: { type = "row"|"text"|"toggle"|"slider", label = ...,
  * on_select = fn }  (type == "row") or  { ..., value = bool, on_change = fn }
  * (type == "toggle")  or  { ..., min = n, max = n, value = n, on_change = fn }
  * (type == "slider"). A "row" whose on_select calls show_settings_list()
@@ -300,6 +303,100 @@ static bool plugin_parse_lock_screen_options(lua_State * L, int options_index,
  * missing its required callback, raises a Lua error (fail loudly at call
  * time, same convention l_plugin_register_list_item() uses for a bad
  * list_id). */
+static void status_string(lua_State * L, const char * key, char * out, size_t size) {
+    lua_getfield(L, -1, key);
+    size_t length;
+    const char * value = luaL_optlstring(L, -1, "", &length);
+    if (length >= size || memchr(value, 0, length)) luaL_error(L, "invalid status %s", key);
+    snprintf(out, size, "%s", value);
+    lua_pop(L, 1);
+}
+
+static bool status_boolean(lua_State * L, const char * key) {
+    lua_getfield(L, -1, key);
+    if (!lua_isnil(L, -1)) luaL_checktype(L, -1, LUA_TBOOLEAN);
+    bool value = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    return value;
+}
+
+static void parse_status_gauge(lua_State * L, plugin_status_gauge_t * g) {
+    status_string(L, "image", g->image, sizeof(g->image));
+    status_string(L, "label", g->label, sizeof(g->label));
+    g->charging = status_boolean(L, "charging");
+    lua_getfield(L, -1, "percent");
+    g->percent = -1;
+    if (!lua_isnil(L, -1)) {
+        lua_Integer value = luaL_checkinteger(L, -1);
+        if (value < 0 || value > 100) luaL_error(L, "status percent must be 0 to 100 or nil");
+        g->percent = (int)value;
+    }
+    lua_pop(L, 1);
+}
+
+static void parse_status_tab(lua_State * L, plugin_status_tab_t * tab) {
+    status_string(L, "icon", tab->icon, sizeof(tab->icon));
+    status_string(L, "label", tab->label, sizeof(tab->label));
+    tab->selected = status_boolean(L, "selected");
+    lua_getfield(L, -1, "on_select");
+    luaL_checktype(L, -1, LUA_TFUNCTION);
+    lua_pop(L, 1);
+}
+
+static void parse_status(lua_State * L, plugin_status_options_t * status) {
+    lua_pushvalue(L, 3);
+    status_string(L, "caption", status->caption, sizeof(status->caption));
+    status_string(L, "tabs_title", status->tabs_title, sizeof(status->tabs_title));
+    lua_pop(L, 1);
+    if (strpbrk(status->caption, "\r\n"))
+        luaL_error(L, "status caption must be one line");
+    lua_getfield(L, 3, "gauges");
+    luaL_checktype(L, -1, LUA_TTABLE);
+    lua_Unsigned n = lua_rawlen(L, -1);
+    if (n < 1 || n > PLUGIN_STATUS_MAX) luaL_error(L, "status requires 1 to 4 gauges");
+    status->gauge_count = (int)n;
+    for (int i = 0; i < status->gauge_count; i++) {
+        lua_rawgeti(L, -1, i + 1);
+        luaL_checktype(L, -1, LUA_TTABLE);
+        parse_status_gauge(L, &status->gauges[i]);
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, 3, "tabs");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TTABLE);
+        n = lua_rawlen(L, -1);
+        if (n != 0 && (n < 2 || n > PLUGIN_STATUS_MAX)) luaL_error(L, "status requires 2 to 4 tabs");
+        status->tab_count = (int)n;
+        for (int i = 0; i < status->tab_count; i++) {
+            lua_rawgeti(L, -1, i + 1);
+            luaL_checktype(L, -1, LUA_TTABLE);
+            parse_status_tab(L, &status->tabs[i]);
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+}
+
+void plugin_settings_handles_clear_owner(lua_State * L) {
+    for (int i = 0; i < PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE; i++) {
+        if (!L || failed_load_owner_matches(settings_owners[i], L)) {
+            settings_handles[i] = 0;
+            settings_owners[i] = NULL;
+        }
+    }
+}
+
+static int l_plugin_is_settings_showing(lua_State * L) {
+    lua_Integer handle = luaL_checkinteger(L, 1);
+    bool showing = false;
+    for (int i = 0; i < PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE; i++)
+        if (handle > 0 && settings_handles[i] == handle && settings_owners[i] == plugin_lua_main_state(L))
+            showing = gui_plugin_settings_is_top(i);
+    lua_pushboolean(L, showing);
+    return 1;
+}
+
 static int l_plugin_show_settings_list(lua_State * L) {
     const char * title = luaL_checkstring(L, 1);
     luaL_checktype(L, 2, LUA_TTABLE);
@@ -307,6 +404,8 @@ static int l_plugin_show_settings_list(lua_State * L) {
     bool update_existing = false;
     bool has_preview = false;
     bool has_dashboard = false;
+    bool has_status = false;
+    plugin_status_options_t status = {0};
     plugin_control_dashboard_options_t dashboard = {0};
     dashboard.accent_first = true;
     gui_lock_screen_options_t preview_options;
@@ -323,6 +422,7 @@ static int l_plugin_show_settings_list(lua_State * L) {
         if (!lua_isnil(L, -1)) {
             const char * layout = luaL_checkstring(L, -1);
             if (strcmp(layout, "dashboard") == 0) has_dashboard = true;
+            else if (strcmp(layout, "status") == 0) has_status = true;
             else if (strcmp(layout, "list") != 0)
                 return luaL_error(L, "plugin.show_settings_list: unknown layout");
         }
@@ -362,6 +462,10 @@ static int l_plugin_show_settings_list(lua_State * L) {
         lua_pop(L, 1);
     }
 
+    if (has_status) {
+        if (has_preview) return luaL_error(L, "status cannot include a preview");
+        parse_status(L, &status);
+    }
     lua_Unsigned raw_n = lua_rawlen(L, 2);
     /* Validate the bounded dashboard shape before taking any Lua callback
      * references, so rejected input cannot leak registry ownership. */
@@ -393,6 +497,9 @@ static int l_plugin_show_settings_list(lua_State * L) {
         }
     }
     int n = (raw_n > (lua_Unsigned) PLUGIN_SETTINGS_LIST_MAX_ROWS) ? PLUGIN_SETTINGS_LIST_MAX_ROWS : (int) raw_n;
+
+    if (has_status && raw_n > PLUGIN_SETTINGS_LIST_MAX_ROWS - status.tab_count)
+        return luaL_error(L, "too many status rows and tabs");
 
     static char label_bufs[PLUGIN_SETTINGS_LIST_MAX_ROWS][512];
     static bool wrap_labels[PLUGIN_SETTINGS_LIST_MAX_ROWS];
@@ -427,12 +534,15 @@ static int l_plugin_show_settings_list(lua_State * L) {
         const char * type = lua_tostring(L, -1);
         int row_type = -1;
         if (type) {
-            if (strcmp(type, "row") == 0) row_type = PLUGIN_SETTINGS_ROW_TAP;
+            if (strcmp(type, "text") == 0) row_type = PLUGIN_SETTINGS_ROW_TEXT;
+            else if (strcmp(type, "row") == 0) row_type = PLUGIN_SETTINGS_ROW_TAP;
             else if (strcmp(type, "toggle") == 0) row_type = PLUGIN_SETTINGS_ROW_TOGGLE;
             else if (strcmp(type, "slider") == 0) row_type = PLUGIN_SETTINGS_ROW_SLIDER;
         }
+        if (has_status && row_type == PLUGIN_SETTINGS_ROW_SLIDER)
+            return luaL_error(L, "status rows must be text, row or toggle");
         if (row_type < 0) {
-            return luaL_error(L, "plugin.show_settings_list: row %d has an unknown or missing type (expected \"row\", \"toggle\", or \"slider\")", i + 1);
+            return luaL_error(L, "plugin.show_settings_list: row %d has an unknown or missing type (expected \"text\", \"row\", \"toggle\", or \"slider\")", i + 1);
         }
         lua_pop(L, 1); /* type string */
 
@@ -453,8 +563,9 @@ static int l_plugin_show_settings_list(lua_State * L) {
         lua_pop(L, 1); /* label string */
 
         const char * cb_field = (row_type == PLUGIN_SETTINGS_ROW_TAP) ? "on_select" : "on_change";
-        lua_getfield(L, -1, cb_field);
-        if (!lua_isfunction(L, -1)) {
+        if (row_type == PLUGIN_SETTINGS_ROW_TEXT) lua_pushnil(L);
+        else lua_getfield(L, -1, cb_field);
+        if (row_type != PLUGIN_SETTINGS_ROW_TEXT && !lua_isfunction(L, -1)) {
             return luaL_error(L, "plugin.show_settings_list: row %d ('%s') missing %s function", i + 1, label ? label : "", cb_field);
         }
         lua_rawseti(L, callbacks, count + 1); /* pops the function */
@@ -508,7 +619,16 @@ static int l_plugin_show_settings_list(lua_State * L) {
 
         lua_pop(L, 1); /* row table */
     }
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < status.tab_count; i++) {
+        lua_getfield(L, 3, "tabs");
+        lua_rawgeti(L, -1, i + 1);
+        lua_getfield(L, -1, "on_select");
+        lua_rawseti(L, callbacks, count + i + 1);
+        lua_pop(L, 2);
+        status.tabs[i].row = count + i;
+    }
+    int ref_count = count + status.tab_count;
+    for (int i = 0; i < ref_count; i++) {
         lua_rawgeti(L, callbacks, i + 1);
         new_refs[i] = luaL_ref(L, LUA_REGISTRYINDEX);
     }
@@ -516,10 +636,10 @@ static int l_plugin_show_settings_list(lua_State * L) {
     int slot = gui_plugin_show_settings_list(title, row_types, labels, toggle_initial, slider_min, slider_max,
                                               slider_value, icon_paths, heights, widths, text_sizes, wrap_labels, count,
                                               update_existing, has_preview ? &preview_options : NULL,
-                                              has_dashboard ? &dashboard : NULL);
+                                              has_dashboard ? &dashboard : NULL, has_status ? &status : NULL);
     if (slot < 0 || slot >= PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE) {
         /* A failed native allocation did not take ownership of callbacks. */
-        for (int i = 0; i < count; i++) luaL_unref(L, LUA_REGISTRYINDEX, new_refs[i]);
+        for (int i = 0; i < ref_count; i++) luaL_unref(L, LUA_REGISTRYINDEX, new_refs[i]);
         return 0;
     }
 
@@ -529,13 +649,15 @@ static int l_plugin_show_settings_list(lua_State * L) {
     for (int i = 0; i < plugin_settings_list_row_counts[slot]; i++) {
         plugin_unref(plugin_settings_list_rows[slot][i].L, plugin_settings_list_rows[slot][i].callback_ref);
     }
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < ref_count; i++) {
         plugin_settings_list_rows[slot][i].L = plugin_lua_main_state(L);
         plugin_settings_list_rows[slot][i].callback_ref = new_refs[i];
     }
-    plugin_settings_list_row_counts[slot] = count;
-
-    return 0;
+    plugin_settings_list_row_counts[slot] = ref_count;
+    settings_handles[slot] = plugin_list_next_handle++;
+    settings_owners[slot] = plugin_lua_main_state(L);
+    lua_pushinteger(L, settings_handles[slot]);
+    return 1;
 }
 
 /* Opens the native drag-and-toggle order editor for plugin-owned settings.
@@ -738,6 +860,7 @@ void plugin_manager_order_editor_closed(int slot) {
 const luaL_Reg plugin_list_screens_funcs[] = {
     { "show_list",                 l_plugin_show_list },
     { "is_list_showing",           l_plugin_is_list_showing },
+    { "is_settings_showing",       l_plugin_is_settings_showing },
     { "show_settings_list",        l_plugin_show_settings_list },
     { "show_order_editor",         l_plugin_show_order_editor },
     { "show_lock_screen",          l_plugin_show_lock_screen },
