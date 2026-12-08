@@ -1,6 +1,7 @@
 #include "plugin_status.h"
 #include "../../plugins/manager/plugin_manager.h"
 #include "../appearance/gui_theme.h"
+#include "../text/rendering/fallback_font.h"
 #include "../widgets/builders/screen_builders.h"
 #include "../widgets/builders/gui_play_bar.h"
 #include "../../core/system/runtime/board_config.h"
@@ -102,7 +103,7 @@ static void status_build_tab(status_tab_view_t * tab, lv_obj_t * parent, int slo
     tab->label = lv_obj_get_child(tab->button, 0);
     lv_obj_set_height(tab->label, LV_SIZE_CONTENT);
     lv_obj_set_style_text_font(tab->label, gui_theme_font(GUI_FONT_ROLE_STATUS), 0);
-    lv_label_set_long_mode(tab->label, LV_LABEL_LONG_WRAP);
+    lv_label_set_long_mode(tab->label, LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_align(tab->label, LV_TEXT_ALIGN_CENTER, 0);
 }
 
@@ -111,15 +112,17 @@ plugin_status_view_t * plugin_status_build(lv_obj_t * parent, int slot) {
     if (!view) return NULL;
     lv_obj_t * body = status_box(parent, LV_FLEX_FLOW_COLUMN);
     lv_obj_add_event_cb(body, status_deleted, LV_EVENT_DELETE, view);
-    lv_obj_set_style_pad_all(body, BOARD_SCALE_PX(12), 0);
+    /* Keep the shared section header on the list's text inset.
+     * Gauges and tabs retain their own narrower, centered column widths. */
+    lv_obj_set_style_pad_ver(body, BOARD_SCALE_PX(12), 0);
     lv_obj_set_style_pad_row(body, BOARD_SCALE_PX(20), 0);
     view->caption = status_label(body, GUI_FONT_ROLE_SUBTEXT);
     lv_obj_add_style(view->caption, &style_theme_text_muted, 0);
-    lv_obj_set_width(view->caption, LV_PCT(100));
+    lv_obj_set_width(view->caption, pill_row_default_width() - BOARD_SCALE_PX(24));
     lv_label_set_long_mode(view->caption, LV_LABEL_LONG_DOT);
     view->columns = status_box(body, LV_FLEX_FLOW_ROW);
     view->tabs_title = add_section_header(body, "");
-    view->tabs = status_box(body, LV_FLEX_FLOW_ROW);
+    view->tabs = status_box(body, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_flex_align(view->tabs, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
     for (int i = 0; i < PLUGIN_STATUS_MAX; i++) {
         status_build_gauge(&view->gauges[i], view->columns);
@@ -146,8 +149,62 @@ static void status_update_gauge(status_gauge_view_t * g, const plugin_status_gau
     lv_label_set_text(g->label, item->label);
 }
 
+/* Measure whole space-delimited words, including unspaced CJK labels. */
+static int status_word_width(const char * text, const lv_font_t * font) {
+    char word[sizeof(((plugin_status_tab_t *)0)->label)];
+    int widest = 0;
+    while (*text) {
+        size_t length = strcspn(text, " ");
+        if (length >= sizeof(word)) length = sizeof(word) - 1;
+        memcpy(word, text, length);
+        word[length] = '\0';
+        lv_point_t size;
+        lv_text_get_size(&size, word, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+        if (size.x > widest) widest = size.x;
+        text += length;
+        if (*text == ' ') text++;
+    }
+    return widest;
+}
+
+static const lv_font_t * status_tab_font(const plugin_status_options_t * options, int width) {
+    const lv_font_t * font = gui_theme_font(GUI_FONT_ROLE_STATUS);
+    const int sizes[] = {18, 16, 12};
+    for (size_t step = 0; ; step++) {
+        bool fits = true;
+        for (int i = 0; i < options->tab_count; i++)
+            if (status_word_width(options->tabs[i].label, font) > width) fits = false;
+        if (fits) return font;
+        if (step == sizeof(sizes) / sizeof(sizes[0])) return NULL;
+        const lv_font_t * smaller = fallback_font_fixed(sizes[step]);
+        if (smaller->line_height < font->line_height) font = smaller;
+    }
+}
+
+/* Insert explicit line breaks only at spaces; LVGL must not split words. */
+static void status_tab_text(lv_obj_t * label, const char * text, const lv_font_t * font, int width) {
+    char wrapped[sizeof(((plugin_status_tab_t *)0)->label)];
+    snprintf(wrapped, sizeof(wrapped), "%s", text);
+    char * line = wrapped, * space = NULL;
+    for (char * end = wrapped; ; end++) {
+        if (*end != ' ' && *end != '\0') continue;
+        char saved = *end;
+        *end = '\0';
+        lv_point_t size;
+        lv_text_get_size(&size, line, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+        if (size.x > width && space) {
+            *space = '\n';
+            line = space + 1;
+        }
+        *end = saved;
+        if (!saved) break;
+        space = end;
+    }
+    lv_label_set_text(label, wrapped);
+}
+
 static int status_update_tab(status_tab_view_t * tab, const plugin_status_tab_t * item,
-                             int width, lv_color_t foreground) {
+                             int width, lv_color_t foreground, const lv_font_t * font, bool keep_height) {
     tab->row = item->row;
     lv_obj_set_width(tab->column, width);
     lv_obj_set_width(tab->button, width);
@@ -157,24 +214,59 @@ static int status_update_tab(status_tab_view_t * tab, const plugin_status_tab_t 
     lv_obj_set_style_bg_color(tab->button, accent_lv_color(), 0);
     lv_obj_set_style_bg_opa(tab->button, item->selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(tab->button, item->selected ? 0 : BOARD_SCALE_PX(2), 0);
-    lv_label_set_text(tab->label, item->label);
-    lv_obj_set_width(tab->label, width - BOARD_SCALE_PX(2));
+    lv_obj_set_style_text_font(tab->label, font, 0);
+    status_tab_text(tab->label, item->label, font, width);
+    lv_obj_set_width(tab->label, width);
     status_image(tab->button, &tab->icon, tab->image, item->icon, BOARD_SCALE_PX(44), color);
 
     lv_point_t size;
     lv_text_get_size(&size, item->label, gui_theme_font(GUI_FONT_ROLE_STATUS),
                      0, 0, width - BOARD_SCALE_PX(2), LV_TEXT_FLAG_NONE);
+    /* A smaller font must not pull subsequent content upward. */
+    lv_obj_set_style_min_height(tab->label, keep_height && tab->icon ? size.y : 0, 0);
     lv_obj_t * label_parent = tab->icon ? tab->column : tab->button;
     if (lv_obj_get_parent(tab->label) != label_parent)
         lv_obj_set_parent(tab->label, label_parent);
     lv_obj_set_style_text_color(tab->label, tab->icon ? foreground : color, 0);
     if (tab->icon) return BOARD_SCALE_PX_MIN(64, BOARD_MIN_TOUCH_PX);
     lv_obj_center(tab->label);
+    lv_text_get_size(&size, lv_label_get_text(tab->label), font,
+                     0, 0, width, LV_TEXT_FLAG_EXPAND);
     return size.y + BOARD_SCALE_PX(20);
 }
 
 static int status_column_width(int width, int count) {
     return (width - BOARD_SCALE_PX(8) * (count - 1)) / count;
+}
+
+static void status_update_tabs(plugin_status_view_t * view, const plugin_status_options_t * options,
+                               int width, lv_color_t foreground) {
+    lv_obj_set_flag(view->tabs, LV_OBJ_FLAG_HIDDEN, options->tab_count == 0);
+    lv_label_set_text(view->tabs_title, options->tabs_title);
+    lv_obj_set_flag(view->tabs_title, LV_OBJ_FLAG_HIDDEN,
+                    !options->tabs_title[0] || options->tab_count == 0);
+    int tab_width = options->tab_count ? status_column_width(width, options->tab_count) : width;
+    const lv_font_t * font = status_tab_font(options, tab_width);
+    bool single_row = font != NULL;
+    /* Wrap equally sized columns; flex centers an incomplete final row. */
+    if (!single_row) {
+        tab_width = status_column_width(width, options->tab_count > 1 ? 2 : 1);
+        font = gui_theme_font(GUI_FONT_ROLE_STATUS);
+    }
+    lv_obj_set_width(view->tabs, width);
+    int tab_height = BOARD_MIN_TOUCH_PX;
+    for (int i = 0; i < PLUGIN_STATUS_MAX; i++) {
+        status_tab_view_t * tab = &view->tab[i];
+        lv_obj_set_flag(tab->column, LV_OBJ_FLAG_HIDDEN, i >= options->tab_count);
+        if (i >= options->tab_count) continue;
+        const plugin_status_tab_t * item = &options->tabs[i];
+        int height = status_update_tab(tab, item, tab_width, foreground, font, single_row);
+        if (height > tab_height) tab_height = height;
+    }
+    for (int i = 0; i < options->tab_count; i++) {
+        lv_obj_set_height(view->tab[i].button, tab_height);
+        lv_obj_update_layout(view->tab[i].button);
+    }
 }
 
 void plugin_status_update(plugin_status_view_t * view, const plugin_status_options_t * options) {
@@ -189,21 +281,5 @@ void plugin_status_update(plugin_status_view_t * view, const plugin_status_optio
         if (i < options->gauge_count)
             status_update_gauge(g, &options->gauges[i], status_column_width(width, options->gauge_count), foreground);
     }
-    lv_obj_set_flag(view->tabs, LV_OBJ_FLAG_HIDDEN, options->tab_count == 0);
-    lv_label_set_text(view->tabs_title, options->tabs_title);
-    lv_obj_set_flag(view->tabs_title, LV_OBJ_FLAG_HIDDEN,
-                    !options->tabs_title[0] || options->tab_count == 0);
-    int tab_height = BOARD_MIN_TOUCH_PX;
-    for (int i = 0; i < PLUGIN_STATUS_MAX; i++) {
-        status_tab_view_t * tab = &view->tab[i];
-        lv_obj_set_flag(tab->column, LV_OBJ_FLAG_HIDDEN, i >= options->tab_count);
-        if (i >= options->tab_count) continue;
-        const plugin_status_tab_t * item = &options->tabs[i];
-        int height = status_update_tab(tab, item, status_column_width(width, options->tab_count), foreground);
-        if (height > tab_height) tab_height = height;
-    }
-    for (int i = 0; i < options->tab_count; i++) {
-        lv_obj_set_height(view->tab[i].button, tab_height);
-        lv_obj_update_layout(view->tab[i].button);
-    }
+    status_update_tabs(view, options, width, foreground);
 }
