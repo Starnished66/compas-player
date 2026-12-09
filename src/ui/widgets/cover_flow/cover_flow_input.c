@@ -22,6 +22,7 @@ static void anim_done_cb(lv_anim_t * a) {
     cf->animating = false;
     cf_az_show(cf, false);
     cf_pump_kick();
+    cover_flow_poll();
 }
 
 static void stop_anim(cover_flow_t * cf) {
@@ -44,6 +45,7 @@ static void animate_to(cover_flow_t * cf, int32_t target, uint32_t ms) {
     stop_anim(cf);
     if (target == cf->pos) {
         cf_pump_kick();
+        cover_flow_poll();
         return;
     }
     lv_anim_t a;
@@ -162,6 +164,7 @@ static void on_released(cover_flow_t * cf, lv_point_t p, bool lost) {
         cf_scroll_to(cf->base);
     }
     cf_pump_kick();
+    cover_flow_poll();
 }
 
 static void on_long_press(cover_flow_t * cf, lv_point_t p) {

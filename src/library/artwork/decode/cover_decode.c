@@ -721,6 +721,59 @@ static bool inspect_bmp(const uint8_t * data, uint32_t size, int * out_w, int * 
     return true;
 }
 
+/* albumart_store_rgb565 writes this bottom-up BGR24 layout (no unique magic).
+ * Filter its bytes directly, with the same cumulative 8-bit area weights as
+ * box_downscale. Only the output image is allocated. */
+static bool cache_bmp_layout(const uint8_t * d, uint32_t size, int n, int w, int h) {
+    size_t stride = ((size_t) n * 3 + 3) & ~(size_t) 3;
+    return n > w && w == h && le32s(d + 22) == n &&
+        library_read_u32le(d + 2) == size && library_read_u32le(d + 10) == 54 &&
+        library_read_u32le(d + 14) == 40 && library_read_u32le(d + 26) == 0x180001 &&
+        library_read_u32le(d + 30) == 0 && size == 54 + stride * n &&
+        library_read_u32le(d + 34) == 0 && library_read_u32le(d + 38) == 0 &&
+        library_read_u32le(d + 42) == 0 && library_read_u32le(d + 46) == 0 &&
+        library_read_u32le(d + 50) == 0;
+}
+
+static cover_decode_result_t cache_bmp_downscale(const uint8_t * data, int n, int w,
+        artwork_priority_t prio, artwork_cancel_fn cancel, void * user, uint16_t ** out) {
+    int span = n / w + 2;
+    uint16_t weights[w][span];
+    for (int d = 0; d < w; d++) {
+        int a = d * n, b = a + n, first = a / w, prev = 0;
+        for (int i = 0; i < span; i++) {
+            int edge = (first + i + 1) * w;
+            int cum = edge >= b ? 256 : ((edge - a) * 256 + n / 2) / n;
+            weights[d][i] = cum - prev;
+            prev = cum;
+        }
+    }
+    uint16_t * dst = malloc((size_t) w * w * 2);
+    if (!dst) return COVER_DECODE_FAIL_ALLOC;
+    size_t stride = ((size_t) n * 3 + 3) & ~(size_t) 3;
+    for (int y = 0; y < w; y++) {
+        if (artwork_coordinator_should_yield(prio, cancel, user)) {
+            free(dst);
+            return COVER_DECODE_FAIL_CANCELLED;
+        }
+        int sy = y * n / w, ny = ((y + 1) * n + w - 1) / w - sy;
+        for (int x = 0; x < w; x++) {
+            int sx = x * n / w, nx = ((x + 1) * n + w - 1) / w - sx;
+            uint32_t r = 0, g = 0, b = 0;
+            for (int j = 0; j < ny; j++) {
+                const uint8_t * p = data + 54 + (n - 1 - sy - j) * stride + sx * 3;
+                for (int i = 0; i < nx; i++, p += 3) {
+                    uint32_t weight = weights[y][j] * weights[x][i];
+                    b += p[0] * weight; g += p[1] * weight; r += p[2] * weight;
+                }
+            }
+            dst[y * w + x] = rgb888_to_565((r + 32768) >> 16, (g + 32768) >> 16, (b + 32768) >> 16);
+        }
+    }
+    *out = dst;
+    return COVER_DECODE_OK;
+}
+
 static cover_decode_result_t decode_bmp_rgb888(const uint8_t * data, uint32_t size, size_t max_side,
                                                uint8_t ** out_buf, int * out_w, int * out_h) {
     if (size < 54 || data[0] != 'B' || data[1] != 'M') return COVER_DECODE_FAIL_UNSUPPORTED;
@@ -1345,9 +1398,12 @@ cover_decode_result_t cover_decode_to_rgb565_ex(const uint8_t * data, uint32_t s
     } else if (fmt == ARTWORK_FORMAT_JPEG_PROGRESSIVE || fmt == ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE) {
         jpeg_libjpeg_scaled_dims(native_w, native_h, target_w, target_h, &est_w, &est_h);
     }
+    bool cache_scaled = fmt == ARTWORK_FORMAT_BMP && native_w == native_h &&
+        cache_bmp_layout(data, size, native_w, target_w, target_h);
     size_t est_bytes = artwork_estimate_decode_bytes(fmt, size, (size_t) est_w, (size_t) est_h,
                                                      (size_t) target_w, (size_t) target_h,
                                                      progressive_coeff_bytes, png_native_bpp);
+    if (cache_scaled) est_bytes = size + (size_t) target_w * target_h * 2;
     uint32_t timeout_ms = (prio == ARTWORK_PRIO_PLAYER) ? 1000 : 300;
 
     artwork_acquire_result_t acq = artwork_coordinator_acquire(prio, est_bytes, timeout_ms,
@@ -1363,6 +1419,12 @@ cover_decode_result_t cover_decode_to_rgb565_ex(const uint8_t * data, uint32_t s
         return COVER_DECODE_FAIL_CANCELLED;
     }
 
+    if (cache_scaled) {
+        cover_decode_result_t result = cache_bmp_downscale(data, native_w, target_w, prio,
+                                                          cancel_cb, user_data, out_pixels);
+        artwork_coordinator_release(prio);
+        return result;
+    }
     uint8_t * native_buf = NULL;
     int decoded_w = 0, decoded_h = 0;
     cover_decode_result_t dec_res = COVER_DECODE_FAIL_UNSUPPORTED;

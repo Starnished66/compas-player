@@ -46,3 +46,6 @@ const cover_flow_item_t * cover_flow_item(int index);
 void cover_flow_shutdown(void);
 /* Navigation dropped stack entries: frees the screen if it was covered and is gone. */
 void cover_flow_note_nav_removed(void);
+
+/* UI thread. Applies completed faces on worker wake while the screen is active. */
+void cover_flow_poll(void);

@@ -74,10 +74,12 @@ static void face_arrived(cover_flow_t * cf, const cover_flow_loader_result_t * r
         if (c->face) break; /* one face per item: its warps were built from it */
         if (r->pixels) {
             c->face = r->pixels;
+            c->failed = 0;
             cf->view[i].data = NULL;
             cf->relayout = true;
         } else {
-            c->failed = !r->allow_generate ? 1 : cf->face ? 3 : 2;
+            c->failed = r->temporary ? 4 : !r->allow_generate ? 1 : cf->face ? 3 : 2;
+            c->retry_at = lv_tick_get();
         }
         return;
     }
@@ -95,7 +97,8 @@ static int next_wanted(const cover_flow_t * cf) {
         int i = cf_centre_out(k);
         const cf_content_t * c = cf->slot[i];
         if (c->item < 0 || c->item >= cf->count || c->face) continue;
-        if (c->failed >= 2 || (c->failed == 1 && i != CF_CENTRE)) continue;
+        if (c->failed == 4 && lv_tick_elaps(c->retry_at) < 1000) continue;
+        if (c->failed == 2 || c->failed == 3 || (c->failed == 1 && i != CF_CENTRE)) continue;
         return i;
     }
     return -1;
@@ -108,7 +111,7 @@ static bool submit(cover_flow_t * cf, int i) {
     if (cf->face ? !it->cover_ref[0] : it->song_id <= 0) { c->failed = 2; return false; }
     cf->loader = cover_flow_loader_start(c->item, it->song_id, it->cover_ref, cf->face, i == CF_CENTRE,
                                          CF_FACE_PX, cf->warps.tilt->out_h);
-    if (!cf->loader) c->failed = 2; /* no thread: do not retry on every tick */
+    if (!cf->loader) { c->failed = 4; c->retry_at = lv_tick_get(); }
     return cf->loader != NULL;
 }
 
@@ -117,11 +120,18 @@ static void pump(cover_flow_t * cf) {
     if (cf->relayout && !cf->animating) cf_layout_update(); /* an animation lays out every frame */
     bool settled = cf_settled(), busy = cf->loader != NULL;
     int wanted = next_wanted(cf);
+    if (settled && wanted == CF_CENTRE && busy &&
+        cover_flow_loader_item(cf->loader) != cf->slot[CF_CENTRE]->item) {
+        cover_flow_loader_drop(&cf->loader);
+        busy = false;
+    }
     if (settled && !busy && wanted >= 0) busy = submit(cf, wanted);
     if (busy || cf->relayout) { /* a decode or a pass is pending */
         cf->quiet_since = lv_tick_get();
         return;
     }
+    for (int i = 0; i < CF_SLOTS; i++)
+        if (!cf->slot[i]->face && cf->slot[i]->failed == 4) return; /* keep the retry timer alive */
     if (!settled) lv_timer_pause(cf->pump); /* the end of the gesture wakes it */
     else if (wanted < 0 && lv_tick_elaps(cf->quiet_since) >= CF_TRIM_MS) {
         cf_trim_idle(cf);
@@ -133,4 +143,9 @@ void cf_pump_cb(lv_timer_t * timer) {
     UI_TRACE_SPAN_BEGIN(perf_pump);
     pump(lv_timer_get_user_data(timer));
     UI_TRACE_SPAN_END(UI_TRACE_SPAN_COVER_FLOW_PUMP, perf_pump);
+}
+
+void cover_flow_poll(void) {
+    cover_flow_t * cf = cf_instance;
+    if (cf && lv_screen_active() == cf->screen) pump(cf);
 }

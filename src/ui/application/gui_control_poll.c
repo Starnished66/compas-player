@@ -1,4 +1,5 @@
 #include "gui.h"
+#include "../widgets/cover_flow/cover_flow.h"
 #include "../settings/controls/gui_external_controls.h"
 #include "../text/i18n/i18n.h"
 #include "../widgets/builders/screen_builders.h"
@@ -110,6 +111,7 @@ void gui_jobs_dispatch_end(void) {
         return;
     }
     jobs_end_deferred = false;
+    cover_flow_poll();
     gui_library_poll_track_probes();
 }
 

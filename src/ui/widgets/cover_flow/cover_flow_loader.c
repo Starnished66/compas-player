@@ -38,9 +38,9 @@ static void * worker_main(void * arg) {
     if (install_thread_crash_altstack) install_thread_crash_altstack();
     bool gen = l->result.allow_generate;
     uint16_t * px = l->face ? l->face(l->cover_ref, l->face_px, gen, cancelled, l)
-                            : gui_album_cover_decode(l->song_id, l->face_px, gen, cancelled, l);
+                            : gui_album_cover_decode(l->song_id, l->face_px, gen, cancelled, l, &l->result.temporary);
     l->result.pixels = px ? realloc(px, (size_t) l->face_px * (size_t) l->rows * 2) : NULL;
-    if (px && !l->result.pixels) free(px);
+    if (px && !l->result.pixels) { free(px); l->result.temporary = true; }
     if (atomic_exchange(&l->state, DONE) == ABANDONED) release(l);
     else ui_wake_notify();
     return NULL;
@@ -79,3 +79,5 @@ void cover_flow_loader_drop(cover_flow_loader_t ** l) {
     if (atomic_exchange(&(*l)->state, ABANDONED) == DONE) release(*l);
     *l = NULL;
 }
+
+int cover_flow_loader_item(const cover_flow_loader_t * l) { return l->result.item; }

@@ -11,6 +11,7 @@ typedef struct cover_flow_loader cover_flow_loader_t;
 typedef struct {
     int item;         /* item index the request was made for */
     uint16_t * pixels; /* malloc'd face_px x rows RGB565, NULL if the decode failed; the caller frees */
+    bool temporary; /* retryable library failure or output allocation failure */
     bool allow_generate; /* whether the request allowed generation */
 } cover_flow_loader_result_t;
 
@@ -22,3 +23,5 @@ cover_flow_loader_t * cover_flow_loader_start(int item, int64_t song_id, const c
 bool cover_flow_loader_take(cover_flow_loader_t ** l, cover_flow_loader_result_t * out);
 /* Gives up the request (*l becomes NULL). Never blocks. */
 void cover_flow_loader_drop(cover_flow_loader_t ** l);
+
+int cover_flow_loader_item(const cover_flow_loader_t * l);
