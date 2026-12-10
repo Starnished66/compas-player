@@ -8,6 +8,9 @@
 #include "../../network/wifi/wifi_control.h"
 #include "../../network/wifi/wifi_dhcp.h"
 #include "../../network/radio/aic_radio.h"
+#ifndef HOST_BUILD
+#include "../../audio/output/audio_output.h"
+#endif
 
 #include <errno.h>
 #include <pthread.h>
@@ -257,9 +260,18 @@ void power_suspend_now(void) {
             SUSPEND_LOG("bluetooth_disable begin");
             bt_control_disable();
         }
-        char * bt_suspend_argv[] = { (char *) "/usr/bin/bt_suspend", NULL };
-        SUSPEND_LOG("bt_suspend begin");
-        subprocess_run(bt_suspend_argv, NULL, 0);
+#if defined(BOARD_R3PROII)
+        /* The stock script kills the system bus and powers the chip off, and
+         * nothing brings them back if Bluetooth was off. Leave it alone. */
+        if (!bt_was_on) {
+            SUSPEND_LOG("bt_suspend skipped: bluetooth off");
+        } else
+#endif
+        {
+            char * bt_suspend_argv[] = { (char *) "/usr/bin/bt_suspend", NULL };
+            SUSPEND_LOG("bt_suspend begin");
+            subprocess_run(bt_suspend_argv, NULL, 0);
+        }
         if (aic_radio_active() && !aic_radio_suspend_prepare()) {
             /* AIC8800D40 must have hci0 and aic8800_fdrv gone before sleeping,
              * as in the stock player. Stay awake and bring back what was on. */
@@ -279,6 +291,9 @@ void power_suspend_now(void) {
         uint32_t sleep_start_ms = diagnostics_enabled ? suspend_duration_ms_now() : 0;
         int suspend_write_errno = 0;
         bool suspend_write_ok = write_sysfs_checked("/sys/power/state", "mem", &suspend_write_errno);
+#ifndef HOST_BUILD
+        audio_output_rewrite_output_port(); /* Sleep cut the amplifier's power. */
+#endif
         bool vbus_present = false;
         /* Charger wake only if the module is armed. Otherwise a button
          * press with the cable in would leave the screen off. Armed: one

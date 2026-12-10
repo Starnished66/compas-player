@@ -1255,7 +1255,7 @@ static int detect_output_port(void) {
 
 /* Actual mixer write for output-port routing -- called from volume_worker_main()
  * to serialize access to ALSA mixer controls alongside hardware volume updates. */
-static void apply_output_port(int port) {
+static void apply_output_port(int port, bool force) {
     static struct mixer_ctl * port_ctl = NULL;
     static bool port_ctl_lookup_done = false;
     static int last_port = -1; /* -1 = never written yet */
@@ -1268,7 +1268,7 @@ static void apply_output_port(int port) {
     }
     if (!port_ctl) return; /* no such control -- R1/host; safe no-op either way */
 
-    if (port == last_port) return;
+    if (port == last_port && !force) return;
     if (mixer_ctl_set_value(port_ctl, 0, port) == 0) last_port = port;
 }
 
@@ -1284,6 +1284,9 @@ static int volume_worker_right;
  * spinning up a second thread for something that changes this rarely. */
 static bool output_port_worker_pending = false;
 static int output_port_worker_value;
+static bool output_port_worker_force = false;
+/* Last port queued by the sync calls; -1 = never requested yet. */
+static int output_port_last_requested = -1;
 
 static void * volume_worker_main(void * unused) {
     (void) prctl(PR_SET_NAME, "volume_out");
@@ -1298,10 +1301,12 @@ static void * volume_worker_main(void * unused) {
         volume_worker_pending = false;
         bool do_output_port = output_port_worker_pending;
         int output_port = output_port_worker_value;
+        bool force_port = output_port_worker_force;
         output_port_worker_pending = false;
+        output_port_worker_force = false;
         pthread_mutex_unlock(&volume_worker_mutex);
         if (do_volume) audio_output_set_hw_volume_raw(left, right);
-        if (do_output_port) apply_output_port(output_port);
+        if (do_output_port) apply_output_port(output_port, force_port);
     }
     return NULL;
 }
@@ -1314,29 +1319,34 @@ static void start_volume_worker(void) {
     }
 }
 
-/* UI-thread-safe half of output-port routing sync -- called every tick from
- * gui.c's update_timer_cb(). Everything here is either a plain sysfs read
- * (detect_output_port()'s own calls) or state private to this one function
- * (own static, never touched by the worker thread), so there is nothing to
- * synchronize on this side; only the actual mixer write (apply_output_port()
- * above) needs to stay on the single worker thread, same as hardware volume
- * already does. */
-void audio_output_sync_balanced_output(void) {
-    static int last_requested = -1; /* -1 = never requested yet */
-    int port = detect_output_port();
-    if (port == last_requested) return;
-    last_requested = port;
-
+/* Hands a route write to the volume worker, which owns the mixer. Called from
+ * the UI thread only, so the last-requested port needs no lock. */
+static void queue_output_port(int port, bool force) {
+    output_port_last_requested = port;
     pthread_once(&volume_worker_once, start_volume_worker);
     if (!volume_worker_ready) {
-        apply_output_port(port);
+        apply_output_port(port, force);
         return;
     }
     pthread_mutex_lock(&volume_worker_mutex);
     output_port_worker_value = port;
     output_port_worker_pending = true;
+    output_port_worker_force = output_port_worker_force || force;
     pthread_cond_signal(&volume_worker_cond);
     pthread_mutex_unlock(&volume_worker_mutex);
+}
+
+/* Called every tick from update_timer_cb(): queues a write when the jack in
+ * use changes. */
+void audio_output_sync_balanced_output(void) {
+    int port = detect_output_port();
+    if (port != output_port_last_requested) queue_output_port(port, false);
+}
+
+/* Write the current route again even if it did not change. Sleep cuts power
+ * to the output amplifier and this write powers it back up. */
+void audio_output_rewrite_output_port(void) {
+    queue_output_port(detect_output_port(), true);
 }
 
 void audio_output_request_hw_volume_raw(int raw_left, int raw_right) {

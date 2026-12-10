@@ -210,6 +210,10 @@ void audio_output_set_usb_requested(bool requested, const char * alsa_device);
  * the caller's own thread. */
 void audio_output_sync_balanced_output(void);
 
+/* Forces the output route to be written again, on the same worker. Call after
+ * a wake from sleep. No-op on boards without the route control. */
+void audio_output_rewrite_output_port(void);
+
 /* Coalesces hardware-volume writes on a dedicated process-lifetime worker,
  * keeping mixer I/O out of LVGL and playback callbacks. */
 void audio_output_request_hw_volume_raw(int raw_left, int raw_right);
