@@ -30,6 +30,7 @@ static void settings_snapshot(player_settings_t * dst, const player_settings_t *
 #include "bt_rc_trust_settings.h"
 #include "settings_registry.h"
 #include "../text/utf8_util.h"
+#include "../../ui/player/layout/player_layouts.h"
 
 #include <dirent.h>
 #include <ctype.h>
@@ -544,7 +545,7 @@ static void set_defaults(player_settings_t * out) {
     out->clock_manual_epoch = 0;
     out->clock_system_reference = 0;
     out->custom_font[0] = '\0';
-    out->player_layout[0] = '\0';
+    snprintf(out->player_layout, sizeof(out->player_layout), "%s", PLAYER_LAYOUT_ID_NEW_INSTALL);
     snprintf(out->language, sizeof(out->language), "en");
 }
 
@@ -676,6 +677,7 @@ bool settings_load(player_settings_t * out) {
     /* Pre-setup settings files belong to existing users. An explicit zero
      * survives early boot saves and restarts until setup is finished. */
     out->setup_complete = true;
+    out->player_layout[0] = '\0'; /* a file without the key keeps the built-in layout */
     out->music_cover_flow_default_migrated = false; /* a file without the key is an existing user */
     /* Room for the longest order text plus its key name. */
     static char line[UI_ORDER_TEXT_MAX + 32]; /* off the stack; settings_load runs on the main thread only */
@@ -882,7 +884,7 @@ bool settings_load(player_settings_t * out) {
         }
     }
 
-    if (out->setup_step < 0 || out->setup_step > 8) out->setup_step = 0;
+    if (out->setup_step < 0 || out->setup_step > 9) out->setup_step = 0;
     if (out->usb_dsd_output < USB_DSD_OUTPUT_PCM || out->usb_dsd_output > USB_DSD_OUTPUT_DOP)
         out->usb_dsd_output = USB_DSD_OUTPUT_PCM;
     if (out->usb_mode < 0 || out->usb_mode > 2) out->usb_mode = 0; /* defensive re-clamp, same reasoning as screen_timeout_seconds -- the settings file is plaintext and could be hand-edited out of range */

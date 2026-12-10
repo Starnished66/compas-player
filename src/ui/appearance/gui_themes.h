@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include "lvgl.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -133,6 +134,13 @@ bool gui_themes_select(const char *filename);
  * Returns the total count of scanned entries.
  */
 size_t gui_themes_scan(gui_theme_entry_t *out_entries, size_t max_entries);
+
+/**
+ * Adds one picture card for a scanned entry to a cover-card grid: preview
+ * image or color swatch, accent outline when selected. Returns the card.
+ */
+lv_obj_t * gui_themes_add_card(lv_obj_t * grid, const gui_theme_entry_t * entry, bool selected,
+                               lv_event_cb_t cb, void * user_data);
 
 #ifdef __cplusplus
 }

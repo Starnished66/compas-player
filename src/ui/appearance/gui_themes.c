@@ -59,6 +59,7 @@ extern bool gui_plugin_store_operation_active(void);
 #endif
 
 #define NATIVE_THEMES_SUBDIR "Themes"
+#define BUNDLED_THEMES_SUBDIR "themes"
 #define NATIVE_STATE_FILENAME "theme_native_state.txt"
 #define LEGACY_STATE_SUBPATH ".plugins/.theme_state"
 
@@ -236,6 +237,20 @@ static bool copy_path2(char *out, size_t size, const char *left, const char *rig
 
 static bool get_themes_dir(char *out, size_t size) {
     return copy_path2(out, size, s_sd_root, NATIVE_THEMES_SUBDIR, true);
+}
+
+/* Full path of a theme file by identity: the SD copy when it exists,
+ * otherwise the copy shipped under the theme2 root. */
+static bool resolve_theme_file(char *out, size_t size, const char *filename) {
+    char themes_dir[GUI_THEMES_MAX_PATH];
+    if (!get_themes_dir(themes_dir, sizeof(themes_dir)) ||
+        !copy_path2(out, size, themes_dir, filename, true)) return false;
+    if (access(out, R_OK) == 0) return true;
+    char bundled[GUI_THEMES_MAX_PATH];
+    int n = snprintf(bundled, sizeof(bundled), "%s/%s/%s", s_theme2_root, BUNDLED_THEMES_SUBDIR, filename);
+    if (n > 0 && (size_t)n < sizeof(bundled) && access(bundled, R_OK) == 0)
+        return copy_path2(out, size, bundled, "", false);
+    return true;
 }
 
 static bool get_state_file_path(char *out, size_t size) {
@@ -747,15 +762,12 @@ static void perform_legacy_migration_if_needed(void) {
     memcpy(candidate_exclusions, s_exclusions, s_exclusion_count * sizeof(gui_theme_legacy_exclusion_t));
     size_t candidate_count = s_exclusion_count;
 
-    char themes_dir[GUI_THEMES_MAX_PATH];
-    bool have_themes_dir = get_themes_dir(themes_dir, sizeof(themes_dir));
-
     theme_file_t legacy_theme;
     bool has_legacy_theme = false;
     /* Strict validation BEFORE constructing path or calling theme_file_parse */
-    if (have_themes_dir && imported_theme[0] != '\0' && is_safe_relative_theme_path(imported_theme)) {
+    if (imported_theme[0] != '\0' && is_safe_relative_theme_path(imported_theme)) {
         char theme_path[GUI_THEMES_MAX_PATH];
-        if (copy_path2(theme_path, sizeof(theme_path), themes_dir, imported_theme, true) &&
+        if (resolve_theme_file(theme_path, sizeof(theme_path), imported_theme) &&
             theme_file_parse(theme_path, &legacy_theme, NULL, 0)) {
             has_legacy_theme = true;
         }
@@ -907,6 +919,12 @@ static int compare_theme_entries(const void *a, const void *b) {
     return strcmp(ea->filename, eb->filename);
 }
 
+static bool entry_listed(const gui_theme_entry_t *entries, size_t count, const char *filename) {
+    for (size_t i = 1; i < count; ++i)
+        if (strcmp(entries[i].filename, filename) == 0) return true;
+    return false;
+}
+
 static void scan_dir_recursive(const char *base_dir, const char *sub_prefix,
                                gui_theme_entry_t *out, size_t max_entries,
                                size_t *count, int depth) {
@@ -946,7 +964,8 @@ static void scan_dir_recursive(const char *base_dir, const char *sub_prefix,
                         ? snprintf(entry->filename, sizeof(entry->filename), "%s/%s", sub_prefix, de->d_name)
                         : snprintf(entry->filename, sizeof(entry->filename), "%s", de->d_name);
                     if (fn_len >= (int)sizeof(entry->filename) ||
-                        !is_safe_relative_theme_path(entry->filename)) continue;
+                        !is_safe_relative_theme_path(entry->filename) ||
+                        entry_listed(out, *count, entry->filename)) continue;
 
                     snprintf(entry->name, sizeof(entry->name), "%s", tf.name[0] ? tf.name : de->d_name);
                     snprintf(entry->fullpath, sizeof(entry->fullpath), "%s", fullpath);
@@ -979,6 +998,11 @@ size_t gui_themes_scan(gui_theme_entry_t *out_entries, size_t max_entries) {
     char themes_dir[GUI_THEMES_MAX_PATH];
     if (get_themes_dir(themes_dir, sizeof(themes_dir))) {
         scan_dir_recursive(themes_dir, "", out_entries, max_entries, &count, 0);
+    }
+    /* Shipped themes: top level only, an SD copy of the same name wins. */
+    char bundled_dir[GUI_THEMES_MAX_PATH];
+    if (copy_path2(bundled_dir, sizeof(bundled_dir), s_theme2_root, BUNDLED_THEMES_SUBDIR, true)) {
+        scan_dir_recursive(bundled_dir, "", out_entries, max_entries, &count, 2);
     }
 
     /* Stable sort filenames (excluding entry 0) */
@@ -1015,12 +1039,8 @@ bool gui_themes_select(const char *filename) {
 
     if (!is_safe_relative_theme_path(filename)) return false;
 
-    char themes_dir[GUI_THEMES_MAX_PATH];
     char fullpath[GUI_THEMES_MAX_PATH];
-    if (!get_themes_dir(themes_dir, sizeof(themes_dir)) ||
-        !copy_path2(fullpath, sizeof(fullpath), themes_dir, filename, true)) {
-        return false;
-    }
+    if (!resolve_theme_file(fullpath, sizeof(fullpath), filename)) return false;
 
     theme_file_t candidate;
     char err[128];
@@ -1143,10 +1163,8 @@ void gui_themes_apply_active(void) {
         return;
     }
 
-    char themes_dir[GUI_THEMES_MAX_PATH];
     char fullpath[GUI_THEMES_MAX_PATH];
-    if (!get_themes_dir(themes_dir, sizeof(themes_dir)) ||
-        !copy_path2(fullpath, sizeof(fullpath), themes_dir, s_selected_filename, true)) {
+    if (!resolve_theme_file(fullpath, sizeof(fullpath), s_selected_filename)) {
         s_active_parsed = false;
         return;
     }
@@ -1329,6 +1347,48 @@ static void picker_screen_loaded_cb(lv_event_t * e) {
     }
 }
 
+/* Preview image source of a theme entry, or NULL when it has none. The
+ * result is `buf` or a static asset path. */
+static const char * theme_entry_preview_src(const gui_theme_entry_t * entry, char * buf, size_t size) {
+    if (entry->is_default) {
+        /* The built-in theme's preview ships with the firmware. */
+        const char * plain = asset_path_plain(BREEZE_DARK_PREVIEW);
+        return plain && access(plain, R_OK) == 0 ? asset_path(BREEZE_DARK_PREVIEW) : NULL;
+    }
+    if (!entry->fullpath[0]) return NULL;
+    char preview_path[GUI_THEMES_MAX_PATH];
+    snprintf(preview_path, sizeof(preview_path), "%s", entry->fullpath);
+    char * dot = strrchr(preview_path, '.');
+    if (!dot) return NULL;
+    snprintf(dot, sizeof(preview_path) - (size_t)(dot - preview_path), ".png");
+    if (!canonical_source_is_safe(preview_path) || access(preview_path, R_OK) != 0) return NULL;
+    snprintf(buf, size, "S:%s", preview_path);
+    return buf;
+}
+
+lv_obj_t * gui_themes_add_card(lv_obj_t * grid, const gui_theme_entry_t * entry, bool selected,
+                               lv_event_cb_t cb, void * user_data) {
+    char preview_resolved[GUI_THEMES_MAX_PATH + 8];
+    const char * img_src = theme_entry_preview_src(entry, preview_resolved, sizeof(preview_resolved));
+    lv_obj_t * card = add_cover_card(grid, entry->name, img_src, 2, cb, user_data);
+    if (!card) return NULL;
+
+    /* Swatch fallback styling on cover child if no preview image */
+    if (!img_src && lv_obj_get_child_count(card) > 0) {
+        lv_obj_t * cover = lv_obj_get_child(card, 0);
+        if (cover) {
+            lv_obj_set_style_bg_color(cover, lv_color_hex(entry->preview_color), 0);
+            lv_obj_set_style_bg_opa(cover, LV_OPA_COVER, 0);
+        }
+    }
+    lv_obj_set_style_radius(card, BOARD_SCALE_PX(10), 0);
+    lv_obj_set_style_outline_width(card, selected ? BOARD_SCALE_PX(2) : 0, 0);
+    lv_obj_set_style_outline_color(card, accent_lv_color(), 0);
+    lv_obj_set_style_outline_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_outline_pad(card, BOARD_SCALE_PX(2), 0);
+    return card;
+}
+
 static void populate_theme_picker_grid(lv_obj_t * list) {
     if (!list) return;
 
@@ -1361,38 +1421,9 @@ static void populate_theme_picker_grid(lv_obj_t * list) {
         gui_theme_entry_t *entry = &s_picker_entries[i];
         bool is_selected = (strcmp(entry->filename, s_selected_filename) == 0);
 
-        char preview_resolved[GUI_THEMES_MAX_PATH + 8];
-        const char *img_src = NULL;
-
-        if (entry->is_default) {
-            /* The built-in theme's preview ships with the firmware. */
-            const char *plain = asset_path_plain(BREEZE_DARK_PREVIEW);
-            if (plain && access(plain, R_OK) == 0) img_src = asset_path(BREEZE_DARK_PREVIEW);
-        } else if (entry->fullpath[0]) {
-            char preview_path[GUI_THEMES_MAX_PATH];
-            snprintf(preview_path, sizeof(preview_path), "%s", entry->fullpath);
-            char *dot = strrchr(preview_path, '.');
-            if (dot) {
-                snprintf(dot, sizeof(preview_path) - (size_t)(dot - preview_path), ".png");
-                if (canonical_source_is_safe(preview_path) && access(preview_path, R_OK) == 0) {
-                    snprintf(preview_resolved, sizeof(preview_resolved), "S:%s", preview_path);
-                    img_src = preview_resolved;
-                }
-            }
-        }
-
-        lv_obj_t * card = add_cover_card(grid, entry->name, img_src, 2,
-                                         theme_card_click_cb, (void *)(intptr_t)i);
+        lv_obj_t * card = gui_themes_add_card(grid, entry, is_selected,
+                                              theme_card_click_cb, (void *)(intptr_t)i);
         if (!card) continue;
-
-        /* Swatch fallback styling on cover child if no preview image */
-        if (!img_src && lv_obj_get_child_count(card) > 0) {
-            lv_obj_t * cover = lv_obj_get_child(card, 0);
-            if (cover) {
-                lv_obj_set_style_bg_color(cover, lv_color_hex(entry->preview_color), 0);
-                lv_obj_set_style_bg_opa(cover, LV_OPA_COVER, 0);
-            }
-        }
 
         if (is_selected) {
             lv_obj_t * active = lv_label_create(card);
@@ -1402,12 +1433,6 @@ static void populate_theme_picker_grid(lv_obj_t * list) {
             lv_obj_set_style_text_align(active, LV_TEXT_ALIGN_CENTER, 0);
             lv_obj_set_width(active, lv_pct(100));
         }
-
-        lv_obj_set_style_radius(card, BOARD_SCALE_PX(10), 0);
-        lv_obj_set_style_outline_width(card, is_selected ? BOARD_SCALE_PX(2) : 0, 0);
-        lv_obj_set_style_outline_color(card, accent_lv_color(), 0);
-        lv_obj_set_style_outline_opa(card, LV_OPA_COVER, 0);
-        lv_obj_set_style_outline_pad(card, BOARD_SCALE_PX(2), 0);
     }
 }
 

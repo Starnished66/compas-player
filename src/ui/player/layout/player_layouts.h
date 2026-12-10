@@ -20,6 +20,8 @@
  *    bundle directory level), or registered by a plugin for this session. */
 
 #define PLAYER_LAYOUT_ID_DEFAULT "default"
+/* Bundled layout a fresh settings file starts with; falls back to Default when the image lacks it. */
+#define PLAYER_LAYOUT_ID_NEW_INSTALL "default_waveform"
 #define PLAYER_LAYOUT_ID_MAX 64
 #define PLAYER_LAYOUT_NAME_MAX 64
 #define PLAYER_LAYOUT_ACTION_MAX 64

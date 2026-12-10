@@ -10,6 +10,7 @@
 #include "gui_setup_plugins.h"
 #include "../../shell/gui_notifications.h"
 #include "../../appearance/gui_theme.h"
+#include "../../appearance/gui_themes.h"
 #include "../../shell/gui_shell.h"
 #include "../../player/layout/player_layouts.h"
 #include "../../../hardware/usb/usb_mode_control.h"
@@ -25,19 +26,21 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
 
 extern player_settings_t current_settings;
-/* Keep persisted IDs stable; Layout is appended as ID 7. Display order is
- * separate because Layout now sits between Plugins and Scan. */
+/* Keep persisted IDs stable; new steps are appended. Display order is
+ * separate because Theme and Layout sit between Plugins and Scan. */
 enum {
     STEP_WELCOME = 0, STEP_LANGUAGE = 1, STEP_TIMEZONE = 2, STEP_WIFI = 3,
-    STEP_PLUGINS = 4, STEP_SCAN = 5, STEP_COMPLETE = 6, STEP_LAYOUT = 7, STEP_GESTURES = 8
+    STEP_PLUGINS = 4, STEP_SCAN = 5, STEP_COMPLETE = 6, STEP_LAYOUT = 7, STEP_GESTURES = 8,
+    STEP_THEME = 9
 };
 static const int setup_step_order[] = {
     STEP_WELCOME, STEP_LANGUAGE, STEP_TIMEZONE, STEP_WIFI,
-    STEP_PLUGINS, STEP_LAYOUT, STEP_SCAN, STEP_GESTURES, STEP_COMPLETE
+    STEP_PLUGINS, STEP_THEME, STEP_LAYOUT, STEP_SCAN, STEP_GESTURES, STEP_COMPLETE
 };
 
 static int setup_step_position(int value) {
@@ -78,6 +81,13 @@ static void (*setup_storage_complete)(bool);
 static bool setup_scan_success;
 static char staged_layout_plugin[64];
 static char staged_layout_name[65];
+/* Theme picked in setup; applied once when setup finishes, since applying
+ * reloads the UI. Module state survives the reloads setup causes. */
+static char staged_theme[GUI_THEMES_MAX_NAME];
+static bool theme_staged;
+static gui_theme_entry_t * theme_entries;
+static size_t theme_entry_count;
+static lv_obj_t * theme_grid; /* one card per theme_entries item, in order */
 static lv_timer_t * layout_catalog_timer;
 static bool layout_catalog_ready;
 static uint64_t layout_preview_generation;
@@ -361,15 +371,26 @@ static void setup_apply_cb(lv_timer_t * timer) {
     (void)timer;
     if (setup_apply_pending && setup_screen) gui_reload_request();
 }
+/* The staged theme, or the active one until the user picks. */
+#define THEME_ENTRY_MAX 64
+static const char * staged_theme_name(void) {
+    return theme_staged ? staged_theme : gui_themes_get_selected();
+}
+static void apply_staged_theme(void) {
+    if (!theme_staged || strcmp(staged_theme, gui_themes_get_selected()) == 0) return;
+    if (!gui_themes_select(staged_theme)) show_error_toast(TR("Could not apply theme"));
+}
 static void setup_batch_finished(void) {
     if (!setup_screen || step != STEP_SCAN) return;
-    char layout_id[PLAYER_LAYOUT_ID_MAX] = "";
+    apply_staged_theme(); /* the reload below (or its retry) shows it */
+    /* A built-in card already set player_layout; only a downloaded one replaces it. */
     if (staged_layout_plugin[0] && gui_setup_plugins_layout_ready()) {
-        if (!plugin_store_get_player_layout_id(staged_layout_plugin, layout_id, sizeof(layout_id)))
-            show_error_toast(TR("Plugin is unavailable in the catalog"));
+        char layout_id[PLAYER_LAYOUT_ID_MAX] = "";
+        if (plugin_store_get_player_layout_id(staged_layout_plugin, layout_id, sizeof(layout_id)))
+            snprintf(current_settings.player_layout, sizeof(current_settings.player_layout), "%s", layout_id);
+        else show_error_toast(TR("Plugin is unavailable in the catalog"));
     }
     player_layouts_session_clear_selection();
-    snprintf(current_settings.player_layout, sizeof(current_settings.player_layout), "%s", layout_id);
     settings_save(&current_settings);
     /* Load newly installed plugin registrations before the library scan.
      * The setup state survives the UI reload; after_reload resumes the job. */
@@ -654,8 +675,82 @@ static void setup_layout_selected(const char * id, const char * name) {
     gui_setup_plugins_set_layout(staged_layout_plugin, staged_layout_name);
     schedule_render();
 }
-static void setup_default_layout_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) == LV_EVENT_CLICKED) setup_layout_selected("", TR("Default"));
+/* Settings value of a built-in layout id: Default is stored as empty. */
+static const char * builtin_layout_setting(const char * id) {
+    return strcmp(id, PLAYER_LAYOUT_ID_DEFAULT) == 0 ? "" : id;
+}
+static void setup_builtin_layout_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED || installation_blocks_navigation()) return;
+    const char * id = lv_event_get_user_data(e);
+    snprintf(current_settings.player_layout, sizeof(current_settings.player_layout), "%s", builtin_layout_setting(id));
+    setup_layout_selected("", NULL); /* drops any staged store layout and saves */
+}
+/* True when the saved layout is the one `resolved_id` shows, whichever of its
+ * ids (bundled or store copy) was saved. */
+static bool layout_setting_is(const char * resolved_id) {
+    const char * saved = current_settings.player_layout[0] ? current_settings.player_layout : PLAYER_LAYOUT_ID_DEFAULT;
+    char canonical[PLAYER_LAYOUT_ID_MAX];
+    return player_layouts_canonical_id(saved, canonical, sizeof(canonical)) && strcmp(canonical, resolved_id) == 0;
+}
+/* Card for a built-in layout, or the store copy that replaced it; false when
+ * neither is present. */
+static bool add_builtin_layout_card(lv_obj_t * grid, const char * id) {
+    char resolved_id[PLAYER_LAYOUT_ID_MAX];
+    int index = player_layouts_canonical_id(id, resolved_id, sizeof(resolved_id)) ?
+                player_layouts_find(resolved_id) : -1;
+    const player_layout_info_t * info = player_layouts_get(index);
+    if (!info) return false;
+    char preview[512], resolved[520];
+    const char * preview_src = NULL;
+    if (player_layouts_get_preview(index, preview, sizeof(preview))) {
+        snprintf(resolved, sizeof(resolved), "S:%s", preview);
+        preview_src = resolved;
+    }
+    const char * label = strcmp(id, PLAYER_LAYOUT_ID_DEFAULT) == 0 ? TR("Default") : info->name;
+    lv_obj_t * card = add_cover_card(grid, label, preview_src, 2, setup_builtin_layout_cb, (void *) id);
+    if (!card) return true;
+    bool selected = !staged_layout_plugin[0] && layout_setting_is(resolved_id);
+    lv_obj_set_style_outline_width(card, selected ? BOARD_SCALE_PX(2) : 0, 0);
+    lv_obj_set_style_outline_color(card, accent_lv_color(), 0);
+    lv_obj_set_style_outline_pad(card, BOARD_SCALE_PX(2), 0);
+    return true;
+}
+/* Two-column card grid with room for the selection ring. */
+static lv_obj_t * add_cover_grid(lv_obj_t * parent) {
+    lv_obj_t * grid = lv_obj_create(parent);
+    lv_obj_remove_style_all(grid);
+    lv_obj_set_size(grid, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_remove_flag(grid, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    configure_cover_card_grid(grid, 2);
+    lv_obj_set_style_pad_top(grid, BOARD_SCALE_PX(6), 0);
+    lv_obj_set_style_pad_bottom(grid, BOARD_SCALE_PX(6), 0);
+    return grid;
+}
+static void setup_theme_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED || installation_blocks_navigation()) return;
+    size_t index = (size_t)(uintptr_t) lv_event_get_user_data(e);
+    if (index >= theme_entry_count) return;
+    snprintf(staged_theme, sizeof(staged_theme), "%s", theme_entries[index].filename);
+    theme_staged = true;
+    /* Move the ring in place: a re-render would scroll the page to the top. */
+    for (size_t i = 0; theme_grid && i < theme_entry_count; ++i) {
+        lv_obj_t * card = lv_obj_get_child(theme_grid, (int32_t) i);
+        if (card) lv_obj_set_style_outline_width(card, i == index ? BOARD_SCALE_PX(2) : 0, 0);
+    }
+}
+static void open_theme_store_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED && !installation_blocks_navigation())
+        (void)gui_plugin_store_open_themes();
+}
+static void add_theme_grid(lv_obj_t * parent) {
+    free(theme_entries);
+    theme_entries = calloc(THEME_ENTRY_MAX, sizeof(*theme_entries));
+    theme_entry_count = theme_entries ? gui_themes_scan(theme_entries, THEME_ENTRY_MAX) : 0;
+    lv_obj_t * grid = theme_grid = add_cover_grid(parent);
+    for (size_t i = 0; i < theme_entry_count; ++i)
+        (void)gui_themes_add_card(grid, &theme_entries[i],
+                                  strcmp(theme_entries[i].filename, staged_theme_name()) == 0,
+                                  setup_theme_cb, (void *)(uintptr_t) i);
 }
 static void setup_layout_catalog_poll(lv_timer_t * timer) {
     (void)timer;
@@ -1228,6 +1323,7 @@ static void render_async(void * unused) {
         layout_catalog_timer = NULL;
     }
     lv_obj_clean(content);
+    theme_grid = NULL;
     scan_switch = NULL;
     setup_body = NULL;
 
@@ -1295,12 +1391,13 @@ static void render_async(void * unused) {
                          step == STEP_TIMEZONE ? TR("Time zone") :
                          step == STEP_WIFI ? TR("Wi-Fi") :
                          step == STEP_PLUGINS ? TR("Plugins") :
+                         step == STEP_THEME ? TR("Theme") :
                          step == STEP_LAYOUT ? TR("Player layout") : TR("Your music");
     const char * detail = step == STEP_LANGUAGE ? TR("Choose the language for your player.") :
                           step == STEP_TIMEZONE ? TR("Set your local time zone so the clock is right.") :
                           step == STEP_WIFI ? TR("Connect to Wi-Fi for streaming, updates, and online services.") :
                           step == STEP_PLUGINS ? TR("Start with these suggestions, or explore more plugins.") :
-                          step == STEP_LAYOUT ? NULL :
+                          step == STEP_THEME || step == STEP_LAYOUT ? NULL :
                           TR("Insert your SD card with music files. Compas Player can scan it and build your library.");
     if (step == STEP_LANGUAGE) {
         add_badge_title(setup_body, BADGE_GLYPH, "Aa", title);
@@ -1417,28 +1514,19 @@ static void render_async(void * unused) {
         button(footer, TR("Done"), true, next_cb);
         return;
     }
+    if (step == STEP_THEME) {
+        add_theme_grid(setup_body);
+        button(setup_body, TR("More"), false, open_theme_store_cb);
+        button(footer, TR("Continue"), true, next_cb);
+        return;
+    }
     if (step == STEP_LAYOUT) {
-        lv_obj_t * grid = lv_obj_create(setup_body);
-        lv_obj_remove_style_all(grid);
-        lv_obj_set_size(grid, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_remove_flag(grid, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        configure_cover_card_grid(grid, 2);
-        lv_obj_set_style_pad_top(grid, BOARD_SCALE_PX(6), 0);
-        lv_obj_set_style_pad_bottom(grid, BOARD_SCALE_PX(6), 0);
-        int default_index = player_layouts_find(PLAYER_LAYOUT_ID_DEFAULT);
-        char preview[512], resolved[520];
-        const char * preview_src = NULL;
-        if (player_layouts_get_preview(default_index, preview, sizeof(preview))) {
-            snprintf(resolved, sizeof(resolved), "S:%s", preview);
-            preview_src = resolved;
-        }
-        lv_obj_t * default_card = add_cover_card(grid, TR("Default"), preview_src, 2,
-                                                 setup_default_layout_cb, NULL);
-        if (default_card) {
-            lv_obj_set_style_outline_width(default_card, staged_layout_plugin[0] ? 0 : BOARD_SCALE_PX(2), 0);
-            lv_obj_set_style_outline_color(default_card, accent_lv_color(), 0);
-            lv_obj_set_style_outline_pad(default_card, BOARD_SCALE_PX(2), 0);
-        }
+        lv_obj_t * grid = add_cover_grid(setup_body);
+        /* An image without the bundled layout falls back to Default. */
+        if (!add_builtin_layout_card(grid, PLAYER_LAYOUT_ID_NEW_INSTALL) &&
+            strcmp(current_settings.player_layout, PLAYER_LAYOUT_ID_NEW_INSTALL) == 0)
+            current_settings.player_layout[0] = '\0';
+        (void)add_builtin_layout_card(grid, PLAYER_LAYOUT_ID_DEFAULT);
         layout_catalog_ready = gui_plugin_store_setup_catalog_ready();
         layout_preview_generation = plugin_store_preview_generation();
         layout_suggestion_preview[0] = '\0';
@@ -1683,5 +1771,10 @@ void gui_setup_teardown(void) {
         setup_started = false;
         setup_finalizing = setup_apply_pending = false;
         staged_layout_plugin[0] = staged_layout_name[0] = '\0';
+        theme_staged = false;
     }
+    free(theme_entries);
+    theme_entries = NULL;
+    theme_entry_count = 0;
+    theme_grid = NULL;
 }

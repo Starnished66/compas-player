@@ -365,12 +365,15 @@ int player_layouts_find(const char * id) {
 }
 
 /* Bundled layouts the store also ships: bundled id, the id its Lua
- * registers, the id the SD plugin scan gives the same XML. The newer of the
- * two wins (compas_layout_version), the store copy on a tie. */
-static const struct { const char * bundled, * session, * scanned; } store_layouts[] = {
-    { "gallery", "plugin.gallery_player", "plugin.GalleryPlayer.gallery_player" },
-    { "orbit", "plugin.orbit_player", "plugin.OrbitPlayer.orbit_player" },
-    { "panorama", "plugin.panorama_player", "plugin.PanoramaPlayer.panorama_player" },
+ * registers, the id the SD plugin scan gives the same XML, and the store
+ * copy's name, which the bundled one shows too. The newer of the two wins
+ * (compas_layout_version), the store copy on a tie. */
+static const struct { const char * bundled, * session, * scanned, * name; } store_layouts[] = {
+    { "gallery", "plugin.gallery_player", "plugin.GalleryPlayer.gallery_player", "Gallery Player" },
+    { "orbit", "plugin.orbit_player", "plugin.OrbitPlayer.orbit_player", "Orbit Player" },
+    { "panorama", "plugin.panorama_player", "plugin.PanoramaPlayer.panorama_player", "Panorama Player" },
+    { "default_waveform", "plugin.default_waveform_player", "plugin.DefaultWaveformPlayer.default_waveform_player",
+      "Default Waveform Player" },
 };
 #define STORE_LAYOUT_COUNT (sizeof(store_layouts) / sizeof(store_layouts[0]))
 
@@ -380,6 +383,13 @@ static bool in_store_pair(const char * id) {
         if (strcmp(id, store_layouts[i].bundled) == 0 || strcmp(id, store_layouts[i].session) == 0 ||
             strcmp(id, store_layouts[i].scanned) == 0) return true;
     return false;
+}
+
+/* Display name of a bundled id, or `fallback` for any other id. */
+static const char * bundled_name(const char * id, const char * fallback) {
+    for (size_t i = 0; i < STORE_LAYOUT_COUNT; ++i)
+        if (strcmp(id, store_layouts[i].bundled) == 0) return store_layouts[i].name;
+    return fallback;
 }
 
 /* Index of the present store entry of a pair, or -1. */
@@ -875,7 +885,8 @@ static void rescan_xml_layouts(void) {
         bool selected_alias = strcmp(found[i].id, current_settings.player_layout) == 0 ||
                               strcmp(found[i].id, session_selected) == 0;
         if (duplicate && !selected_alias) continue;
-        layout_entry_t * e = upsert_entry(found[i].id, found[i].name, PLAYER_LAYOUT_XML_FILE);
+        layout_entry_t * e = upsert_entry(found[i].id, bundled_name(found[i].id, found[i].name),
+                                            PLAYER_LAYOUT_XML_FILE);
         if (!e) break;
         snprintf(e->path, sizeof(e->path), "%s", found[i].path);
         e->version = in_store_pair(found[i].id) ? read_layout_version(e->path) : 0;
