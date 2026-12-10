@@ -438,9 +438,10 @@ static void pill_row_add_accessory(lv_obj_t * row, const pill_list_item_t * item
     }
 }
 
-/* One pill row of `list`; returns its height. */
+/* One pill row of `list`; returns its height. `spaced` rows stand apart, so
+ * they drop the bottom separator that only divides rows which touch. */
 static int32_t pill_list_add_row(lv_obj_t * list, const pill_list_item_t * item, int32_t icon_px,
-                                 lv_style_t * toggle_accent_style) {
+                                 lv_style_t * toggle_accent_style, bool spaced) {
     int32_t width, height;
     pill_row_size(item, &width, &height);
 
@@ -450,6 +451,7 @@ static int32_t pill_list_add_row(lv_obj_t * list, const pill_list_item_t * item,
     lv_obj_add_style(row, &native_row_min_style, 0);
     lv_obj_set_style_pad_all(row, 0, 0);
     lv_obj_add_style(row, &pill_row_bg_style, 0);
+    if (spaced) lv_obj_set_style_border_width(row, 0, 0);
     lv_obj_set_style_opa(row, LV_OPA_40, LV_STATE_DISABLED);
     lv_obj_set_style_border_opa(row, LV_OPA_30, LV_STATE_DISABLED);
     if (item->has_radius) lv_obj_set_style_radius(row, item->radius, 0);
@@ -465,7 +467,7 @@ static int32_t pill_list_add_row(lv_obj_t * list, const pill_list_item_t * item,
 
 void add_pill_list_rows(lv_obj_t * list, const pill_list_item_t * items, int count) {
     for (int i = 0; i < count; ++i)
-        pill_list_add_row(list, &items[i], BOARD_SCALE_PX(PILL_ROW_ICON_PX_DEFAULT), gui_theme_accent_style());
+        pill_list_add_row(list, &items[i], BOARD_SCALE_PX(PILL_ROW_ICON_PX_DEFAULT), gui_theme_accent_style(), false);
 }
 
 lv_obj_t * build_pill_list_screen(const char * title, lv_event_cb_t back_btn_cb,
@@ -504,7 +506,7 @@ lv_obj_t * build_pill_list_screen(const char * title, lv_event_cb_t back_btn_cb,
 
     int32_t content_h = item_count > 0 ? (item_count - 1) * row_gap : 0;
     for (int i = 0; i < item_count; i++)
-        content_h += pill_list_add_row(list, &items[i], icon_px, toggle_accent_style);
+        content_h += pill_list_add_row(list, &items[i], icon_px, toggle_accent_style, row_gap > 0);
 
     /* Headerless Home lists should occupy the actual Home viewport, ending
      * within its full viewport. Keep START and the native pads
