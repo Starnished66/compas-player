@@ -253,6 +253,11 @@ void gui_player_update_backdrop_contrast(void) {
         text = lv_color_hex(light ? GUI_BREEZE_TEXT_ON_DARK : GUI_BREEZE_TEXT_ON_LIGHT);
         secondary = lv_color_hex(light ? GUI_BREEZE_MUTED_ON_DARK : GUI_BREEZE_MUTED_ON_LIGHT);
     }
+    /* Artist and album are normal-size text: a muted color that fades into
+     * the cover steps toward the title color until it reads. */
+    lv_color_t muted_base = secondary;
+    for (int step = 1; step <= 4 && gui_theme_contrast_ratio(secondary, bg) < GUI_CONTRAST_TEXT; step++)
+        secondary = lv_color_mix(text, muted_base, (uint8_t) (step * 255 / 4));
     /* Transport glyphs come in a white set (theme2) and a dark one (theme1),
      * whichever the theme picked. Tint them with the text when the text is
      * dark, or when the theme's text was replaced: either way the stock

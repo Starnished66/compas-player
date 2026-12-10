@@ -37,8 +37,9 @@ typedef struct {
  * float. */
 #define REFLECTION_DARKEN_NUM 1
 #define REFLECTION_DARKEN_DEN 2
-/* A light theme's frost is 80% its screen color over the blurred artwork. */
-#define REFLECTION_LIGHT_TINT_WEIGHT 205
+/* A light theme's frost is half its screen color over the blurred artwork,
+ * the light counterpart of the dark theme's half-darkened cover. */
+#define REFLECTION_LIGHT_TINT_WEIGHT 128
 
 /* Square edge, in pixels, the player decodes its cover at: the active
  * layout's cover card, kept within [COVER_ART_WIDTH, ALBUMART_PLAYER_CACHE_SIZE].
