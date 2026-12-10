@@ -20,7 +20,7 @@ bool thumbnail_policy(library_thumbnail_policy_t policy) {
     return thumb_policy_cb && thumb_policy_cb(policy);
 }
 
-#define THUMBNAIL_BINDING_CAPACITY 16
+#define THUMBNAIL_BINDING_CAPACITY 24
 static thumbnail_binding_t thumbnail_bindings[THUMBNAIL_BINDING_CAPACITY];
 
 lv_obj_t *album_thumbnail_active_list;
@@ -51,13 +51,19 @@ static bool thumbnail_role_is_custom(library_thumbnail_list_role_t role) {
     return role == LIBRARY_THUMB_LIST_GROUP_SONGS_CUSTOM;
 }
 
+/* The roles that keep their own row decorator (the custom group rows, the file browser). */
+static bool thumbnail_role_installs_decorator(library_thumbnail_list_role_t role) {
+    return !thumbnail_role_is_custom(role) && role != LIBRARY_THUMB_LIST_FILE_BROWSER;
+}
+
 static bool thumbnail_role_visible_capability(library_thumbnail_list_role_t role) {
     return role != LIBRARY_THUMB_LIST_GENRE_GROUPS && role != LIBRARY_THUMB_LIST_GENRE_ALBUMS;
 }
 
 static bool thumbnail_role_compact_capability(library_thumbnail_list_role_t role) {
     return role >= LIBRARY_THUMB_LIST_ALBUMS &&
-           (role <= LIBRARY_THUMB_LIST_GROUP_SONGS_SEARCH || role == LIBRARY_THUMB_LIST_GLOBAL_SEARCH);
+           (role <= LIBRARY_THUMB_LIST_GROUP_SONGS_SEARCH || role == LIBRARY_THUMB_LIST_GLOBAL_SEARCH ||
+            role == LIBRARY_THUMB_LIST_FILE_BROWSER);
 }
 
 static library_thumbnail_context_t thumbnail_context_for_list(lv_obj_t *list) {
@@ -77,7 +83,8 @@ bool album_thumbnail_list_is_visible(lv_obj_t *list) {
     if (!binding || !thumbnail_role_visible_capability(binding->role)) return false;
     if (lv_screen_active() != binding->screen) return false;
     if (binding->role == LIBRARY_THUMB_LIST_FILES_SEARCH ||
-        binding->role == LIBRARY_THUMB_LIST_GROUP_SONGS_SEARCH) {
+        binding->role == LIBRARY_THUMB_LIST_GROUP_SONGS_SEARCH ||
+        binding->role == LIBRARY_THUMB_LIST_FILE_BROWSER) {
         return !lv_obj_has_flag(list, LV_OBJ_FLAG_HIDDEN);
     }
     if (binding->role == LIBRARY_THUMB_LIST_GROUP_SONGS_CUSTOM) {
@@ -285,7 +292,7 @@ void library_thumbnails_show_row_image(lv_obj_t * list, lv_obj_t * row, lv_obj_t
 static void thumbnail_decorate_image(lv_obj_t * list, lv_obj_t * row, lv_obj_t * image,
                                      int logical_index, int64_t representative_song_id,
                                      uint64_t artwork_key, const char * artwork_name, void * ctx,
-                                     bool touch_row) {
+                                     bool touch_row, library_thumbnail_path_cb_t path_cb, void * path_ctx) {
     /* Every write below is skipped when the value is already in place: this
      * runs again for the rows of a list whenever any thumbnail lands, and an
      * unchanged write still invalidates and relays out. */
@@ -304,7 +311,7 @@ static void thumbnail_decorate_image(lv_obj_t * list, lv_obj_t * row, lv_obj_t *
     }
     /* Card inset + thumbnail + the same breathing room before the text. */
     if (touch_row) lv_idem_set_pad_left(row, BOARD_LIBRARY_THUMB_TEXT_X);
-    if (representative_song_id <= 0 || artwork_key == 0) {
+    if ((representative_song_id <= 0 && !path_cb) || artwork_key == 0) {
         lv_idem_image_set_src(image, asset_path(THUMB_DEFAULT_ASSET));
         lv_idem_set_hidden(image, true);
         return;
@@ -323,10 +330,13 @@ static void thumbnail_decorate_image(lv_obj_t * list, lv_obj_t * row, lv_obj_t *
         if (alias) {
             if (alias->has_album && !cached)
                 queue_thumbnail(list, logical_index, THUMBNAIL_KEY_ALBUM, alias->album_key,
-                                alias->representative_song_id, METADATA_DB_GROUP_ARTIST, NULL);
+                                alias->representative_song_id, NULL, METADATA_DB_GROUP_ARTIST, NULL);
         } else if (!cached) {
-            queue_thumbnail(list, logical_index, context->key_kind, artwork_key,
-                            representative_song_id, context->artist_group_kind, artwork_name);
+            char path[THUMBNAIL_PATH_MAX];
+            bool path_only = representative_song_id <= 0;
+            if (path_only && !path_cb(path_ctx, logical_index, path, sizeof(path))) return;
+            queue_thumbnail(list, logical_index, context->key_kind, artwork_key, representative_song_id,
+                            path_only ? path : NULL, context->artist_group_kind, artwork_name);
         }
     }
 }
@@ -336,7 +346,7 @@ static void thumbnail_row_decorator(lv_obj_t * list, lv_obj_t * row, lv_obj_t * 
                                     uint64_t artwork_key, const char * artwork_name, void * ctx) {
     (void) pool_slot; /* part of the compact-list decorator signature */
     thumbnail_decorate_image(list, row, image, logical_index, representative_song_id,
-                             artwork_key, artwork_name, ctx, true);
+                             artwork_key, artwork_name, ctx, true, NULL, NULL);
 }
 
 void library_thumbnails_bind_list(lv_obj_t *screen, lv_obj_t *list,
@@ -349,7 +359,7 @@ void library_thumbnails_bind_list(lv_obj_t *screen, lv_obj_t *list,
     }
     if (!binding) return;
     *binding = (thumbnail_binding_t) { .screen = screen, .list = list, .role = role };
-    if (!thumbnail_role_is_custom(role))
+    if (thumbnail_role_installs_decorator(role))
         compact_list_set_row_decorator(list, thumbnail_row_decorator, NULL);
     if (role != LIBRARY_THUMB_LIST_FILES_SEARCH && role != LIBRARY_THUMB_LIST_GROUP_SONGS_SEARCH) {
         lv_obj_add_event_cb(screen, album_thumbnail_screen_loaded_cb, LV_EVENT_SCREEN_LOADED, list);
@@ -392,6 +402,7 @@ static const char *thumbnail_role_page(const thumbnail_binding_t *binding) {
     case LIBRARY_THUMB_LIST_GROUP_SONGS_CUSTOM: return "group_songs";
     case LIBRARY_THUMB_LIST_GROUP_SONGS_SEARCH: return "group_songs_search";
     case LIBRARY_THUMB_LIST_GLOBAL_SEARCH: return "global_search";
+    case LIBRARY_THUMB_LIST_FILE_BROWSER: return "file_browser";
     default: return "files_search";
     }
 }
@@ -446,10 +457,17 @@ void library_thumbnails_decorate_group_row(lv_obj_t *list, lv_obj_t *row,
                             artwork_key, NULL, (void *)&album_thumbnail_context);
 }
 
+void library_thumbnails_decorate_file_row(lv_obj_t *list, lv_obj_t *row, lv_obj_t *image,
+                                          int logical_index, int64_t song_id, uint64_t artwork_key,
+                                          library_thumbnail_path_cb_t path_cb, void *path_ctx) {
+    thumbnail_decorate_image(list, row, image, logical_index, song_id, artwork_key, NULL,
+                             (void *)&album_thumbnail_context, true, path_cb, path_ctx);
+}
+
 void library_thumbnails_decorate_cover_image(lv_obj_t *list, lv_obj_t *row, lv_obj_t *image,
                                              int64_t song_id, uint64_t artwork_key) {
     thumbnail_decorate_image(list, row, image, 0, song_id, artwork_key, NULL,
-                             (void *)&album_thumbnail_context, false);
+                             (void *)&album_thumbnail_context, false, NULL, NULL);
 }
 
 void library_thumbnails_note_album_page_open(void) { albums_page_open_requested_ms = db_log_now_ms(); }

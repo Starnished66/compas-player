@@ -18,7 +18,8 @@ typedef enum {
     LIBRARY_THUMB_LIST_GENRE_GROUPS,
     LIBRARY_THUMB_LIST_GENRE_ALBUMS,
     LIBRARY_THUMB_LIST_GROUP_SONGS_CUSTOM,
-    LIBRARY_THUMB_LIST_GLOBAL_SEARCH
+    LIBRARY_THUMB_LIST_GLOBAL_SEARCH,
+    LIBRARY_THUMB_LIST_FILE_BROWSER /* keeps the browser's own row decorator */
 } library_thumbnail_list_role_t;
 
 typedef enum {
@@ -80,6 +81,14 @@ void library_thumbnails_decorate_group_row(lv_obj_t *list, lv_obj_t *row,
                                            lv_obj_t *image, int logical_index,
                                            int pool_slot, int64_t song_id,
                                            uint64_t artwork_key);
+/* Writes row `logical_index`'s file path to `out`; false when it has none. Called only when a
+ * decode has to be queued, never for a row whose cover is cached. */
+typedef bool (*library_thumbnail_path_cb_t)(void *ctx, int logical_index, char *out, size_t size);
+/* A file row's cover, for a list that decorates its own rows: `song_id` is the library song, or 0
+ * for a file outside the library, whose cover is then decoded from the path `path_cb` gives. */
+void library_thumbnails_decorate_file_row(lv_obj_t *list, lv_obj_t *row, lv_obj_t *image,
+                                          int logical_index, int64_t song_id, uint64_t artwork_key,
+                                          library_thumbnail_path_cb_t path_cb, void *path_ctx);
 /* Like the group-row decorator, for a lone cover image that is not a list row
  * (the album page's hero): picture, placeholder and queueing only. The row's
  * padding is not touched, and nothing is written that already holds the value. */

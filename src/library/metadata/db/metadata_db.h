@@ -311,6 +311,8 @@ bool metadata_db_try_get_cached_song_by_path(const char * path, song_row_t * out
  * untouched (whatever out_rows[i] already held), not zeroed. */
 void metadata_db_get_songs_by_ids(const int64_t * ids, int count, song_row_t * out_rows);
 void metadata_db_get_songs_by_paths(const char * const * paths, int count, song_row_t * out_rows);
+/* Same, but returns false at once (every id -1) while the database is busy, e.g. during a scan. */
+bool metadata_db_try_get_songs_by_paths(const char * const * paths, int count, song_row_t * out_rows);
 int64_t metadata_db_get_song_title_offset(const char * path);
 
 /* Same role as metadata_db_get_song_title_offset() above, but for the

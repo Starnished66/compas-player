@@ -12,6 +12,7 @@
 #define ALBUM_THUMB_GEN_BATCH 16
 #define ALBUM_THUMB_GEN_INTER_ALBUM_US 100000
 #define ALBUM_COVER_DECODE_THREAD_STACK_SIZE (4 * 1024 * 1024)
+#define THUMBNAIL_PATH_MAX sizeof(((song_row_t *) 0)->path)
 
 typedef struct {
     lv_obj_t *screen;
@@ -49,6 +50,7 @@ typedef struct {
 
 typedef struct {
     int64_t song_id;
+    char path[THUMBNAIL_PATH_MAX]; /* a file outside the library: decoded from here, no song id */
     uint64_t key;
     thumbnail_key_kind_t key_kind;
     metadata_db_group_kind_t artist_group_kind;
@@ -205,7 +207,7 @@ void album_thumbnail_queue_remove_if(bool (*match)(const album_thumbnail_request
 bool queue_match_list(const album_thumbnail_request_t * req, const void * ctx);
 void album_thumbnail_queue_remove(thumbnail_key_kind_t key_kind, uint64_t key);
 void album_thumbnail_queue_remove_artist(uint64_t key, metadata_db_group_kind_t group_kind);
-void queue_thumbnail(lv_obj_t * list, int logical_index, thumbnail_key_kind_t key_kind, uint64_t key, int64_t representative_song_id, metadata_db_group_kind_t artist_group_kind, const char * artist_name);
+void queue_thumbnail(lv_obj_t * list, int logical_index, thumbnail_key_kind_t key_kind, uint64_t key, int64_t representative_song_id, const char * path, metadata_db_group_kind_t artist_group_kind, const char * artist_name);
 void album_thumbnail_poll_cb(lv_timer_t * timer);
 
 /* Defined in library_thumbnails_warmer.c */

@@ -387,15 +387,28 @@ void metadata_db_get_songs_by_ids(const int64_t * ids, int count, song_row_t * o
     }
 }
 
-void metadata_db_get_songs_by_paths(const char * const * paths, int count, song_row_t * out_rows) {
-    METADATA_DB_GUARD;
-    for (int i = 0; i < count; i++) out_rows[i].id = -1;
+/* Caller holds the database lock. */
+static void songs_by_paths_locked(const char * const * paths, int count, song_row_t * out_rows) {
     if (!metadata_db_db_ready || count <= 0) return;
     for (int i = 0; i < count; i++) {
         tagcache_song_t song;
         if (!tagcache_song_by_path(paths[i], &song)) continue;
         metadata_db_copy_song(&song, &out_rows[i]);
     }
+}
+
+void metadata_db_get_songs_by_paths(const char * const * paths, int count, song_row_t * out_rows) {
+    METADATA_DB_GUARD;
+    for (int i = 0; i < count; i++) out_rows[i].id = -1;
+    songs_by_paths_locked(paths, count, out_rows);
+}
+
+bool metadata_db_try_get_songs_by_paths(const char * const * paths, int count, song_row_t * out_rows) {
+    for (int i = 0; i < count; i++) out_rows[i].id = -1;
+    if (!metadata_db_query_try_lock()) return false;
+    songs_by_paths_locked(paths, count, out_rows);
+    metadata_db_query_unlock();
+    return true;
 }
 
 /* Caller holds METADATA_DB_GUARD. Rank of path in the order rank_fn defines, or -1. */

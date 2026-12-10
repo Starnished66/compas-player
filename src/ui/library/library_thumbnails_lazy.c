@@ -118,6 +118,16 @@ static bool album_thumbnail_cancel_cb(void * user_data) {
     return cache_epoch != atomic_load(&album_thumbnail_cache_epoch);
 }
 
+/* The song a request decodes: its library row, or for a file outside the library a row holding
+ * only the path (and the request's id), so the cover is looked up by its folder. */
+static bool thumbnail_request_song(const album_thumbnail_request_t * req, song_row_t * song) {
+    if (!req->path[0]) return metadata_db_get_song_by_id(req->song_id, song);
+    memset(song, 0, sizeof(*song));
+    song->id = req->song_id;
+    snprintf(song->path, sizeof(song->path), "%s", req->path);
+    return true;
+}
+
 static void * album_thumbnail_thread_func(void * arg) {
     worker_lower_priority(WORKER_NICE_BACKGROUND);
     install_thread_crash_altstack(); /* see its own comment (main.c) */
@@ -149,7 +159,7 @@ static void * album_thumbnail_thread_func(void * arg) {
     thumbnail_key_kind_t pixel_key_kind = req->key_kind;
     if (req->key_kind == THUMBNAIL_KEY_ALBUM) {
         song_row_t song;
-        if (metadata_db_get_song_by_id(req->song_id, &song)) {
+        if (thumbnail_request_song(req, &song)) {
             /* The generated thumbnail is on the card and nothing failed before: load it without
              * first working out the source's mtime (a search for cover files and two stats,
              * which only matter when something fails). */
@@ -261,9 +271,18 @@ static void start_next_album_thumbnail(void) {
     thumbnail_poll_resume();
 }
 
+/* The id a file outside the library decodes under: from its cover key, far above any database id,
+ * so the failure cache and the cache commit treat it like a song and a folder without art is not
+ * tried again. */
+static int64_t path_only_song_id(uint64_t key) {
+    return (int64_t) (key >> 2) | ((int64_t) 1 << 61);
+}
+
 void queue_thumbnail(lv_obj_t * list, int logical_index, thumbnail_key_kind_t key_kind,
-                            uint64_t key, int64_t representative_song_id,
+                            uint64_t key, int64_t representative_song_id, const char * path,
                             metadata_db_group_kind_t artist_group_kind, const char * artist_name) {
+    bool path_only = key_kind == THUMBNAIL_KEY_ALBUM && representative_song_id <= 0 && path && path[0];
+    if (path_only) representative_song_id = path_only_song_id(key);
     if ((key_kind != THUMBNAIL_KEY_ALBUM && !atomic_load(&artist_thumbnail_work_enabled)) ||
         thumbnail_policy(LIBRARY_THUMB_POLICY_LAZY) || representative_song_id <= 0 || key == 0 || album_thumbnail_scrolling ||
         list != album_thumbnail_active_list || !album_thumbnail_list_is_visible(list) ||
@@ -296,6 +315,9 @@ void queue_thumbnail(lv_obj_t * list, int logical_index, thumbnail_key_kind_t ke
         .logical_index = logical_index,
         .list = list
     };
+    if (path_only)
+        snprintf(album_thumbnail_queue[album_thumbnail_queue_count - 1].path,
+                 sizeof(album_thumbnail_queue[0].path), "%s", path);
     if (key_kind != THUMBNAIL_KEY_ALBUM)
         snprintf(album_thumbnail_queue[album_thumbnail_queue_count - 1].artist_name,
                  sizeof(album_thumbnail_queue[album_thumbnail_queue_count - 1].artist_name),
@@ -437,10 +459,10 @@ void library_thumbnails_dispatch_ready(void) {
 }
 
 void library_thumbnails_request_album(lv_obj_t * list, int64_t song_id, uint64_t artwork_key) {
-    queue_thumbnail(list, 0, THUMBNAIL_KEY_ALBUM, artwork_key, song_id, METADATA_DB_GROUP_ARTIST, NULL);
+    queue_thumbnail(list, 0, THUMBNAIL_KEY_ALBUM, artwork_key, song_id, NULL, METADATA_DB_GROUP_ARTIST, NULL);
 }
 
 void library_thumbnails_request_artist_photo(lv_obj_t * list, int64_t song_id, uint64_t key,
                                              metadata_db_group_kind_t kind, const char * name) {
-    queue_thumbnail(list, 0, THUMBNAIL_KEY_ARTIST_PHOTO, key, song_id, kind, name);
+    queue_thumbnail(list, 0, THUMBNAIL_KEY_ARTIST_PHOTO, key, song_id, NULL, kind, name);
 }

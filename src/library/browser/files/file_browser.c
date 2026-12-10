@@ -19,6 +19,8 @@
 
 #include "../../../ui/library/library_az_index.h"
 #include "../../../ui/library/library_az_table.h"
+#include "../../../ui/library/library_thumbnails.h"
+#include "../../../ui/widgets/lists/lv_idempotent.h"
 #include "../../../ui/text/rendering/ui_label_text.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -1000,6 +1002,7 @@ static void browser_delete_cb(lv_event_t *event) {
     }
     library_az_index_unregister(fb->screen);
     /* Stop visible callbacks before freeing their browser context. */
+    library_thumbnails_forget_list(fb->list);
     compact_list_set_row_decorator(fb->list, NULL, NULL);
     compact_list_set_selection(fb->list, NULL, NULL);
     compact_list_set_items(fb->list, NULL, 0);
@@ -1584,9 +1587,68 @@ static void retain_provider(void *ctx) {
 
 static void release_provider(void *ctx) { file_browser_index_close(ctx); }
 
+#ifndef FILE_BROWSER_NO_ROW_ICONS
+/* The covers of one page: its playable files are looked up in the library together. */
+typedef struct {
+    char (*paths)[sizeof(((song_row_t *) 0)->path)];
+    const char **path_ptrs;
+    int *rows;
+    song_row_t *found;
+    int count;
+} cover_batch_t;
+
+static void cover_batch_close(cover_batch_t *batch) {
+    free(batch->paths); free(batch->path_ptrs); free(batch->rows); free(batch->found);
+    *batch = (cover_batch_t) {0};
+}
+
+static bool cover_batch_open(cover_batch_t *batch, int capacity) {
+    *batch = (cover_batch_t) {0};
+    batch->paths = calloc((size_t)capacity, sizeof(*batch->paths));
+    batch->path_ptrs = calloc((size_t)capacity, sizeof(*batch->path_ptrs));
+    batch->rows = calloc((size_t)capacity, sizeof(*batch->rows));
+    batch->found = calloc((size_t)capacity, sizeof(*batch->found));
+    if (batch->paths && batch->path_ptrs && batch->rows && batch->found) return true;
+    cover_batch_close(batch);
+    return false;
+}
+
+static void cover_batch_add(cover_batch_t *batch, int row, const char *directory, const char *name) {
+    char *path = batch->paths[batch->count];
+    if (snprintf(path, sizeof(batch->paths[0]), "%s/%s", directory, name) >= (int)sizeof(batch->paths[0])) return;
+    batch->path_ptrs[batch->count] = path;
+    batch->rows[batch->count++] = row;
+}
+
+/* A library file takes its song's cover key and the song id as the row identity, so the cover is
+ * shared with the library lists. Any other file is keyed by its folder like an untagged song, and
+ * its identity is negative (its own position), which tells the decorator it has no song id. */
+static void cover_batch_apply(cover_batch_t *batch, int offset, compact_list_page_row_t rows[]) {
+    if (!batch->count) return;
+    /* Never wait for a scan: a busy database leaves every file keyed by its folder. */
+    (void)metadata_db_try_get_songs_by_paths(batch->path_ptrs, batch->count, batch->found);
+    for (int i = 0; i < batch->count; i++) {
+        compact_list_page_row_t *row = &rows[batch->rows[i]];
+        if (batch->found[i].id > 0) {
+            row->identity = batch->found[i].id;
+            row->artwork_key = song_album_thumbnail_key(&batch->found[i]);
+            continue;
+        }
+        song_row_t file = { .id = 0 };
+        snprintf(file.path, sizeof(file.path), "%s", batch->path_ptrs[i]);
+        row->identity = -(int64_t)(offset + batch->rows[i]) - 1;
+        row->artwork_key = song_album_thumbnail_key(&file);
+    }
+}
+#endif
+
 static int fetch_entries(void *ctx, int offset, int count, compact_list_page_row_t rows[]) {
     const file_browser_index_t *index = ctx;
     int n = 0;
+#ifndef FILE_BROWSER_NO_ROW_ICONS
+    cover_batch_t covers;
+    bool covering = cover_batch_open(&covers, count);
+#endif
     for (; n < count; n++) {
         dir_entry_t entry;
         if (!index_entry_at(index, (unsigned)(offset + n), &entry)) break;
@@ -1598,6 +1660,9 @@ static int fetch_entries(void *ctx, int offset, int count, compact_list_page_row
             if (*c == '\n' || *c == '\r' || *c == '\t') *c = ' ';
         row->identity = offset + n;
         row->aux_key = entry.is_dir ? 1 : (entry.is_playlist || entry.is_cue) ? 2 : entry.is_other ? 3 : 4;
+#ifndef FILE_BROWSER_NO_ROW_ICONS
+        if (covering && row->aux_key == 4) cover_batch_add(&covers, n, index->directory, entry.name);
+#endif
         if (!entry.is_dir) {
             char extension[256] = "", size[64] = "";
             const char *dot = strrchr(entry.name, '.');
@@ -1612,6 +1677,12 @@ static int fetch_entries(void *ctx, int offset, int count, compact_list_page_row
                      extension, extension[0] && size[0] ? " · " : "", size);
         }
     }
+#ifndef FILE_BROWSER_NO_ROW_ICONS
+    if (covering) {
+        cover_batch_apply(&covers, offset, rows);
+        cover_batch_close(&covers);
+    }
+#endif
     return n;
 }
 
@@ -1642,38 +1713,62 @@ static const char *entry_icon(file_browser_t *fb, unsigned kind) {
 }
 #endif
 
+static void decorate_find_mark(const file_browser_t *fb, lv_obj_t *row, int index) {
+    /* Decorators run again for every visible row whenever a cover lands: write only changes. */
+    int32_t width = index == fb->find_mark_ordinal ? BOARD_SCALE_PX_MIN(2, 1) : 0;
+    if (width) lv_obj_set_style_outline_color(row, accent_lv_color(), 0);
+    if (!lv_idem_local_is(row, LV_STYLE_OUTLINE_WIDTH, width)) lv_obj_set_style_outline_width(row, width, 0);
+}
+
+#ifndef FILE_BROWSER_NO_ROW_ICONS
+/* The file at a row, asked for only when its cover has to be decoded. */
+static bool entry_path(void *ctx, int index, char *out, size_t size) {
+    const file_browser_t *fb = ctx;
+    return file_browser_index_path_at(fb->current_index, (unsigned)index, out, size);
+}
+#endif
+
 static void decorate_entry(lv_obj_t *list, lv_obj_t *row, lv_obj_t *image, int index,
                           int slot, int64_t identity, uint64_t artwork_key,
                           const char *artwork_name, void *ctx) {
-    (void)slot; (void)identity; (void)artwork_key; (void)artwork_name;
+    (void)slot; (void)artwork_name;
     file_browser_t *fb = ctx;
     compact_list_page_row_t cached;
     const char *src = NULL;
 #ifndef FILE_BROWSER_NO_ROW_ICONS
+    /* Only playable files carry a cover key; a negative identity is a file outside the library. */
+    if (artwork_key) {
+        library_thumbnails_decorate_file_row(list, row, image, index, identity > 0 ? identity : 0,
+                                             artwork_key, entry_path, fb);
+        decorate_find_mark(fb, row, index);
+        return;
+    }
     if (compact_list_copy_cached_row(list, index, &cached)) {
         src = entry_icon(fb, (unsigned)cached.aux_key);
     }
 #else
-    (void)cached;
+    (void)cached; (void)identity; (void)artwork_key;
 #endif
-    lv_image_set_src(image, src);
+    lv_idem_image_set_src(image, src);
     if (src) {
-        lv_obj_remove_flag(image, LV_OBJ_FLAG_HIDDEN);
+        lv_idem_set_hidden(image, false);
         int32_t width = lv_image_get_src_width(image);
         bool symbol = lv_image_src_get_type(src) == LV_IMAGE_SRC_SYMBOL;
         /* LVGL draws symbols at font size. Center them in the same icon slot;
          * the decorator image's user data is its supported alignment offset. */
-        lv_obj_set_user_data(image, (void *)(intptr_t)(symbol ? (width - LIST_ROW_ICON_SIZE) / 2 : 0));
-        if (width > 0) lv_image_set_scale(image, symbol ? LV_SCALE_NONE :
+        /* Beside song covers, the icon sits centred in the cover column and the name lines up
+         * with the song titles. */
+        bool cover_column = fb->current_index && fb->current_index->playable_count > 0;
+        int32_t shift = cover_column ? (BOARD_LIBRARY_THUMB_PX - LIST_ROW_ICON_SIZE) / 2 : 0;
+        lv_obj_set_user_data(image, (void *)(intptr_t)((symbol ? (width - LIST_ROW_ICON_SIZE) / 2 : 0) - shift));
+        if (width > 0) lv_idem_image_set_scale(image, symbol ? LV_SCALE_NONE :
             (uint32_t)LIST_ROW_ICON_SIZE * LV_SCALE_NONE / width);
-        lv_obj_set_style_pad_left(row, LIST_ROW_LABEL_WITH_ICON_INSET, 0);
+        lv_idem_set_pad_left(row, cover_column ? BOARD_LIBRARY_THUMB_TEXT_X : LIST_ROW_LABEL_WITH_ICON_INSET);
     } else {
-        lv_obj_add_flag(image, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_pad_left(row, LIST_ROW_LABEL_INSET, 0);
+        lv_idem_set_hidden(image, true);
+        lv_idem_set_pad_left(row, LIST_ROW_LABEL_INSET);
     }
-    bool match = index == fb->find_mark_ordinal;
-    lv_obj_set_style_outline_color(row, accent_lv_color(), 0);
-    lv_obj_set_style_outline_width(row, match ? BOARD_SCALE_PX_MIN(2, 1) : 0, 0);
+    decorate_find_mark(fb, row, index);
 }
 
 static void browser_az_table(int jump[27]) {
@@ -1737,6 +1832,7 @@ static void rebuild_list(file_browser_t * fb) {
     lv_obj_add_flag(fb->state_list, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(fb->list, LV_OBJ_FLAG_HIDDEN);
     library_az_index_set_reverse(fb->screen, fb->current_index->reverse);
+    library_thumbnails_group_rows_rebuilt(fb->list);
     compact_list_set_paged_provider(fb->list, fetch_entries, fb->current_index, fb->entry_count);
 }
 
@@ -1796,6 +1892,7 @@ static void build_browser_lists(file_browser_t *fb) {
     compact_list_set_empty_heading(fb->list, "");
     compact_list_set_provider_lifetime(fb->list, retain_provider, release_provider);
     compact_list_set_row_decorator(fb->list, decorate_entry, fb);
+    library_thumbnails_bind_list(fb->screen, fb->list, LIBRARY_THUMB_LIST_FILE_BROWSER);
     if (fb->callbacks.on_selection) compact_list_set_selection(fb->list, selection_state, fb);
     library_az_index_register_table(fb->screen, fb->list, browser_az_table, browser_az_allowed);
 }
