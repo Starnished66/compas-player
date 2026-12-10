@@ -250,6 +250,15 @@
      int32_t mid_int = mid >> 10;
      if(cir_x[cir_size - 1] != mid_int || cir_y[cir_size - 1] != mid_int) {
          int32_t tmp_val = mid - (mid_int << 10);
+@@ -1214,6 +1297,8 @@
+         }
+         y++;
+     }
++    /*A small squircle can end before line `radius`: close the table so every line has an end*/
++    for(; y <= radius; y++) c->opa_start_on_y[y] = cir_size;
+ 
+     lv_free(cir_x);
+ }
 --- a/src/draw/sw/lv_draw_sw_border.c
 +++ b/src/draw/sw/lv_draw_sw_border.c
 @@ -34,7 +34,7 @@
