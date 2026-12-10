@@ -39,6 +39,7 @@ void player_set_track_display_text(const char * title, const char * artist, cons
 void player_set_format_badge_text(const char * text);
 void player_progress_display_reset(void);
 void player_progress_display_set_deferred(double position, double duration_seconds);
+double player_progress_deferred_duration(void);
 void player_track_change_timeline_play(void);
 
 /* Cover decode launchers in gui_player.c, used for artwork dispatch. */

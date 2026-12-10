@@ -305,6 +305,15 @@ void prev_btn_event_cb(lv_event_t * e) {
     if (!gui_player_local_playback_allowed()) return;
     reset_decoder_failure_tracking();
     if (player_queue_model_current() < 0) return;
+    if (deferred_resume_pending) {
+        if (deferred_resume_position > PREV_BUTTON_REWIND_THRESHOLD_SECONDS) {
+            deferred_resume_position = 0.0;
+            player_progress_display_set_deferred(0.0, player_progress_deferred_duration());
+        } else {
+            gui_player_step_manual(-1);
+        }
+        return;
+    }
     if (transport_skip_manual(-1)) return;
     if (audio_get_position_seconds() > PREV_BUTTON_REWIND_THRESHOLD_SECONDS) {
         audio_seek(0.0);
@@ -465,7 +474,13 @@ void gui_player_handle_track_finished(void) {
         commit_auto_advance();
         play_track_at_from_internal(finished_index, 0.0, false, false);
     } else {
+        /* Queue ran out: keep the last track loaded so seek, Previous and Play still work. */
+        double duration = audio_get_duration_seconds();
+        deferred_resume_pending = true;
+        deferred_resume_position = 0.0;
         set_play_button_state(false);
+        if (duration > 0.0) player_progress_display_set_deferred(0.0, duration);
+        else player_progress_display_reset();
     }
 }
 

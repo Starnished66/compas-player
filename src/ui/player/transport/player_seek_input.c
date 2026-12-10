@@ -1,5 +1,7 @@
 #include "player_seek_input.h"
 #include "../../shell/gui_shell.h"
+#include "../screen/gui_player.h"
+#include "../screen/gui_player_internal.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -181,6 +183,16 @@ void player_seek_input_slider_event(lv_event_t * e, int32_t * displayed_percent)
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         double duration = audio_get_duration_seconds();
         int32_t percent = player_seekbar_get_value(slider);
+        if (deferred_resume_pending && player_progress_deferred_duration() > 0.0) {
+            /* Nothing is playing: remember the spot, Play starts from it. */
+            double total = player_progress_deferred_duration();
+            deferred_resume_position = total * (double) percent / 100.0;
+            player_progress_display_set_deferred(deferred_resume_position, total);
+            *displayed_percent = percent;
+            user_seeking = false;
+            cancel_pending_progress_seek();
+            return;
+        }
         pending_progress_seek_percent = (double) percent;
         pending_progress_seek_seconds = duration * ((double) percent / 100.0);
         *displayed_percent = percent;

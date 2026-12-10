@@ -174,7 +174,15 @@ void player_progress_display_reset(void) {
     if (dur_label) lv_label_set_text(dur_label, "--:--");
 }
 
+static double deferred_duration_seconds;
+
+double player_progress_deferred_duration(void) {
+    return deferred_duration_seconds;
+}
+
 void player_progress_display_set_deferred(double position, double duration_seconds) {
+    if (duration_seconds <= 0.0) return;
+    deferred_duration_seconds = duration_seconds;
     int32_t percent = (int32_t) ((position / duration_seconds) * 100.0);
     displayed_progress_percent = percent;
     player_seekbar_set_value(progress_slider, percent);
