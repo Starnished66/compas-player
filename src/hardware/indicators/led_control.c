@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #define LED_CLASS_DIR "/sys/class/leds"
+#define SGM31324_PATTERN_PATH LED_CLASS_DIR "/sgm31324-leds/led_pattern"
 /* Keep the charge-status indicator at its existing raw midpoint brightness. */
 #define LED_STATUS_RAW_BRIGHTNESS 50
 #define LED_RED_RAW_BRIGHTNESS_MAX 100
@@ -51,6 +52,40 @@ static char trigger_cache[2][16];
 static bool override_active = false;
 static bool effects_suspended = false;
 static bool status_enabled = false;
+static int sgm31324_backend = -1;
+static int sgm31324_pattern = -1;
+
+static bool has_sgm31324_backend(void) {
+    if (sgm31324_backend < 0)
+        sgm31324_backend = access(SGM31324_PATTERN_PATH, F_OK) == 0;
+    return sgm31324_backend != 0;
+}
+
+/* Charge state shown by the status indicator. A charge limit that has
+ * stopped charging counts as full. */
+static void charge_status(bool * charging, bool * full) {
+    bool connected = battery_get_external_power_state() != BATTERY_EXTERNAL_POWER_DISCONNECTED;
+    *full = connected && (battery_is_full() || charge_limiter_is_confirmed_off());
+    *charging = !*full && connected && battery_is_charging();
+}
+
+/* SGM31324 boards (TempoTec V1, R3 Pro II) pick one of the stock patterns:
+ * 6 breathes red while charging, 8 is steady green when full, 0 is off. */
+static void apply_sgm31324_status(bool enabled) {
+    int pattern = 0;
+    if (enabled) {
+        bool charging, full;
+        charge_status(&charging, &full);
+        pattern = full ? 8 : (charging ? 6 : 0);
+    }
+    if (sgm31324_pattern == pattern) return;
+
+    FILE * f = fopen(SGM31324_PATTERN_PATH, "w");
+    if (!f) return;
+    bool ok = fprintf(f, "%d", pattern) >= 0;
+    if (fclose(f) != 0) ok = false;
+    if (ok) sgm31324_pattern = pattern;
+}
 
 static int led_index(led_control_color_t color) {
     if (color == LED_CONTROL_RED) return 0;
@@ -143,15 +178,12 @@ static void apply_status_colors(bool enabled) {
     int blue_raw = 0;
     if (enabled) {
         /* Keep charge-status behavior at raw 50 for both LEDs. */
-        bool capped = charge_limiter_is_confirmed_off();
-        battery_external_power_state_t power_state = battery_get_external_power_state();
-        bool power_disconnected = power_state == BATTERY_EXTERNAL_POWER_DISCONNECTED;
-        bool full = !power_disconnected && (battery_is_full() || capped);
-        bool charging = !full && !power_disconnected && battery_is_charging();
+        bool charging, full;
+        charge_status(&charging, &full);
         red_raw = charging ? LED_STATUS_RAW_BRIGHTNESS : 0;
         blue_raw = full ? LED_STATUS_RAW_BRIGHTNESS : 0;
-        DBG_LOG("led_control: capped=%d power_state=%d full=%d charging=%d red_raw=%d blue_raw=%d\n",
-                capped, (int) power_state, full, charging, red_raw, blue_raw);
+        DBG_LOG("led_control: full=%d charging=%d red_raw=%d blue_raw=%d\n",
+                full, charging, red_raw, blue_raw);
     }
 
     if (wants_status[0]) {
@@ -212,6 +244,10 @@ bool led_control_available(void) {
 
 void led_control_apply(bool enabled) {
     status_enabled = enabled;
+    if (has_sgm31324_backend()) {
+        apply_sgm31324_status(enabled);
+        return;
+    }
     /* A plugin's explicit modes survive changes to the user's indicator
      * preference; only colors returned to status mode follow that setting. */
     /* Forced writes: reasserting trigger=none (which also drops the brightness
@@ -398,6 +434,11 @@ static void resume_color_effect(int index) {
 void led_control_resume(bool enabled) {
     if (!effects_suspended) return;
     effects_suspended = false;
+    if (has_sgm31324_backend()) {
+        status_enabled = enabled;
+        apply_sgm31324_status(enabled);
+        return;
+    }
     if (!override_active) {
         led_control_apply(enabled);
         return;
@@ -411,6 +452,10 @@ void led_control_resume(bool enabled) {
 
 void led_control_poll(bool enabled) {
     status_enabled = enabled;
+    if (has_sgm31324_backend()) {
+        apply_sgm31324_status(enabled);
+        return;
+    }
     if (!override_active && !enabled) return;
     apply_status_colors(enabled);
 }
