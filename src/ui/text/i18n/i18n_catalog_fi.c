@@ -1137,6 +1137,7 @@ const i18n_entry_t i18n_entries_fi[] = {
     {"Shuffle from a random song", (const char * const[]){"Aloita satunnaisesta kappaleesta"}, 1},
     {"Shuffle once", (const char * const[]){"Sekoita kerran"}, 1},
     {"Shuffle with repeat", (const char * const[]){"Sekoitus ja toisto"}, 1},
+    {"Shutdown/Sleep after", (const char * const[]){"Sammutus/lepotilaviive"}, 1},
     {"Sibilance HF", (const char * const[]){"Sibilanssi korkea"}, 1},
     {"Sibilance LF", (const char * const[]){"Sibilanssi matala"}, 1},
     {"Side EQ", (const char * const[]){"Sivu-EQ"}, 1},

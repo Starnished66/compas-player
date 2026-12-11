@@ -1137,6 +1137,7 @@ const i18n_entry_t i18n_entries_ru[] = {
     {"Shuffle from a random song", (const char * const[]){"Начать воспроизведение со случайной песни"}, 1},
     {"Shuffle once", (const char * const[]){"Перемешать один раз"}, 1},
     {"Shuffle with repeat", (const char * const[]){"Вперемешку с повтором"}, 1},
+    {"Shutdown/Sleep after", (const char * const[]){"Выключение/сон через"}, 1},
     {"Sibilance HF", (const char * const[]){"Сибилянты ВЧ"}, 1},
     {"Sibilance LF", (const char * const[]){"Сибилянты НЧ"}, 1},
     {"Side EQ", (const char * const[]){"Боковой EQ"}, 1},

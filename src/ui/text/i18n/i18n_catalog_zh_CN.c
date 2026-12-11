@@ -1137,6 +1137,7 @@ const i18n_entry_t i18n_entries_zh_CN[] = {
     {"Shuffle from a random song", (const char * const[]){"从随机歌曲开始随机播放"}, 1},
     {"Shuffle once", (const char * const[]){"随机播放一次"}, 1},
     {"Shuffle with repeat", (const char * const[]){"随机循环播放"}, 1},
+    {"Shutdown/Sleep after", (const char * const[]){"关机/睡眠延时"}, 1},
     {"Sibilance HF", (const char * const[]){"高频齿音"}, 1},
     {"Sibilance LF", (const char * const[]){"低频齿音"}, 1},
     {"Side EQ", (const char * const[]){"侧边 EQ"}, 1},

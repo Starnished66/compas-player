@@ -273,7 +273,7 @@ static void build_idle_timeout_controls(lv_obj_t * content) {
     idle_shutdown_ui = build_setting_slider(content, &(setting_slider_cfg_t) {
         .toggle_label = TR("Idle shutdown"), .checked = current_settings.idle_shutdown_enabled,
         .switch_cb = idle_shutdown_switch_event_cb,
-        .caption = TR("Stop after"), .max_index = IDLE_SHUTDOWN_STEP_COUNT - 1,
+        .caption = TR("Shutdown/Sleep after"), .max_index = IDLE_SHUTDOWN_STEP_COUNT - 1,
         .index = idle_shutdown_minutes_to_step_index(current_settings.idle_shutdown_minutes),
         .steps = IDLE_SHUTDOWN_STEPS, .fmt = format_idle_shutdown,
         .slider_cb = idle_shutdown_slider_event_cb,

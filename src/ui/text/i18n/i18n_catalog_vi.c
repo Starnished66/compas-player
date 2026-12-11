@@ -1137,6 +1137,7 @@ const i18n_entry_t i18n_entries_vi[] = {
     {"Shuffle from a random song", (const char * const[]){"Phát ngẫu nhiên từ một bài hát"}, 1},
     {"Shuffle once", (const char * const[]){"Phát ngẫu nhiên một lần"}, 1},
     {"Shuffle with repeat", (const char * const[]){"Phát ngẫu nhiên có lặp lại"}, 1},
+    {"Shutdown/Sleep after", (const char * const[]){"Tắt nguồn/Ngủ sau"}, 1},
     {"Sibilance HF", (const char * const[]){"Âm xuýt tần cao"}, 1},
     {"Sibilance LF", (const char * const[]){"Âm xuýt tần thấp"}, 1},
     {"Side EQ", (const char * const[]){"EQ kênh bên"}, 1},

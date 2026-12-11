@@ -1137,6 +1137,7 @@ const i18n_entry_t i18n_entries_ja[] = {
     {"Shuffle from a random song", (const char * const[]){"ランダムな曲からシャッフル再生"}, 1},
     {"Shuffle once", (const char * const[]){"1回シャッフル"}, 1},
     {"Shuffle with repeat", (const char * const[]){"リピートしてシャッフル"}, 1},
+    {"Shutdown/Sleep after", (const char * const[]){"電源オフ/スリープまでの時間"}, 1},
     {"Sibilance HF", (const char * const[]){"歯擦音 (高域)"}, 1},
     {"Sibilance LF", (const char * const[]){"歯擦音 (低域)"}, 1},
     {"Side EQ", (const char * const[]){"サイド EQ"}, 1},
