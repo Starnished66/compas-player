@@ -87,6 +87,12 @@ static uint32_t suspend_duration_ms_now(void) {
     return (uint32_t) (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
+uint32_t power_suspend_clock_s(void) {
+    struct timespec ts;
+    clock_gettime(suspend_duration_clock_id(), &ts);
+    return (uint32_t) ts.tv_sec;
+}
+
 /* Logs elapsed suspend time and the last wake IRQ when runtime logging is
  * enabled. */
 static void log_suspend_diagnostics(uint32_t slept_ms, bool suspend_write_ok, int write_errno) {
@@ -214,13 +220,13 @@ static void queue_radio_recovery(bool wifi_was_on, bool bt_was_on, bool end_only
     }
 }
 
-void power_suspend_now(void) {
+power_suspend_result_t power_suspend_now(unsigned wake_after_s) {
     woke_on_external_power = false;
     /* Recheck at the suspend boundary, independently of the UI idle gate.
      * An uncertain sample must never authorize sleeping on external power. */
     if (battery_get_external_power_state() != BATTERY_EXTERNAL_POWER_DISCONNECTED) {
         SUSPEND_LOG("blocked: external power connected or unknown");
-        return;
+        return POWER_SUSPEND_SKIPPED_POWER;
     }
     settings_save_drain(); /* queued toggle changes must be on storage before sleeping */
     const bool diagnostics_enabled = db_log_enabled();
@@ -240,7 +246,7 @@ void power_suspend_now(void) {
             if (prepare_status < 0) {
                 SUSPEND_LOG("radio restore deferred: shutdown completion unknown");
                 queue_radio_recovery(wifi_was_on, bt_was_on, false);
-                return;
+                return POWER_SUSPEND_FAILED;
             }
             if (experimental_radio_action("suspend-end", RADIO_UI_ACTION_TIMEOUT_MS) == 0) {
                 queue_radio_restore(wifi_was_on, bt_was_on);
@@ -248,7 +254,7 @@ void power_suspend_now(void) {
                 SUSPEND_LOG("radio restore deferred: suspend-end failed");
                 queue_radio_recovery(wifi_was_on, bt_was_on, true);
             }
-            return;
+            return POWER_SUSPEND_FAILED;
         }
     } else {
         if (wifi_was_on) {
@@ -277,20 +283,31 @@ void power_suspend_now(void) {
              * as in the stock player. Stay awake and bring back what was on. */
             SUSPEND_LOG("cancelled: AIC radio shutdown incomplete");
             queue_radio_restore(wifi_was_on, bt_was_on);
-            return;
+            return POWER_SUSPEND_FAILED;
         }
     }
 
     SUSPEND_LOG("framebuffer_blank begin");
     write_sysfs("/sys/class/graphics/fb0/blank", "4"); /* FB_BLANK_POWERDOWN */
 
+    power_suspend_result_t result = POWER_SUSPEND_SKIPPED_POWER;
     /* USB can be inserted while radio shutdown is in progress. In that
      * case unwind the preparation below without writing the sleep request. */
     if (battery_get_external_power_state() == BATTERY_EXTERNAL_POWER_DISCONNECTED) {
         SUSPEND_LOG("mem_write begin monotonic_ms=%u", monotonic_ms());
         uint32_t sleep_start_ms = diagnostics_enabled ? suspend_duration_ms_now() : 0;
         int suspend_write_errno = 0;
+        bool alarm_armed = false;
+        if (wake_after_s > 0) {
+            char alarm[24];
+            snprintf(alarm, sizeof(alarm), "+%u", wake_after_s);
+            write_sysfs("/sys/class/rtc/rtc0/wakealarm", "0"); /* a stale alarm blocks a new one */
+            alarm_armed = write_sysfs_checked("/sys/class/rtc/rtc0/wakealarm", alarm, NULL);
+            SUSPEND_LOG("wake_alarm s=%u ok=%d", wake_after_s, alarm_armed);
+        }
         bool suspend_write_ok = write_sysfs_checked("/sys/power/state", "mem", &suspend_write_errno);
+        if (alarm_armed) write_sysfs("/sys/class/rtc/rtc0/wakealarm", "0");
+        result = suspend_write_ok ? POWER_SUSPEND_SLEPT : POWER_SUSPEND_FAILED;
 #ifndef HOST_BUILD
         audio_output_rewrite_output_port(); /* Sleep cut the amplifier's power. */
 #endif
@@ -299,7 +316,7 @@ void power_suspend_now(void) {
          * press with the cable in would leave the screen off. Armed: one
          * REG00h read. The 1 Hz sysfs online flag is the fallback when
          * that read fails, and only CONNECTED counts. No wait. */
-        if (!axp2101_wake_is_armed()) {
+        if (!suspend_write_ok || !axp2101_wake_is_armed()) {
             woke_on_external_power = false;
         } else if (charge_limiter_vbus_present(&vbus_present)) {
             woke_on_external_power = vbus_present;
@@ -321,7 +338,8 @@ void power_suspend_now(void) {
     if (experimental_radio && experimental_radio_action("suspend-end", RADIO_UI_ACTION_TIMEOUT_MS) != 0) {
         SUSPEND_LOG("radio restore deferred: suspend-end failed");
         queue_radio_recovery(wifi_was_on, bt_was_on, true);
-        return;
+        return result;
     }
     queue_radio_restore(wifi_was_on, bt_was_on);
+    return result;
 }

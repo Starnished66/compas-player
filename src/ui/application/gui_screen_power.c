@@ -90,6 +90,36 @@ static bool idle_blocked_by_external_power = false;
 /* Idle power off was requested and has not yet been seen to either end the process or be refused. */
 static bool idle_poweroff_requested = false;
 
+/* An idle sleep that returned without anyone pressing anything is an
+ * unconfirmed wake: the screen comes on, but with no input for a minute it
+ * goes dark again and the idle action is due at once. Any input confirms it. */
+#define UNCONFIRMED_WAKE_SCREEN_MS (60 * 1000)
+#define UNCONFIRMED_WAKE_INPUT_SLACK_MS 100
+static bool wake_unconfirmed = false;
+static uint32_t wake_unconfirmed_tick = 0;
+
+/* A device left asleep powers itself off after this long. The chain starts at
+ * the first idle suspend after a real wake; stray wakes that sleep again keep it. */
+#define IDLE_SLEEP_POWER_OFF_S (10u * 60 * 60)
+#define IDLE_SLEEP_POWER_OFF_SLACK_S 60u
+static bool sleep_chain_active = false;
+static uint32_t sleep_chain_start_s = 0;
+
+static void sleep_chain_end(void) {
+    sleep_chain_active = false;
+}
+
+static uint32_t sleep_chain_elapsed_s(void) {
+    return power_suspend_clock_s() - sleep_chain_start_s;
+}
+
+/* A suspend that failed is retried after 1, 2, 4 then 8 minutes, which stand in
+ * for idle_shutdown_minutes (measured from screen_off_since_tick) until it
+ * succeeds, and the device powers off after IDLE_SUSPEND_MAX_FAILURES. */
+#define IDLE_SUSPEND_MAX_FAILURES 4
+static unsigned idle_suspend_failures = 0;
+static uint32_t idle_retry_delay_ms = 0;
+
 /* Receiver modes that need their radio or gadget up to keep receiving. Bluetooth DAC only
  * counts while a phone is connected or audio flows: idle with nothing connected it sleeps
  * (the mode is remembered across suspend and power off). */
@@ -931,7 +961,27 @@ static void poll_screen_inactivity_timeout(void) {
         request_screen_power(false);
         inactivity_dimmed = false;
     }
+    /* A wake nobody asked for sleeps again soon, whatever the timeout setting. */
+    if (wake_unconfirmed && backlight_screen_is_on() &&
+        lv_tick_elaps(wake_unconfirmed_tick) >= UNCONFIRMED_WAKE_SCREEN_MS) {
+        request_screen_power(false);
+        inactivity_dimmed = false;
+    }
 #endif
+}
+
+/* Input since the wake tick leaves LVGL's inactive time shorter than the time
+ * since the wake. The wake itself triggers activity at that tick, and touch and
+ * mapped button actions trigger it again; a dropped wake-key echo does not.
+ * Playback started any other way (a headset, a remote) confirms it too. */
+static void poll_wake_confirmation(void) {
+    if (wake_unconfirmed &&
+        (audio_is_playing() ||
+         lv_display_get_inactive_time(NULL) + UNCONFIRMED_WAKE_INPUT_SLACK_MS < lv_tick_elaps(wake_unconfirmed_tick)))
+    {
+        wake_unconfirmed = false;
+        sleep_chain_end();
+    }
 }
 
 /* Restarts the idle countdown when the screen just went dark, or when playback
@@ -966,6 +1016,18 @@ static void poll_radio_suspend(bool playing_now_for_idle, bool external_power_bl
     }
 }
 
+static void idle_retry_reset(void) {
+    idle_suspend_failures = 0;
+    idle_retry_delay_ms = 0;
+}
+
+/* How long the screen must have been off before the idle action runs. */
+static uint32_t idle_action_delay_ms(void) {
+    if (idle_retry_delay_ms) return idle_retry_delay_ms;
+    if (wake_unconfirmed) return 0;
+    return (uint32_t) current_settings.idle_shutdown_minutes * 60 * 1000;
+}
+
 #ifdef TEST_BUILD_TAG
 /* Diagnostic logging for idle suspend/shutdown blockers. When an idle
  * deadline expires but background work is active, log which subsystems
@@ -974,7 +1036,7 @@ static void log_idle_blockers(bool external_power_blocks_idle) {
     uint32_t idle_elapsed_ms = lv_tick_elaps(screen_off_since_tick);
     bool radio_suspend_due = !radios_suspended && idle_elapsed_ms >= RADIO_SUSPEND_DELAY_MS;
     bool idle_action_due = !idle_shutdown_attempted && current_settings.idle_shutdown_enabled &&
-                           idle_elapsed_ms >= (uint32_t) current_settings.idle_shutdown_minutes * 60 * 1000;
+                           idle_elapsed_ms >= idle_action_delay_ms();
     if ((radio_suspend_due || idle_action_due) &&
         !idle_power_action_blocked(external_power_blocks_idle)) {
         bool library_busy = gui_library_has_background_work();
@@ -1007,13 +1069,113 @@ static void log_idle_blockers(bool external_power_blocks_idle) {
  * DAC screen its policy back, panel still dark, unless its power-off is
  * already under way. */
 static bool idle_power_action_ready(bool external_power_blocks_idle) {
+    if (!current_settings.idle_shutdown_enabled) {
+        idle_retry_reset();
+        sleep_chain_end();
+    }
     bool ready = !idle_shutdown_attempted && current_settings.idle_shutdown_enabled &&
         !idle_power_action_blocked(external_power_blocks_idle) &&
-        lv_tick_elaps(screen_off_since_tick) >= (uint32_t) current_settings.idle_shutdown_minutes * 60 * 1000 &&
+        lv_tick_elaps(screen_off_since_tick) >= idle_action_delay_ms() &&
         !shutdown_background_work_active() &&
         gui_network_prepare_radio_sleep();
     if (!ready) gui_network_usb_dac_power_cancelled(USB_DAC_POWER_IDLE);
     return ready;
+}
+
+/* Full idle power off, also the fallback for a suspend that keeps failing. */
+static void idle_power_off(void) {
+    if (!gui_network_usb_dac_shutdown(USB_DAC_POWER_IDLE)) return;
+    (void) gui_shell_bt_dac_shutdown(false);
+    idle_shutdown_attempted = true;
+    idle_poweroff_requested = true;
+    idle_shutdown_now();
+}
+
+/* The device is back running but the panel stays off: no wake fixups, no
+ * power-button echo window. Charger limits are re-applied for a charger wake. */
+static void idle_suspend_keep_panel_dark(void) {
+    last_presented_screen = NULL;
+    screen_off_since_tick = lv_tick_get();
+    charge_limiter_poll(current_settings.charge_limiter_enabled, true);
+    safe_charging_poll(current_settings.safe_charging_enabled, true);
+}
+
+/* An idle suspend could not be done: retry after 1, 2, 4, 8 minutes, then
+ * power off once it has failed IDLE_SUSPEND_MAX_FAILURES times in a row. */
+static void idle_suspend_failed(const char * what) {
+    (void) what; /* only logged when diagnostics are compiled in */
+    idle_suspend_failures++;
+    unsigned delay_min = 1u << (idle_suspend_failures < 4 ? idle_suspend_failures - 1 : 3);
+    idle_retry_delay_ms = delay_min * 60 * 1000;
+    screen_off_since_tick = lv_tick_get();
+    DBG_LOG("idle suspend failed (%s), failure %u\n", what, idle_suspend_failures);
+    if (idle_suspend_failures >= IDLE_SUSPEND_MAX_FAILURES) {
+        DBG_LOG("idle suspend failed %u times, powering off\n", idle_suspend_failures);
+        idle_power_off();
+    }
+}
+
+/* Runs the idle suspend and settles what it returned. */
+static void idle_suspend(void) {
+    if (sleep_chain_active && sleep_chain_elapsed_s() >= IDLE_SLEEP_POWER_OFF_S) {
+        DBG_LOG("idle sleep ran %us, powering off\n", (unsigned) sleep_chain_elapsed_s());
+        idle_power_off();
+        return;
+    }
+    if (!gui_network_usb_dac_shutdown(USB_DAC_POWER_IDLE)) return;
+    if (!gui_shell_bt_dac_shutdown(true)) {
+        idle_suspend_failed("bluetooth dac shutdown");
+        return;
+    }
+    /* The chain starts only when a sleep is about to happen, so a wake that
+     * never slept cannot leave an old start behind. */
+    if (!sleep_chain_active) {
+        sleep_chain_active = true;
+        sleep_chain_start_s = power_suspend_clock_s();
+    }
+    uint32_t chain_s = sleep_chain_elapsed_s();
+    wake_unconfirmed = false;
+    plugin_manager_notify_suspending();
+    led_control_suspend();
+    power_suspend_result_t result = power_suspend_now(IDLE_SLEEP_POWER_OFF_S - chain_s);
+    gui_shell_bt_dac_resumed();
+    led_control_resume(current_settings.led_indicator_enabled);
+
+    if (result == POWER_SUSPEND_FAILED) {
+        sleep_chain_end();
+        idle_suspend_keep_panel_dark();
+        idle_suspend_failed("suspend");
+    } else if (result == POWER_SUSPEND_SKIPPED_POWER) {
+        /* External power: the gate above restarts the countdown after unplug. */
+        sleep_chain_end();
+        idle_suspend_keep_panel_dark();
+    } else {
+        idle_retry_reset();
+        if (power_suspend_woke_on_external_power()) {
+            /* Charger plug woke the SoC. */
+            sleep_chain_end();
+            idle_suspend_keep_panel_dark();
+        } else if (sleep_chain_elapsed_s() + IDLE_SLEEP_POWER_OFF_SLACK_S >= IDLE_SLEEP_POWER_OFF_S) {
+            /* The alarm woke it after the full sleep: power off, panel dark. */
+            idle_suspend_keep_panel_dark();
+            idle_power_off();
+        } else {
+            /* Restore UI state and reset inactivity timers on resume so the
+             * display does not immediately time out again. Nobody has pressed
+             * anything yet, so the wake counts as unconfirmed. */
+            resume_from_suspend_fixups();
+            wake_unconfirmed = true;
+            wake_unconfirmed_tick = lv_tick_get();
+        }
+    }
+    gui_network_usb_dac_resume();
+    plugin_manager_notify_system_resumed();
+
+    /* Unlike idle_shutdown_now(), which never returns, this call can return
+     * without a real user wake. screen_just_woke may not fire to reset this
+     * flag then, so reset it here. A stray wake is put back to sleep by the
+     * unconfirmed-wake timer instead of waiting out the idle delay again. */
+    idle_shutdown_attempted = false;
 }
 
 static void poll_idle_shutdown(bool external_power_blocks_idle) {
@@ -1024,51 +1186,9 @@ static void poll_idle_shutdown(bool external_power_blocks_idle) {
      * except it explicitly shares the same DAC-mode/playing/external-
      * power/charging gate, since none of those should ever be interrupted
      * by the device powering itself off out from under them. */
-    if (idle_power_action_ready(external_power_blocks_idle)) {
-        if (current_settings.idle_suspend_enabled) {
-            if (!gui_network_usb_dac_shutdown(USB_DAC_POWER_IDLE)) return;
-            if (!gui_shell_bt_dac_shutdown(true)) {
-                idle_shutdown_attempted = true; /* no blocking retry every tick this screen-off period */
-                return;
-            }
-            plugin_manager_notify_suspending();
-            led_control_suspend();
-            power_suspend_now();
-            gui_shell_bt_dac_resumed();
-            led_control_resume(current_settings.led_indicator_enabled);
-
-            if (power_suspend_woke_on_external_power()) {
-                /* Charger plug woke the SoC. Keep the panel off, skip the
-                 * power-button echo window, and re-apply charge limits now. */
-                last_presented_screen = NULL;
-                screen_off_since_tick = lv_tick_get();
-                charge_limiter_poll(current_settings.charge_limiter_enabled, true);
-                safe_charging_poll(current_settings.safe_charging_enabled, true);
-            } else {
-                /* Restore UI state and reset inactivity timers on resume so the
-                 * display does not immediately time out again. */
-                resume_from_suspend_fixups();
-            }
-            gui_network_usb_dac_resume();
-            plugin_manager_notify_system_resumed();
-
-            /* Unlike idle_shutdown_now() (which never returns --
-             * poweroff ends the process), this call CAN legitimately
-             * return without a real user wake (e.g. a spurious IRQ) --
-             * screen_just_woke won't fire to reset this flag in that
-             * case, so reset it here instead. Worst case if the device
-             * really did just wake for a moment is one immediate
-             * re-suspend on the next tick, not getting stuck awake
-             * indefinitely after a single spurious wake. */
-            idle_shutdown_attempted = false;
-        } else {
-            if (!gui_network_usb_dac_shutdown(USB_DAC_POWER_IDLE)) return;
-            (void) gui_shell_bt_dac_shutdown(false);
-            idle_shutdown_attempted = true;
-            idle_poweroff_requested = true;
-            idle_shutdown_now();
-        }
-    }
+    if (!idle_power_action_ready(external_power_blocks_idle)) return;
+    if (current_settings.idle_suspend_enabled) idle_suspend();
+    else idle_power_off();
 }
 
 /* One control tick while the screen is off and no wake is pending. */
@@ -1102,6 +1222,7 @@ static void poll_screen_transition_work(bool screen_on_now, bool screen_just_wok
         inactivity_dimmed = false;
         gui_network_usb_dac_power_cancelled(USB_DAC_POWER_IDLE);
         idle_shutdown_attempted = false;
+        idle_retry_reset();
         if (radios_suspended) {
             gui_shell_resume_connections(wifi_was_on_before_suspend, bt_was_on_before_suspend);
             radios_suspended = false;
@@ -1129,6 +1250,7 @@ screen_poll_result_t poll_screen_power(void) {
      * action overlay itself has no timer to poll -- Power Off/Reboot fire
      * immediately on tap. */
 
+    poll_wake_confirmation();
     poll_screen_inactivity_timeout();
     poll_idle_poweroff_aborted();
 
