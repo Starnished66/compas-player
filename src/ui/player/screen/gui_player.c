@@ -935,6 +935,11 @@ static int32_t player_rating_hit_size(void) {
     return LV_MAX(48, BOARD_SCALE_PX(72));
 }
 
+/* The star and its disc on the cover; the touch area stays the full hit size. */
+static int32_t player_rating_cover_circle_size(void) {
+    return LV_MAX(39, BOARD_SCALE_PX(58));
+}
+
 static bool player_rating_intersects(lv_obj_t * obj, const lv_area_t * area) {
     lv_area_t other, overlap;
     lv_obj_get_click_area(obj, &other);
@@ -1167,7 +1172,7 @@ static void player_bind_rating(const player_roles_t * r) {
     const bool on_cover = player_rating_on_cover(r);
     /* Off the cover the star is sized like the heart icon it replaces. */
     lv_obj_update_layout(r->fav_circle);
-    int32_t star_px = LV_MAX(32, BOARD_SCALE_PX(48));
+    int32_t star_px = LV_MAX(26, BOARD_SCALE_PX(39));
     if (!on_cover) {
         star_px = r->fav_icon ? lv_obj_get_width(r->fav_icon) : 0;
         if (star_px <= 0) star_px = lv_obj_get_height(r->fav_circle);
@@ -1183,7 +1188,7 @@ static void player_bind_rating(const player_roles_t * r) {
     lv_obj_update_layout(player_rating_control);
     /* Off the cover the layout keeps the anchor's parent, position and size;
      * the control is centred in it and the digit may overhang it. */
-    if (on_cover) star_rating_place_on_cover(r->fav_circle, r->cover_card, player_rating_hit_size());
+    if (on_cover) star_rating_place_on_cover(r->fav_circle, r->cover_card, player_rating_cover_circle_size());
     else lv_obj_add_flag(r->fav_circle, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     lv_obj_center(player_rating_control);
     star_rating_set(player_rating_control, now_playing_stars);
