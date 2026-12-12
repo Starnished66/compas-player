@@ -926,6 +926,7 @@ static void search_close_internal(search_binding_t * b, bool restore_provider) {
     if (b->is_overlay_list) {
         if (b->id == SEARCH_BINDING_FILES) {
             library_thumbnails_end_view(b->list);
+            library_thumbnails_resume_screen(b->screen);
         } else if (b->id == SEARCH_BINDING_GROUP_SONGS) {
             library_thumbnails_end_view(b->list);
             library_thumbnails_begin_view(b->restore_thumbnail_list);

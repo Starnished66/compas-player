@@ -122,6 +122,7 @@ void library_thumbnails_prewarm_cancel(void);
 void library_thumbnails_prewarm_collect(void);
 void library_thumbnails_begin_view(lv_obj_t *list);
 void library_thumbnails_end_view(lv_obj_t *list);
+void library_thumbnails_resume_screen(lv_obj_t *screen);
 void library_thumbnails_group_rows_rebuilt(lv_obj_t *list);
 void library_thumbnails_start_warmup(void);
 void library_thumbnails_retry_warmup(void);

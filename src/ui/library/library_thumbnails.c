@@ -56,6 +56,10 @@ static bool thumbnail_role_installs_decorator(library_thumbnail_list_role_t role
     return !thumbnail_role_is_custom(role) && role != LIBRARY_THUMB_LIST_FILE_BROWSER;
 }
 
+static bool thumbnail_role_is_search_overlay(library_thumbnail_list_role_t role) {
+    return role == LIBRARY_THUMB_LIST_FILES_SEARCH || role == LIBRARY_THUMB_LIST_GROUP_SONGS_SEARCH;
+}
+
 static bool thumbnail_role_visible_capability(library_thumbnail_list_role_t role) {
     return role != LIBRARY_THUMB_LIST_GENRE_GROUPS && role != LIBRARY_THUMB_LIST_GENRE_ALBUMS;
 }
@@ -361,7 +365,7 @@ void library_thumbnails_bind_list(lv_obj_t *screen, lv_obj_t *list,
     *binding = (thumbnail_binding_t) { .screen = screen, .list = list, .role = role };
     if (thumbnail_role_installs_decorator(role))
         compact_list_set_row_decorator(list, thumbnail_row_decorator, NULL);
-    if (role != LIBRARY_THUMB_LIST_FILES_SEARCH && role != LIBRARY_THUMB_LIST_GROUP_SONGS_SEARCH) {
+    if (!thumbnail_role_is_search_overlay(role)) {
         lv_obj_add_event_cb(screen, album_thumbnail_screen_loaded_cb, LV_EVENT_SCREEN_LOADED, list);
         lv_obj_add_event_cb(screen, album_thumbnail_screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, list);
     }
@@ -428,6 +432,18 @@ void library_thumbnails_begin_view(lv_obj_t *list) {
         if (thumb_refresh_group_cb) thumb_refresh_group_cb();
     } else {
         compact_list_refresh_on_show(list);
+    }
+}
+
+/* Makes a screen's own list, not its search overlay, the active view again. */
+void library_thumbnails_resume_screen(lv_obj_t *screen) {
+    if (!screen || screen != lv_screen_active()) return;
+    for (size_t i = 0; i < THUMBNAIL_BINDING_CAPACITY; ++i) {
+        const thumbnail_binding_t *b = &thumbnail_bindings[i];
+        if (b->list && b->screen == screen && !thumbnail_role_is_search_overlay(b->role)) {
+            library_thumbnails_begin_view(b->list);
+            return;
+        }
     }
 }
 
