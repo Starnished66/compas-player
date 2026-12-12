@@ -142,6 +142,7 @@ static const pfield_t plain_fields[] = {
     PF("screen_upside_down", PF_BOOL, screen_upside_down),
     PF("led_indicator_enabled", PF_BOOL, led_indicator_enabled),
     PF("db_logging_enabled", PF_BOOL, db_logging_enabled),
+    PF("auto_update_check", PF_BOOL, auto_update_check),
     PF("screenshot_combo_enabled", PF_BOOL, screenshot_combo_enabled),
     PF("charge_limiter_enabled", PF_BOOL, charge_limiter_enabled),
     PF("safe_charging_enabled", PF_BOOL, safe_charging_enabled),
@@ -544,6 +545,8 @@ static void set_defaults(player_settings_t * out) {
     out->clock_automatic = true;
     out->clock_manual_epoch = 0;
     out->clock_system_reference = 0;
+    out->auto_update_check = true;
+    out->update_check_last = 0;
     out->custom_font[0] = '\0';
     snprintf(out->player_layout, sizeof(out->player_layout), "%s", PLAYER_LAYOUT_ID_NEW_INSTALL);
     snprintf(out->language, sizeof(out->language), "en");
@@ -859,6 +862,8 @@ bool settings_load(player_settings_t * out) {
             out->clock_manual_epoch = (int64_t) strtoll(value, NULL, 10);
         } else if (strcmp(key, "clock_system_reference") == 0) {
             out->clock_system_reference = (int64_t) strtoll(value, NULL, 10);
+        } else if (strcmp(key, "update_check_last") == 0) {
+            out->update_check_last = (int64_t) strtoll(value, NULL, 10);
         } else if (strcmp(key, "custom_font") == 0) {
             if (!strchr(value, '/') && !strchr(value, '\\') && !strstr(value, "..")) {
                 snprintf(out->custom_font, sizeof(out->custom_font), "%s", value);
@@ -1034,6 +1039,7 @@ static bool settings_write_file(const player_settings_t * settings) {
     fprintf(f, "keyboard_layout=%d\n", keyboard_layout);
     fprintf(f, "clock_manual_epoch=%lld\n", (long long) settings->clock_manual_epoch);
     fprintf(f, "clock_system_reference=%lld\n", (long long) settings->clock_system_reference);
+    fprintf(f, "update_check_last=%lld\n", (long long) settings->update_check_last);
     fprintf(f, "custom_font=%s\n", settings->custom_font);
     fprintf(f, "player_layout=%s\n", settings->player_layout);
     fprintf(f, "language=%s\n", settings->language[0] ? settings->language : "en");

@@ -499,6 +499,12 @@ typedef struct {
     int64_t clock_manual_epoch;
     int64_t clock_system_reference;
 
+    /* Settings -> System -> Updates -> "Check for updates automatically":
+     * one background check per day after Wi-Fi connects; the last completed
+     * check is kept as epoch seconds (see gui_update_notify.h). */
+    bool auto_update_check;
+    int64_t update_check_last;
+
     /* Settings -> Display -> Font. Filename of the user-selected custom Latin
      * TTF font from <SD>/Fonts (e.g. "Roboto-Regular.ttf"). Empty string means
      * built-in Montserrat default. */

@@ -33,6 +33,8 @@ static bool store_open_when_ready;
 static lv_obj_t * store_open_origin;
 static bool store_is_refresh;
 static gui_plugin_store_view_t store_view;
+/* Start Update all as soon as the Updates view has opened. */
+static bool store_auto_update_all;
 static bool store_pending_update_all;
 static bool store_push_pending; /* open the store once the busy screen's pop has finished */
 static bool store_confirm_pending; /* likewise for the replace-files question */
@@ -677,9 +679,7 @@ static void resolve_pending_picker(void) {
     }
 }
 
-static void update_all_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if (store_view != STORE_VIEW_UPDATES) return;
+static void start_update_all(void) {
     if (!plugin_store_update_all()) {
         show_error_toast(TR("A plugin operation is already in progress"));
         return;
@@ -690,6 +690,12 @@ static void update_all_cb(lv_event_t * e) {
     store_pending_update_all = true;
     store_busy = gui_busy_show(TR("Updating plugins"), TR("This may take a while"));
     gui_busy_set_progress(store_busy, 0);
+}
+
+static void update_all_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (store_view != STORE_VIEW_UPDATES) return;
+    start_update_all();
 }
 
 static void review_updates_cb(lv_event_t * e) {
@@ -1030,6 +1036,16 @@ bool gui_plugin_store_open_updates(void) {
     return start_catalog_refresh(STORE_VIEW_UPDATES);
 }
 
+bool gui_plugin_store_open_updates_and_update_all(void) {
+    if (!gui_plugin_store_open_updates()) return false;
+    store_auto_update_all = true;
+    return true;
+}
+
+bool gui_plugin_store_screen_open(void) {
+    return !store_left();
+}
+
 static void player_layout_refresh_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     if (!store_refresh_allowed()) return;
@@ -1307,6 +1323,7 @@ void poll_plugin_store(void) {
          * finish, but do not later open the store. */
         store_open_when_ready = false;
         store_open_origin = NULL;
+        store_auto_update_all = false;
         clear_picker_request();
     }
     if (store_push_pending) {
@@ -1336,6 +1353,16 @@ void poll_plugin_store(void) {
         store_layout_picker_pending = false;
         return;
     }
+    if (store_auto_update_all && !store_ui_active && !store_push_pending && !store_open_when_ready &&
+        store_view == STORE_VIEW_UPDATES && gui_navigation_is_top(store_screen) &&
+        !gui_navigation_transition_in_progress()) {
+        store_auto_update_all = false;
+        start_update_all();
+        return;
+    }
+    if (store_auto_update_all && !store_ui_active && !store_push_pending && !store_open_when_ready &&
+        store_left())
+        store_auto_update_all = false; /* the user left before the view opened */
     if (store_confirm_pending) {
         /* Replace starts a new busy screen, which is not pushed while the
          * old one is still sliding away: ask only once it is gone. */
@@ -1365,6 +1392,7 @@ void poll_plugin_store(void) {
         store_ui_active = false;
         store_open_when_ready = false;
         store_pending_update_all = false;
+        store_auto_update_all = false;
         clear_picker_request();
         return;
     }
@@ -1393,6 +1421,7 @@ void poll_plugin_store(void) {
         store_ui_active = false;
         store_open_when_ready = false;
         store_pending_update_all = false;
+        store_auto_update_all = false;
         store_setup_catalog_ready = false;
         store_setup_catalog_pending = false;
         clear_picker_request();
@@ -1459,6 +1488,7 @@ void gui_plugin_store_teardown(void) {
     store_confirm_pending = false;
     store_open_when_ready = false;
     store_open_origin = NULL;
+    store_auto_update_all = false;
     /* A running worker keeps reporting to the rebuilt screens; otherwise
      * start over. */
     if (!plugin_store_busy()) {

@@ -42,6 +42,10 @@ void gui_library_init(void);
 void gui_library_start_boot_thumbnail_warmup(void);
 void gui_library_boot_ready(uint32_t tick);
 void gui_library_poll_boot_prompt(void);
+/* No library prompt is pending or showing, and nothing else covers the screen; other prompts wait on this. */
+bool gui_library_prompts_idle(void);
+/* A prompt that is showing alone must hide when this turns true (screen off, lock, busy screen, another popup). */
+bool gui_library_prompts_taken_over(void);
 void gui_library_request_files_changed_prompt(void);
 void gui_library_invalidate_boot_prompt(void);
 void gui_library_suspend_boot_prompt(void);

@@ -1,4 +1,5 @@
 #include "gui_updates.h"
+#include "gui_update_notify.h"
 #include "../shell/gui_notifications.h"
 #include "../widgets/builders/screen_builders.h"
 #include "../appearance/gui_theme.h"
@@ -350,9 +351,7 @@ static void firmware_source_sd_cb(lv_event_t * e) {
     else firmware_update_from_sd();
 }
 
-static void firmware_source_online_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    hide_firmware_source_menu();
+void gui_updates_start_firmware_online(void) {
     if (!firmware_usb_ready()) return;
     if (!gui_shell_wifi_effective_enabled()) {
         show_error_toast(TR("Turn on Wi-Fi and connect first"));
@@ -364,6 +363,16 @@ static void firmware_source_online_cb(lv_event_t * e) {
     }
     ota_ui_active = true;
     ota_busy = gui_busy_show(TR("Checking for updates"), "");
+}
+
+bool gui_updates_firmware_ui_active(void) {
+    return ota_ui_active || manual_update_ui_active;
+}
+
+static void firmware_source_online_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    hide_firmware_source_menu();
+    gui_updates_start_firmware_online();
 }
 
 static void ota_offer_cancel_cb(lv_event_t * e) {
@@ -504,9 +513,11 @@ void gui_updates_build_popups(void) {
     build_firmware_update_popup();
     build_firmware_ota_popups();
     build_player_update_popups();
+    gui_update_notify_build_popup();
 }
 
 void gui_updates_teardown(void) {
+    gui_update_notify_teardown();
     if (player_update_busy) {
         gui_busy_hide(player_update_busy);
         player_update_busy = 0;

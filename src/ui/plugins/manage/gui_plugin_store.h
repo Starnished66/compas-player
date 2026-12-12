@@ -21,6 +21,10 @@ void gui_plugin_store_row_cb(lv_event_t * e);
 bool gui_plugin_store_open_player_layouts(void);
 bool gui_plugin_store_open_themes(void);
 bool gui_plugin_store_open_updates(void);
+/* Opens the Updates view, then starts Update all as its own button would. */
+bool gui_plugin_store_open_updates_and_update_all(void);
+/* True while the store screen is on the navigation stack. */
+bool gui_plugin_store_screen_open(void);
 bool gui_plugin_store_open_layout_picker(bool (*is_selected)(const char * id),
                                          void (*select)(const char * id, const char * name));
 uint64_t gui_plugin_store_setup_populate_layout_suggestions(

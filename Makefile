@@ -774,6 +774,7 @@ APP_SRCS += src/ui/home/gui_home.c src/ui/home/home_background.c
 APP_SRCS += src/ui/widgets/builders/screen_builders_header.c src/ui/widgets/builders/screen_builders_rows.c src/ui/widgets/builders/screen_builders_menus.c src/ui/widgets/builders/screen_builders_overlays.c src/ui/widgets/builders/screen_builders_setting_slider.c src/ui/widgets/builders/screen_builders_fill_slider.c
 APP_SRCS += src/network/radio/aic_radio.c src/network/radio/aic_radio_policy.c
 APP_SRCS += src/ui/updates/gui_updates.c
+APP_SRCS += src/ui/updates/gui_update_notify.c
 APP_SRCS += src/ui/appearance/gui_accent.c src/ui/appearance/gui_color_picker.c
 APP_SRCS += src/ui/widgets/controls/star_rating.c src/ui/widgets/controls/star_rating_icons.c src/ui/widgets/controls/gui_rating_popup.c
 APP_SRCS += src/ui/appearance/fonts/gui_custom_font.c src/ui/widgets/lists/compact_list.c

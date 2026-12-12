@@ -5,6 +5,7 @@
 #include "../widgets/builders/screen_builders.h"
 #include "../../core/ui/display/ui_wake.h"
 #include "../updates/gui_updates.h"
+#include "../updates/gui_update_notify.h"
 #include "../network/gui_network.h"
 #include "../network/subsonic/gui_subsonic.h"
 #include "../network/subsonic/gui_subsonic_covers.h"
@@ -307,6 +308,7 @@ static void poll_queue_and_info_jobs(void) {
     gui_network_poll_airplay_overlay();
     gui_track_info_poll();
     gui_library_poll_boot_prompt();
+    gui_update_notify_poll();
     PERF_MARK("player_jobs");
 }
 

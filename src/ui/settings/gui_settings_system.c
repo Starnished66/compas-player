@@ -300,11 +300,19 @@ static void settings_plugins_layouts_updates_row_cb(lv_event_t * e) {
     (void) gui_plugin_store_open_updates();
 }
 
+static void auto_update_check_switch_event_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
+    current_settings.auto_update_check = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    settings_save_async(&current_settings);
+}
+
 static lv_obj_t * build_settings_updates_screen(void) {
     pill_list_item_t items[] = {
         { TR("Firmware update"), PILL_ACCESSORY_CHEVRON, false, firmware_update_row_cb, NULL, NULL },
         { TR("Player update"), PILL_ACCESSORY_CHEVRON, false, gui_updates_player_row_cb, NULL, NULL },
         { TR("Plugins & layouts"), PILL_ACCESSORY_CHEVRON, false, settings_plugins_layouts_updates_row_cb, NULL, NULL },
+        { TR("Check for updates automatically"), PILL_ACCESSORY_TOGGLE, current_settings.auto_update_check,
+          NULL, auto_update_check_switch_event_cb, NULL },
     };
     lv_obj_t * scr = build_pill_list_screen(TR("Updates"), generic_back_cb, items,
                                             (int) (sizeof(items) / sizeof(items[0])),
@@ -313,9 +321,17 @@ static lv_obj_t * build_settings_updates_screen(void) {
     return scr;
 }
 
+void gui_settings_open_updates(void) {
+    push_cached_screen(&settings_system_updates_screen, build_settings_updates_screen);
+}
+
+bool gui_settings_updates_screen_open(void) {
+    return settings_system_updates_screen && gui_navigation_contains(settings_system_updates_screen);
+}
+
 void settings_updates_row_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    push_cached_screen(&settings_system_updates_screen, build_settings_updates_screen);
+    gui_settings_open_updates();
 }
 
 /* Language choice: every language i18n knows, each under its own name.

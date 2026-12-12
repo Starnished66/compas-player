@@ -28,6 +28,9 @@ void gui_settings_open_sleep_timer(void);
 void gui_settings_open_sound(void);
 void gui_settings_open_playback(void);
 void gui_settings_open_library(void);
+void gui_settings_open_updates(void);
+/* True while the Updates screen is on the navigation stack. */
+bool gui_settings_updates_screen_open(void);
 
 void gui_settings_init(void);
 /* Deletes every screen this module owns (not build_home_screen()'s result --

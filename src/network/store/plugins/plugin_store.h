@@ -107,6 +107,8 @@ plugin_store_preview_state_t plugin_store_preview_state(const char * id);
 uint64_t plugin_store_preview_generation(void);
 /* Stop pending preview transfers when the layout browser is left. */
 void plugin_store_cancel_previews(void);
+/* Installed plugins with a newer, compatible catalog version in the current rows. */
+size_t plugin_store_update_count(void);
 bool plugin_store_busy(void);
 void plugin_store_reset(void);
 

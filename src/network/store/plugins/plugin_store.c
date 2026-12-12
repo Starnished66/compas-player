@@ -431,6 +431,15 @@ bool plugin_store_get_details(const char * id, plugin_store_details_t * out) {
     pthread_mutex_unlock(&store_mutex);
     return found;
 }
+size_t plugin_store_update_count(void) {
+    size_t updates = 0;
+    pthread_mutex_lock(&store_mutex);
+    for (size_t i = 0; store_results && i < store_status.result_count; i++)
+        if (store_results[i].state == PLUGIN_STORE_PLUGIN_UPDATE) updates++;
+    pthread_mutex_unlock(&store_mutex);
+    return updates;
+}
+
 bool plugin_store_busy(void) {
     pthread_mutex_lock(&store_mutex);
     bool busy = store_worker_running;

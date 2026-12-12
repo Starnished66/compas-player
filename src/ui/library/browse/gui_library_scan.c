@@ -216,6 +216,16 @@ static bool library_prompt_taken_over(void) {
            gui_popup_visible_count() != 1;
 }
 
+bool gui_library_prompts_idle(void) {
+    return library_prompt_request.state == LIBRARY_PROMPT_REQUEST_NONE &&
+           library_prompt_queued_request.state == LIBRARY_PROMPT_REQUEST_NONE &&
+           library_prompt_environment_idle();
+}
+
+bool gui_library_prompts_taken_over(void) {
+    return library_prompt_taken_over();
+}
+
 /* One row per database format change, oldest first; add a row whenever
  * TAGCACHE_DATABASE_FORMAT / TC_INDEX_MIGRATE_BELOW is raised. */
 static const struct { int format; const char * reason; bool reread_tags; } library_format_changes[] = {
