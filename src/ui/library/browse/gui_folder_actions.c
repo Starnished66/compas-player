@@ -45,6 +45,7 @@ typedef struct {
     char created_path[PATH_MAX];
     bool ok;
     bool oversized;
+    bool empty; /* listed fine, but no playable files directly inside */
     bool playback_changed;
     file_browser_index_t * index;
     unsigned playable_count;
@@ -174,7 +175,8 @@ static void * file_folder_job_worker(void * argument) {
                                             &job->cancel)) goto done;
     atomic_store(&job->progress, 10);
     job->playable_count = file_browser_index_playable_count(job->index);
-    if (!job->playable_count || job->playable_count > INT_MAX) goto done;
+    if (!job->playable_count) { job->empty = true; goto done; }
+    if (job->playable_count > INT_MAX) goto done;
 
     if (job->action == GUI_FOLDER_ACTION_QUEUE) {
         if (job->playable_count > FILE_FOLDER_QUEUE_MAX_SONGS ||
@@ -352,7 +354,8 @@ static void file_folder_job_complete(void) {
         if (ok && same_picker_request)
             gui_playlist_target_clear_folder();
     } else if (!ok && !stale) {
-        show_error_toast(job->oversized ? TR("Folder is too large to add to queue")
+        show_error_toast(job->empty ? TR("No playable files here")
+            : job->oversized ? TR("Folder is too large to add to queue")
             : (job->playback_changed ? TR("Playback changed before folder was ready")
             : (job->action == GUI_FOLDER_ACTION_QUEUE ? TR("Cannot add folder within queue memory limit")
                                                       : TR("Cannot play this folder"))));
