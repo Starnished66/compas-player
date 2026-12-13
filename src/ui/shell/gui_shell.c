@@ -40,6 +40,10 @@ static lv_color_t shell_legible(lv_color_t text, lv_color_t bg, float minimum, b
 void shell_theme_styles_init(void) {
     if (shell_theme_styles_ready) return;
     for (unsigned i = 0; i < sizeof(bg_styles) / sizeof(bg_styles[0]); i++) lv_style_init(bg_styles[i]);
+    /* Drawer rows and fill sliders carry a faint frame so the track stays
+     * visible when a theme paints rows the same as the card. */
+    lv_style_set_border_width(&shell_drawer_row_style, BOARD_SCALE_PX_MIN(1, 1));
+    lv_style_set_border_opa(&shell_drawer_row_style, LV_OPA_COVER);
     lv_style_init(&shell_topbar_glyph_style);
     lv_style_init(&shell_drawer_slider_glyph_style);
     shell_theme_styles_ready = true;
@@ -99,6 +103,7 @@ void gui_shell_refresh_theme_colors(void) {
     lv_style_set_bg_color(&shell_drawer_bg_style, screen);
     lv_style_set_bg_color(&shell_drawer_panel_style, card);
     lv_style_set_bg_color(&shell_drawer_row_style, row);
+    lv_style_set_border_color(&shell_drawer_row_style, lv_color_mix(primary, row, 51));
     lv_style_set_bg_color(&shell_drawer_card_style, row);
     lv_style_set_bg_color(&shell_drawer_handle_style, lv_color_mix(off, card, LV_OPA_60));
     lv_style_set_image_recolor(&shell_drawer_slider_glyph_style, shell_legible(primary, row, GUI_CONTRAST_TEXT, false));
