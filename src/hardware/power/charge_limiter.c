@@ -1,18 +1,16 @@
 #include "charge_limiter.h"
 #include "../../core/system/runtime/board_config.h"
 #include "battery.h"
+#include "pmic_reg.h"
 #include "../../core/system/logging/debug_log.h"
 
 #include <fcntl.h>
 #include <errno.h>
-#include <linux/i2c-dev.h>
-#include <linux/i2c.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -105,25 +103,8 @@ static void retry_at(struct timespec *deadline) {
 #endif
 
 #if CHARGE_LIMITER_ACTIVE
-static bool xfer(const char *bus, uint8_t addr, uint8_t reg, uint8_t *value, bool write) {
-    int fd = open(bus, O_RDWR); if (fd < 0) return false;
-    bool ok = false;
-    if (ioctl(fd, I2C_SLAVE_FORCE, addr) >= 0) {
-        union i2c_smbus_data data;
-        if (write) data.byte = *value;
-        struct i2c_smbus_ioctl_data args = {
-            .read_write = write ? I2C_SMBUS_WRITE : I2C_SMBUS_READ,
-            .command = reg, .size = I2C_SMBUS_BYTE_DATA, .data = &data
-        };
-        if (ioctl(fd, I2C_SMBUS, &args) >= 0) {
-            if (!write) *value = data.byte;
-            ok = true;
-        }
-    }
-    close(fd); return ok;
-}
-static bool axp_read(uint8_t r, uint8_t *v) { return xfer(AXP_BUS, AXP_ADDR, r, v, false); }
-static bool axp_write(uint8_t r, uint8_t v) { return xfer(AXP_BUS, AXP_ADDR, r, &v, true); }
+static bool axp_read(uint8_t r, uint8_t *v) { return pmic_reg_read(AXP_BUS, AXP_ADDR, r, v); }
+static bool axp_write(uint8_t r, uint8_t v) { return pmic_reg_write(AXP_BUS, AXP_ADDR, r, v); }
 #if !HAS_MP2731
 #define AXP_STATUS_CACHE_NS 100000000LL
 static bool axp_status_cache_valid;
@@ -170,8 +151,8 @@ static bool axp_status_cache_is_fresh(clockid_t clock_id, const struct timespec 
 }
 #endif
 #if HAS_MP2731
-static bool mp_read(uint8_t r, uint8_t *v) { return xfer(MP_BUS, MP_ADDR, r, v, false); }
-static bool mp_write(uint8_t r, uint8_t v) { return xfer(MP_BUS, MP_ADDR, r, &v, true); }
+static bool mp_read(uint8_t r, uint8_t *v) { return pmic_reg_read(MP_BUS, MP_ADDR, r, v); }
+static bool mp_write(uint8_t r, uint8_t v) { return pmic_reg_write(MP_BUS, MP_ADDR, r, v); }
 #endif
 
 /* Only the charge-CURRENT registers need a captured baseline: unlike

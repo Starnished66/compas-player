@@ -2,6 +2,7 @@
  * Compás player. Reboots on unexpected exits for crash recovery, or powers
  * off on a clean exit. */
 
+#include "../../hardware/power/charge_boot.h"
 #include "../scan/scanner.h"
 #include "../install/installer.h"
 #include "../display/fb_draw.h"
@@ -241,6 +242,8 @@ static void before_init_shutdown_request(void) {
 }
 
 static void reboot_device(bool requested_restart) {
+    /* A crashed shutdown may have left a charging request behind. */
+    (void)charge_boot_mark_running();
     if (!requested_restart) sleep(1);
     release_sd_card();
     /* The child has been reaped, closing its audio and storage handles.
@@ -265,7 +268,13 @@ static void reboot_device(bool requested_restart) {
 }
 
 static void poweroff_device(void) {
+    bool charge = charge_boot_request_shutdown();
     release_sd_card();
+    if (charge) {
+        sync();
+        reboot(RB_AUTOBOOT);
+        (void)charge_boot_mark_off();
+    }
     bootloader_checkpoint("requesting direct poweroff");
     boot_trace_close(&boot_trace);
     reboot(RB_POWER_OFF);
@@ -407,6 +416,8 @@ static void internal_storage_recovery(const char * reason) {
     unsigned int remaining = INTERNAL_STORAGE_RECOVERY_SECONDS;
     while (remaining > 0) remaining = sleep(remaining);
 
+    /* Storage failure must end powered off, without a restart cycle. */
+    (void)charge_boot_mark_off();
     log_kernel("powering off after internal storage failure");
     sync();
     reboot(RB_POWER_OFF);

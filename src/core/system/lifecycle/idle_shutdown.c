@@ -1,4 +1,5 @@
 #include "idle_shutdown.h"
+#include "../../../hardware/power/charge_boot.h"
 #include "../../updates/firmware_update.h"
 #include "../../persistence/settings.h"
 #include "../../../library/playlists/rating_writer.h"
@@ -109,9 +110,17 @@ static void shutdown_terminal(int action) {
     resume_crash_guard_clear(); /* a deliberate power-off is not a crash */
     layout_crash_guard_clean_exit();
     bt_control_debug_capture_release(true);
+    if (charge_boot_request_shutdown()) {
+        /* The loader owns the final poweroff or charging restart. */
+        if (parent_is_bootloader()) _exit(0);
+        if (idle_shutdown_reboot_handoff()) return;
+        (void)charge_boot_mark_off();
+    }
     sync();
     execl("/sbin/poweroff", "poweroff", (char *)NULL);
     (void)reboot(RB_POWER_OFF);
+    /* Returning to the player cancels the pending poweroff mark. */
+    (void)charge_boot_mark_running();
     bt_control_debug_capture_resume(true);
 }
 

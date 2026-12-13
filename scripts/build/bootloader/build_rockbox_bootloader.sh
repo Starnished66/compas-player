@@ -62,6 +62,7 @@ native_sources=(
     src/bootloader/selector/assets/icons/selector_icons.c src/bootloader/selector/assets/icons/selector_icons_utilities_480.c
     src/bootloader/selector/assets/icons/selector_icons_nav.c src/bootloader/selector/assets/icons/selector_icons_tools.c
     src/core/storage/sd_fsck.c src/core/storage/sd_fsck_run.c
+    src/hardware/power/charge_boot.c src/hardware/power/pmic_reg.c src/hardware/power/battery.c
     src/core/updates/player_install.c src/core/system/lifecycle/reboot_handoff.c
     mbedtls/library/sha256.c mbedtls/library/platform_util.c
     src/bootloader/storage/sd_ready.c src/bootloader/storage/sd_ready_real.c
