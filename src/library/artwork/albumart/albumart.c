@@ -142,12 +142,82 @@ static bool try_exts(char * path, int len) {
     return false;
 }
 
-/* Tries <album><size_string>.*, then cover<size_string>.*, then (only when
- * size_string is empty) folder.jpg/.jpeg/.png, inside dir. dirlen is
- * strlen(dir) including the trailing '/'. path must point at a PATH_MAX-sized
- * buffer (same contract as try_exts); on success it holds the found path. */
+/* Candidate file names of the unsized pass, in priority order: each stem
+ * with every image extension (album name first), then the folder.* names. */
+static const char * const unsized_stems[] = { "cover", "front", "album", "albumart" };
+static const char * const folder_exts[] = { "jpg", "jpeg", "png" };
+#define EXT_COUNT (sizeof(extensions) / sizeof(extensions[0]))
+#define FOLDER_EXT_COUNT (sizeof(folder_exts) / sizeof(folder_exts[0]))
+#define UNSIZED_STEM_COUNT (1 + sizeof(unsized_stems) / sizeof(unsized_stems[0]))
+#define UNSIZED_RANK_COUNT (UNSIZED_STEM_COUNT * EXT_COUNT + FOLDER_EXT_COUNT)
+
+/* Index of the extension in list that name carries after "stem.", or -1. */
+static int name_ext_rank(const char * name, const char * stem, const char * const * list, size_t count) {
+    size_t stem_len = strlen(stem);
+    if (strncasecmp(name, stem, stem_len) != 0 || name[stem_len] != '.') return -1;
+    for (size_t i = 0; i < count; i++)
+        if (strcasecmp(name + stem_len + 1, list[i]) == 0) return (int) i;
+    return -1;
+}
+
+static size_t unsized_art_name_rank(const char * name, const char * const * stems, size_t stem_count) {
+    for (size_t i = 0; i < stem_count; i++) {
+        int ext = name_ext_rank(name, stems[i], extensions, EXT_COUNT);
+        if (ext >= 0) return i * EXT_COUNT + (size_t) ext;
+    }
+    int ext = name_ext_rank(name, "folder", folder_exts, FOLDER_EXT_COUNT);
+    if (ext >= 0) return stem_count * EXT_COUNT + (size_t) ext;
+    return UNSIZED_RANK_COUNT;
+}
+
+/* Unsized pass: one directory read finds the best-ranked candidate name,
+ * kept as spelled on the card (FAT mounted with utf8 opens names case-
+ * sensitively), then confirmed with access(). Ranks run <album>.*,
+ * cover.*, front.*, album.*, albumart.*, folder.jpg/.jpeg/.png. dirlen is
+ * strlen(dir) including the trailing '/'. path is a PATH_MAX-sized buffer
+ * that holds the found path on success. */
+static bool try_unsized_art_in_dir(const char * dir, int dirlen, const albumart_info_t * id3,
+                                   int albumlen, char * path) {
+    char album_stem[NAME_MAX + 1] = "";
+    const char * stems[UNSIZED_STEM_COUNT];
+    size_t stem_count = 0;
+    if (albumlen > 0 && snprintf(path, PATH_MAX, "%s%s", dir, id3->album) < PATH_MAX) {
+        fix_path_part(path, dirlen, albumlen);
+        if (strlen(path + dirlen) <= NAME_MAX) {
+            strcpy(album_stem, path + dirlen);
+            stems[stem_count++] = album_stem;
+        }
+    }
+    for (size_t i = 0; i < sizeof(unsized_stems) / sizeof(unsized_stems[0]); i++)
+        stems[stem_count++] = unsized_stems[i];
+
+    size_t best_rank = UNSIZED_RANK_COUNT;
+    char best_name[NAME_MAX + 1] = "";
+    DIR * dp = opendir(dir);
+    if (!dp) return false;
+    struct dirent * de;
+    while ((de = readdir(dp)) != NULL) {
+        size_t rank = unsized_art_name_rank(de->d_name, stems, stem_count);
+        if (rank < best_rank && strlen(de->d_name) <= NAME_MAX) {
+            best_rank = rank;
+            strcpy(best_name, de->d_name);
+        }
+    }
+    closedir(dp);
+
+    if (best_rank == UNSIZED_RANK_COUNT) return false;
+    int len = snprintf(path, PATH_MAX, "%s%s", dir, best_name);
+    return len > 0 && len < PATH_MAX && file_exists(path);
+}
+
+/* Tries <album><size_string>.* then cover<size_string>.* inside dir; the
+ * unsized pass also looks for the other common cover names (see above).
+ * dirlen is strlen(dir) including the trailing '/'. path must point at a
+ * PATH_MAX-sized buffer (same contract as try_exts); on success it holds the
+ * found path. */
 static bool try_art_in_dir(const char * dir, int dirlen, const albumart_info_t * id3,
                             const char * size_string, int albumlen, char * path) {
+    if (size_string[0] == '\0') return try_unsized_art_in_dir(dir, dirlen, id3, albumlen, path);
     int pathlen;
 
     if (albumlen > 0) {
@@ -157,18 +227,7 @@ static bool try_art_in_dir(const char * dir, int dirlen, const albumart_info_t *
     }
 
     pathlen = snprintf(path, PATH_MAX, "%scover%s.", dir, size_string);
-    if (try_exts(path, pathlen)) return true;
-
-    if (size_string[0] == '\0') {
-        snprintf(path, PATH_MAX, "%sfolder.jpg", dir);
-        if (file_exists(path)) return true;
-        snprintf(path, PATH_MAX, "%sfolder.jpeg", dir);
-        if (file_exists(path)) return true;
-        snprintf(path, PATH_MAX, "%sfolder.png", dir);
-        if (file_exists(path)) return true;
-    }
-
-    return false;
+    return try_exts(path, pathlen);
 }
 
 /* Matches (case-insensitively) a directory name that is exactly a disc-set

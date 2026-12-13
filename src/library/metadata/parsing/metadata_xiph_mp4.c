@@ -16,41 +16,11 @@
 #include <string.h>
 #include <strings.h>
 
-/* ---- FLAC: VORBIS_COMMENT block ---- */
-
-/* Full dr_flac parse: only reached when pictures are wanted (see
- * read_flac_metadata()), so the picture block is always taken and lyrics
- * are not pre-filtered. */
-static void flac_meta_cb(void * user_data, drflac_metadata * meta) {
-    track_metadata_t * out = (track_metadata_t *) user_data;
-
-    if (meta->type == DRFLAC_METADATA_BLOCK_TYPE_PICTURE) {
-        /* dr_flac frees its own copy of pPictureData right after this
-         * callback returns, so it has to be copied here, not just
-         * pointed to. */
-        if (out->picture_data == NULL && meta->data.picture.pictureDataSize > 0 &&
-            meta->data.picture.pPictureData != NULL) {
-            store_picture_bytes(out, meta->data.picture.pPictureData, meta->data.picture.pictureDataSize);
-        }
-        return;
-    }
-
-    if (meta->type != DRFLAC_METADATA_BLOCK_TYPE_VORBIS_COMMENT) return;
-
-    drflac_vorbis_comment_iterator iter;
-    drflac_init_vorbis_comment_iterator(&iter, meta->data.vorbis_comment.commentCount, meta->data.vorbis_comment.pComments);
-
-    drflac_uint32 comment_len;
-    const char * comment;
-    while ((comment = drflac_next_vorbis_comment(&iter, &comment_len)) != NULL) {
-        apply_vorbis_comment_field(out, comment, comment_len, true);
-    }
-}
+/* ---- FLAC: VORBIS_COMMENT and PICTURE blocks ---- */
 
 /* Reads the 4-byte stream marker, skipping any ID3v2 tags in front of it.
- * Some taggers prepend a plain ID3v2 tag before "fLaC"; dr_flac's own
- * drflac_init() skips it too, so this lightweight walker must as well or an
- * ID3-prefixed FLAC loses all its text tags in no-artwork/lyrics-only mode. */
+ * Some taggers prepend a plain ID3v2 tag before "fLaC"; without skipping
+ * it an ID3-prefixed FLAC would lose its tags and cover. */
 static bool flac_text_stream_start(FILE * f) {
     uint8_t sig[4];
     for (;;) {
@@ -65,27 +35,135 @@ static bool flac_text_stream_start(FILE * f) {
     return memcmp(sig, "fLaC", 4) == 0;
 }
 
-/* Applies every comment of one VORBIS_COMMENT block body. */
-static void flac_apply_comment_block(const uint8_t * block, uint32_t n, track_metadata_t * out, bool include_blobs) {
-    if (n < 8) return;
-    uint32_t pos = 4;
-    uint32_t vendor = library_read_u32le(block);
-    if (vendor > n - pos - 4) return;
-    pos += vendor;
-    uint32_t count = library_read_u32le(&block[pos]);
-    pos += 4;
-    for (uint32_t i = 0; i < count && pos + 4 <= n; i++) {
-        uint32_t len = library_read_u32le(&block[pos]);
-        pos += 4;
-        if (len > n - pos) break;
-        apply_vorbis_comment_field(out, (const char *) &block[pos], len, include_blobs);
-        pos += len;
-    }
+static bool flac_block_read(FILE * f, uint32_t * remaining, void * dst, uint32_t n) {
+    if (n > *remaining || fread(dst, 1, n, f) != n) return false;
+    *remaining -= n;
+    return true;
 }
 
-static void read_flac_text_metadata(const char * path, track_metadata_t * out, bool include_blobs) {
+static bool flac_block_skip(FILE * f, uint32_t * remaining, uint32_t n) {
+    if (n > *remaining) return false;
+    off_t cur = ftello(f), next;
+    if (cur < 0 || !safe_file_advance(cur, n, 0, &next) || fseeko(f, next, SEEK_SET) != 0) return false;
+    *remaining -= n;
+    return true;
+}
+
+/* Reads one VORBIS_COMMENT block entry by entry, so an oversized entry (for
+ * example an embedded lyrics blob) is skipped without losing the other tags.
+ * Always restore the cursor to this block's end. */
+static bool flac_read_comment_block(FILE * f, uint32_t block_size, track_metadata_t * out, bool include_blobs) {
+    off_t block_start = ftello(f), block_end;
+    if (block_start < 0 || !safe_file_advance(block_start, block_size, 0, &block_end)) return false;
+
+    uint32_t remaining = block_size;
+    uint8_t field[4];
+    if (flac_block_read(f, &remaining, field, 4) &&
+        flac_block_skip(f, &remaining, library_read_u32le(field)) && /* vendor string */
+        flac_block_read(f, &remaining, field, 4)) {
+        uint32_t count = library_read_u32le(field);
+        for (uint32_t i = 0; i < count && flac_block_read(f, &remaining, field, 4); i++) {
+            uint32_t len = library_read_u32le(field);
+            if (len > remaining) break;
+            if (len > METADATA_BLOB_MAX_BYTES) {
+                if (!flac_block_skip(f, &remaining, len)) break;
+                continue;
+            }
+            char * comment = malloc(len ? len : 1);
+            if (!comment || !flac_block_read(f, &remaining, comment, len)) { free(comment); break; }
+            apply_vorbis_comment_field(out, comment, len, include_blobs);
+            free(comment);
+        }
+    }
+    return fseeko(f, block_end, SEEK_SET) == 0;
+}
+
+/* Reads the length-prefixed picture fields without allocating the whole
+ * metadata block. The image cap applies to the image bytes, not to its MIME
+ * string or description. Always restore the cursor to this block's end. */
+static bool flac_read_picture_block(FILE * f, uint32_t block_size, track_metadata_t * out) {
+    off_t block_start = ftello(f), block_end;
+    if (block_start < 0 || !safe_file_advance(block_start, block_size, 0, &block_end)) return false;
+
+    uint32_t remaining = block_size;
+    uint8_t field[4];
+    bool front = false;
+    uint32_t field_size = 0;
+    uint8_t * image = NULL;
+    bool selected = false;
+
+    if (!flac_block_read(f, &remaining, field, 4)) goto done;
+    front = read_be32(field, false) == 3;
+    selected = !out->picture_data || (front && !out->picture_is_front);
+
+    if (!flac_block_read(f, &remaining, field, 4)) goto done;
+    field_size = read_be32(field, false);
+    if (!flac_block_skip(f, &remaining, field_size)) goto done;
+    if (!flac_block_read(f, &remaining, field, 4)) goto done;
+    field_size = read_be32(field, false);
+    if (!flac_block_skip(f, &remaining, field_size)) goto done;
+    if (!flac_block_skip(f, &remaining, 16)) goto done;
+    if (!flac_block_read(f, &remaining, field, 4)) goto done;
+    field_size = read_be32(field, false);
+    if (field_size == 0 || field_size > remaining) goto done;
+
+    if (field_size > EMBEDDED_COVER_MAX_BYTES) {
+        if (selected) out->picture_too_large = true;
+        goto done;
+    }
+    if (!selected) goto done;
+    image = malloc(field_size);
+    if (!image || !flac_block_read(f, &remaining, image, field_size)) goto done;
+    store_picture_owned_preferring_front(out, image, field_size, front);
+    image = NULL;
+
+done:
+    free(image);
+    return fseeko(f, block_end, SEEK_SET) == 0;
+}
+
+/* Ogg FLAC: the block walker only reads native FLAC, so dr_flac (which the
+ * player also uses to play these files) reports the same blocks. It follows
+ * the walker's picture rules: front cover preferred, oversize flagged. */
+typedef struct {
+    track_metadata_t * out;
+    bool include_blobs;
+} ogg_flac_meta_t;
+
+static void ogg_flac_meta_cb(void * user_data, drflac_metadata * meta) {
+    ogg_flac_meta_t * ctx = user_data;
+    if (meta->type == DRFLAC_METADATA_BLOCK_TYPE_PICTURE) {
+        uint32_t size = meta->data.picture.pictureDataSize;
+        bool front = meta->data.picture.type == DRFLAC_PICTURE_TYPE_COVER_FRONT;
+        if (!wants_picture(ctx->include_blobs)) return;
+        store_picture_preferring_front(ctx->out, meta->data.picture.pPictureData, size, front);
+        return;
+    }
+    if (meta->type != DRFLAC_METADATA_BLOCK_TYPE_VORBIS_COMMENT) return;
+    drflac_vorbis_comment_iterator iter;
+    drflac_init_vorbis_comment_iterator(&iter, meta->data.vorbis_comment.commentCount, meta->data.vorbis_comment.pComments);
+    drflac_uint32 len;
+    const char * comment;
+    while ((comment = drflac_next_vorbis_comment(&iter, &len)) != NULL)
+        apply_vorbis_comment_field(ctx->out, comment, len, ctx->include_blobs);
+}
+
+/* Walks the FLAC metadata blocks: VORBIS_COMMENT for tags and, when pictures
+ * are wanted, PICTURE for the cover. An oversized picture only sets
+ * picture_too_large, so callers can cache it as "no art" instead of retrying. */
+void read_flac_metadata(const char * path, track_metadata_t * out, bool include_blobs) {
     FILE * f = fopen(path, "rb");
     if (!f) return;
+    char magic[4];
+    bool ogg = fread(magic, 1, 4, f) == 4 && memcmp(magic, "OggS", 4) == 0;
+    rewind(f);
+    if (ogg) {
+        fclose(f);
+        ogg_flac_meta_t ctx = { out, include_blobs };
+        drflac * flac = drflac_open_file_with_metadata(path, ogg_flac_meta_cb, &ctx, NULL);
+        if (flac) drflac_close(flac);
+        return;
+    }
     if (!flac_text_stream_start(f)) { fclose(f); return; }
 
     bool last = false;
@@ -94,26 +172,19 @@ static void read_flac_text_metadata(const char * path, track_metadata_t * out, b
         if (fread(h, 1, 4, f) != 4) break;
         last = (h[0] & 0x80) != 0;
         uint32_t n = ((uint32_t) (h[1] << 16) | ((uint32_t) h[2] << 8) | h[3]);
-        if ((h[0] & 0x7f) != 4) {
+        unsigned block_type = h[0] & 0x7f;
+        bool picture = block_type == 6 && wants_picture(include_blobs);
+        if (block_type != 4 && !picture) {
             if (fseeko(f, (off_t) n, SEEK_CUR) != 0) break;
             continue;
         }
-        if (n > METADATA_BLOB_MAX_BYTES) break;
-        uint8_t * block = malloc(n ? n : 1);
-        if (!block || fread(block, 1, n, f) != n) { free(block); break; }
-        flac_apply_comment_block(block, n, out, include_blobs);
-        free(block);
+        if (picture) {
+            if (!flac_read_picture_block(f, n, out)) break;
+            continue;
+        }
+        if (!flac_read_comment_block(f, n, out, include_blobs)) break;
     }
     fclose(f);
-}
-
-void read_flac_metadata(const char * path, track_metadata_t * out, bool include_blobs) {
-    if (lyrics_only || !include_blobs) {
-        read_flac_text_metadata(path, out, include_blobs);
-        return;
-    }
-    drflac * flac = drflac_open_file_with_metadata(path, flac_meta_cb, out, NULL);
-    if (flac) drflac_close(flac);
 }
 
 /* ---- M4A (ALAC or AAC container): moov/udta/meta/ilst iTunes-style atoms ----
@@ -245,7 +316,7 @@ static void m4a_read_sequence_tag(FILE * f, m4a_box_t item, bool disc, track_met
 }
 
 static void m4a_read_cover_art(FILE * f, m4a_box_t item, track_metadata_t * out) {
-    if (out->picture_data != NULL) return; /* keep the first picture found, same as FLAC/MP3 */
+    if (out->picture_data != NULL) return; /* Keep the first M4A cover. */
 
     off_t payload_offset;
     uint32_t payload_size;

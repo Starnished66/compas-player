@@ -28,6 +28,8 @@
 #include "../coordinator/artwork_coordinator.h"
 #include "../albumart/albumart.h"
 #include "../../../core/system/logging/debug_log.h"
+#include "../../../core/ui/display/rgb565_dither.h"
+#include "../../../core/ui/display/rgb565_sample.h"
 
 static bool rgb888_size_ok(size_t width, size_t height, size_t max_side, size_t * out_bytes) {
     if (width == 0 || height == 0 || width > max_side || height > max_side) return false;
@@ -116,7 +118,9 @@ static uint64_t jpeg_probe_coeff_bytes(int width, int height, int num_comp,
  * exactly (its jd_prepare() switch(marker) case 0xC0 handler): only 1 or 3
  * components; component 0 (Y) must be 4:4:4 (h=1,v=1), 4:2:0 (h=2,v=2), or
  * 4:2:2-horizontal (h=2,v=1); every other component (Cb/Cr) must be h=1,v=1.
- * Used only for SOF0 -- SOF2 is routed via is_progressive regardless. */
+ * Used only for SOF0 -- SOF2 is routed via is_progressive regardless. The
+ * component-count test also keeps 4-component CMYK/YCCK files away from
+ * tjpgd: they go to the libjpeg path, which converts them to RGB. */
 static bool tjpgd_supports_sof0_sampling(int num_comp, const uint8_t * h_samp, const uint8_t * v_samp) {
     if (num_comp != 1 && num_comp != 3) return false;
     bool y_ok = (h_samp[0] == 1 && v_samp[0] == 1) ||
@@ -129,7 +133,38 @@ static bool tjpgd_supports_sof0_sampling(int num_comp, const uint8_t * h_samp, c
     return true;
 }
 
+static bool jpeg_probe_frame(const uint8_t * data, uint32_t size, jpeg_probe_t * result, uint32_t * after_sof);
+static bool jpeg_probe_sof(const uint8_t * data, uint32_t size, uint32_t pos, uint32_t seg_len,
+                           uint8_t marker, jpeg_probe_t * result, uint32_t * after_sof);
+
+/* Component count of the first SOS at or after pos, or 0 if none is found. */
+static int jpeg_first_scan_components(const uint8_t * data, uint32_t size, uint32_t pos) {
+    while (size - pos > 3 && data[pos] == 0xFF) {
+        uint8_t marker = data[pos + 1];
+        pos += 2;
+        if (marker == 0xFF) { pos--; continue; } /* fill byte */
+        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8)) continue;
+        if (marker == 0xD9) return 0;
+        uint32_t seg_len = ((uint32_t) data[pos] << 8) | (uint32_t) data[pos + 1];
+        if (seg_len < 2 || size - pos < seg_len) return 0;
+        if (marker == 0xDA) return seg_len >= 3 ? data[pos + 2] : 0;
+        pos += seg_len;
+    }
+    return 0;
+}
+
 bool jpeg_probe(const uint8_t * data, uint32_t size, jpeg_probe_t * result) {
+    uint32_t after_sof = 0;
+    if (!jpeg_probe_frame(data, size, result, &after_sof)) return false;
+    /* libjpeg only keeps a coefficient array when the first scan lacks a
+     * component (or the file is progressive). */
+    if (result->supported && !result->is_progressive && result->coeff_bytes &&
+        jpeg_first_scan_components(data, size, after_sof) == result->num_components)
+        result->coeff_bytes = 0;
+    return true;
+}
+
+static bool jpeg_probe_frame(const uint8_t * data, uint32_t size, jpeg_probe_t * result, uint32_t * after_sof) {
     memset(result, 0, sizeof(*result));
     if (!data || size < 4 || data[0] != 0xFF || data[1] != 0xD8) return false; /* not even a JPEG SOI */
 
@@ -157,74 +192,56 @@ bool jpeg_probe(const uint8_t * data, uint32_t size, jpeg_probe_t * result) {
         if (seg_len < 2 || size - pos < seg_len) return false; /* malformed/truncated segment */
 
         bool is_sof = (marker >= 0xC0 && marker <= 0xCF) && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
-        if (is_sof) {
-            /* Payload after the 2 length bytes: 1 precision, 2 height, 2
-             * width, 1 component count, then 3 bytes per component. */
-            uint32_t payload = pos + 2;
-            if (seg_len < 8 || size - payload < 6) return false;
-            int height = ((int) data[payload + 1] << 8) | (int) data[payload + 2];
-            int width = ((int) data[payload + 3] << 8) | (int) data[payload + 4];
-            int num_comp = data[payload + 5];
-            if (width <= 0 || height <= 0 || num_comp <= 0 || num_comp > 4) return false;
-            uint32_t comp_bytes = (uint32_t) num_comp * 3;
-            /* The segment's OWN declared length must actually be big enough
-             * for its own component table (per spec, seg_len == exactly
-             * 8 + 3*num_comp for a well-formed SOF) -- without this, a SOF
-             * with a too-short seg_len could still pass a plain file-size
-             * bounds check by reading bytes that really belong to whatever
-             * follows this segment, misinterpreting them as its own
-             * component records. Algebraically, combined with the
-             * `size - pos < seg_len` check above, this also guarantees
-             * `size - payload >= 6 + comp_bytes` -- the explicit check just
-             * below is deliberately redundant with that (cheap, and this is
-             * adversarial-input-facing code: prefer an explicit second
-             * guarantee over trusting the algebra alone). */
-            if (seg_len < 8 + comp_bytes) return false;
-            if (size - payload < 6 + comp_bytes) return false;
-
-            /* We only ever support SOF0 (routes to tjpgd, or to the libjpeg
-             * fallback if tjpgd_incompatible below) or SOF2 (always routes
-             * to the libjpeg fallback) -- extended sequential (SOF1),
-             * lossless (SOF3), differential (SOF5-7), and every arithmetic-
-             * coded variant (SOF9-15, jdarith.c is deliberately not
-             * vendored/linked) are all genuinely unsupported. */
-            if (marker != 0xC0 && marker != 0xC2) {
-                result->supported = false;
-                return true;
-            }
-
-            uint8_t h_samp[4], v_samp[4];
-            for (int i = 0; i < num_comp; i++) {
-                uint8_t samp = data[payload + 6 + i * 3 + 1];
-                h_samp[i] = (samp >> 4) & 0x0F;
-                v_samp[i] = samp & 0x0F;
-                /* JPEG/T.81 caps sampling factors at 1-4; the 4-bit nibble
-                 * encoding allows up to 15, so a crafted file could claim a
-                 * much larger value. Nothing downstream would overflow on
-                 * that (width/height are already 16-bit-bounded, so the
-                 * MCU-rounded block counts in jpeg_probe_coeff_bytes() stay
-                 * bounded regardless), but there's no reason to accept an
-                 * out-of-spec value silently just because the arithmetic
-                 * happens to stay safe -- reject it explicitly instead. */
-                if (h_samp[i] == 0 || h_samp[i] > 4 || v_samp[i] == 0 || v_samp[i] > 4) return false;
-            }
-
-            result->is_progressive = (marker == 0xC2);
-            result->supported = true;
-            result->native_w = width;
-            result->native_h = height;
-            result->coeff_bytes = 
-                jpeg_probe_coeff_bytes(width, height, num_comp, h_samp, v_samp);
-            result->tjpgd_incompatible = !result->is_progressive &&
-                !tjpgd_supports_sof0_sampling(num_comp, h_samp, v_samp);
-            return true;
-        }
+        if (is_sof) return jpeg_probe_sof(data, size, pos, seg_len, marker, result, after_sof);
 
         pos += seg_len; /* not a SOF -- skip this segment (APPn/COM/DQT/DHT/DRI/...) */
     }
     return false; /* ran out of data before any SOF marker */
 }
 
+static bool jpeg_probe_sof(const uint8_t * data, uint32_t size, uint32_t pos, uint32_t seg_len,
+                           uint8_t marker, jpeg_probe_t * result, uint32_t * after_sof) {
+    /* SOF payload: precision, height, width, count, then three bytes per component. */
+    uint32_t payload = pos + 2;
+    if (seg_len < 8 || size - payload < 6) return false;
+    int height = ((int) data[payload + 1] << 8) | (int) data[payload + 2];
+    int width = ((int) data[payload + 3] << 8) | (int) data[payload + 4];
+    int num_comp = data[payload + 5];
+    if (width <= 0 || height <= 0 || num_comp <= 0 || num_comp > 4) return false;
+    uint32_t comp_bytes = (uint32_t) num_comp * 3;
+    /* Bound the component table by both its declared segment and the input. */
+    if (seg_len < 8 + comp_bytes) return false;
+    if (size - payload < 6 + comp_bytes) return false;
+
+    /* Support sequential/progressive DCT frames; libjpeg rejects unsupported precision. */
+    bool sequential = marker == 0xC0 || marker == 0xC1 || marker == 0xC9;
+    bool progressive = marker == 0xC2 || marker == 0xCA;
+    if (!sequential && !progressive) {
+        result->supported = false;
+        return true;
+    }
+
+    uint8_t h_samp[4], v_samp[4];
+    for (int i = 0; i < num_comp; i++) {
+        uint8_t samp = data[payload + 6 + i * 3 + 1];
+        h_samp[i] = (samp >> 4) & 0x0F;
+        v_samp[i] = samp & 0x0F;
+        /* JPEG sampling factors must be in 1..4. */
+        if (h_samp[i] == 0 || h_samp[i] > 4 || v_samp[i] == 0 || v_samp[i] > 4) return false;
+    }
+
+    result->is_progressive = progressive;
+    result->supported = true;
+    result->native_w = width;
+    result->native_h = height;
+    result->num_components = num_comp;
+    *after_sof = pos + seg_len;
+    result->coeff_bytes =
+        jpeg_probe_coeff_bytes(width, height, num_comp, h_samp, v_samp);
+    result->tjpgd_incompatible = !result->is_progressive &&
+        (marker != 0xC0 || !tjpgd_supports_sof0_sampling(num_comp, h_samp, v_samp));
+    return true;
+}
 static cover_decode_result_t decode_jpeg_rgb888(const uint8_t * data, uint32_t size, size_t max_side,
                                                 int target_w, int target_h,
                                                 uint8_t ** out_buf, int * out_w, int * out_h) {
@@ -284,6 +301,29 @@ static void my_jpeg_error_exit(j_common_ptr cinfo) {
     longjmp(myerr->setjmp_buffer, 1);
 }
 
+/* Convert one libjpeg CMYK row to RGB888. Adobe CMYK and YCCK use inverted
+ * channels; ordinary CMYK stores ink amounts and needs the complementary
+ * channels. */
+static void cmyk_row_to_rgb888(const uint8_t * cmyk, uint8_t * rgb, int width, bool inverted) {
+    for (int x = 0; x < width; x++) {
+        unsigned k = cmyk[x * 4 + 3];
+        if (!inverted) k = 255U - k;
+        for (int channel = 0; channel < 3; channel++) {
+            unsigned ink = cmyk[x * 4 + channel];
+            if (!inverted) ink = 255U - ink;
+            rgb[x * 3 + channel] = (uint8_t) ((ink * k + 127) / 255);
+        }
+    }
+}
+
+static bool jpeg_read_rgb_row(struct jpeg_decompress_struct * cinfo, uint8_t * rgb_row, uint8_t * cmyk_row,
+                              int width, bool is_cmyk, bool inverted_cmyk) {
+    JSAMPROW row_ptr = (JSAMPROW) (is_cmyk ? cmyk_row : rgb_row);
+    if (jpeg_read_scanlines(cinfo, &row_ptr, 1) == 0) return false;
+    if (is_cmyk) cmyk_row_to_rgb888(cmyk_row, rgb_row, width, inverted_cmyk);
+    return true;
+}
+
 /* Handles progressive (SOF2) JPEGs, baseline (SOF0) JPEGs whose chroma
  * sampling tjpgd's own minimal whitelist rejects, and any other "ordinary"
  * baseline SOF0 that tjpgd's own jd_prepare()/jd_decomp() nonetheless failed
@@ -295,6 +335,7 @@ static void my_jpeg_error_exit(j_common_ptr cinfo) {
  * bills that conservatively for every SOF0/SOF2 via coeff_bytes regardless
  * of whether a given file turns out to be multiscan, so admission already
  * accounts for the worst case and no separate rejection is needed here. */
+
 static cover_decode_result_t decode_jpeg_libjpeg_rgb888(const uint8_t * data, uint32_t size, size_t max_side,
                                                          int target_w, int target_h,
                                                          uint8_t ** out_buf, int * out_w, int * out_h) {
@@ -312,6 +353,7 @@ static cover_decode_result_t decode_jpeg_libjpeg_rgb888(const uint8_t * data, ui
      * value after a longjmp is unspecified by the C standard unless it was
      * never written between the setjmp() call and the longjmp(). */
     uint8_t * volatile raw_buf = NULL;
+    uint8_t * volatile cmyk_row = NULL; /* one CMYK scanline, only for 4-component files */
 
     memset(&cinfo, 0, sizeof(cinfo));
     cinfo.err = jpeg_std_error(&jerr.pub);
@@ -323,6 +365,7 @@ static cover_decode_result_t decode_jpeg_libjpeg_rgb888(const uint8_t * data, ui
             free(raw_buf);
             raw_buf = NULL;
         }
+        free(cmyk_row);
         jpeg_destroy_decompress(&cinfo);
         return jerr.fail_code;
     }
@@ -341,7 +384,11 @@ static cover_decode_result_t decode_jpeg_libjpeg_rgb888(const uint8_t * data, ui
     cinfo.scale_num = 1;
     cinfo.scale_denom = 1U << n;
 
-    cinfo.out_color_space = JCS_RGB;
+    /* libjpeg cannot convert 4-component input (Adobe CMYK / YCCK) to RGB;
+     * decode it as CMYK and fold K in per row below. */
+    bool is_cmyk = cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK;
+    bool inverted_cmyk = cinfo.saw_Adobe_marker || cinfo.jpeg_color_space == JCS_YCCK;
+    cinfo.out_color_space = is_cmyk ? JCS_CMYK : JCS_RGB;
     cinfo.do_fancy_upsampling = FALSE;
     cinfo.do_block_smoothing = FALSE;
     cinfo.dct_method = JDCT_ISLOW;
@@ -363,18 +410,29 @@ static cover_decode_result_t decode_jpeg_libjpeg_rgb888(const uint8_t * data, ui
         return COVER_DECODE_FAIL_ALLOC;
     }
 
+    if (is_cmyk) {
+        cmyk_row = malloc((size_t) out_width * 4U);
+        if (!cmyk_row) {
+            free(raw_buf);
+            jpeg_destroy_decompress(&cinfo);
+            return COVER_DECODE_FAIL_ALLOC;
+        }
+    }
+
     /* jpeg_start_decompress handles multi-scan input consumption for progressive JPEG */
     (void) jpeg_start_decompress(&cinfo);
 
     while (cinfo.output_scanline < cinfo.output_height) {
-        JSAMPROW row_ptr = (JSAMPROW) (raw_buf + (size_t) cinfo.output_scanline * (size_t) out_width * 3U);
-        JDIMENSION lines_read = jpeg_read_scanlines(&cinfo, &row_ptr, 1);
-        if (lines_read == 0) {
+        uint8_t * rgb_row = raw_buf + (size_t) cinfo.output_scanline * (size_t) out_width * 3U;
+        if (!jpeg_read_rgb_row(&cinfo, rgb_row, cmyk_row, out_width, is_cmyk, inverted_cmyk)) {
             free(raw_buf);
+            free(cmyk_row);
             jpeg_destroy_decompress(&cinfo);
             return COVER_DECODE_FAIL_UNSUPPORTED;
         }
     }
+    free(cmyk_row);
+    cmyk_row = NULL;
 
     (void) jpeg_finish_decompress(&cinfo);
 
@@ -490,25 +548,12 @@ static cover_decode_result_t decode_png_rgb888(const uint8_t * data, uint32_t si
     return COVER_DECODE_OK;
 }
 
-static inline uint16_t rgb888_to_565(uint8_t r, uint8_t g, uint8_t b) {
-    return (uint16_t) (((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-}
-
 /* Enlarged covers use nearest-neighbor so small source art keeps its pixels
  * sharp instead of blurring. Truncation of f + 0.5 equals rounding for
  * f > -0.5; anything below clamps to 0 either way. */
 static inline int nearest_index(float f, int n) {
     int i = (int) (f + 0.5f);
     return i < 0 ? 0 : (i >= n ? n - 1 : i);
-}
-
-/* Expand RGB565 to 8-bit by left-shifting into the MSBs. Round-trip through
- * rgb888_to_565() is lossless for those 5/6 bits; bit-replication would not
- * change the packed result after the packer's 0xF8/0xFC masks. */
-static inline void rgb565_to_888(uint16_t p, uint8_t * r, uint8_t * g, uint8_t * b) {
-    *r = (uint8_t) ((p >> 11) << 3);
-    *g = (uint8_t) (((p >> 5) & 0x3F) << 2);
-    *b = (uint8_t) ((p & 0x1F) << 3);
 }
 
 /* Per-axis box-filter spans for downscaling. Destination index d covers the
@@ -592,9 +637,9 @@ static inline __attribute__((always_inline)) bool box_downscale(const void * src
                 size_t row = (size_t) (yfirst[dy] + j) * src_w + xfirst[dx];
                 uint32_t r_row = 0, g_row = 0, b_row = 0;
                 for (int i = 0; i < xcount[dx]; i++) {
-                    uint8_t r, g, b;
+                    int r, g, b;
                     if (is565) {
-                        rgb565_to_888(((const uint16_t *) src)[row + i], &r, &g, &b);
+                        rgb565_unpack(((const uint16_t *) src)[row + i], &r, &g, &b);
                     } else {
                         const uint8_t * p = (const uint8_t *) src + (row + i) * 3;
                         r = p[0];
@@ -609,8 +654,8 @@ static inline __attribute__((always_inline)) bool box_downscale(const void * src
                 g_sum += (uint32_t) wy[j] * g_row;
                 b_sum += (uint32_t) wy[j] * b_row;
             }
-            dst_row[dx] = rgb888_to_565((uint8_t) ((r_sum + 32768) >> 16), (uint8_t) ((g_sum + 32768) >> 16),
-                                        (uint8_t) ((b_sum + 32768) >> 16));
+            dst_row[dx] = rgb888_to_565_spatial_dithered((int) ((r_sum + 32768) >> 16), (int) ((g_sum + 32768) >> 16),
+                                                         (int) ((b_sum + 32768) >> 16), dx, dy);
         }
     }
     free(xs.data);
@@ -623,9 +668,10 @@ static uint16_t * resize_cover_fit(const uint8_t * src, int src_w, int src_h, in
     if (!dst) return NULL;
 
     if (src_w == dst_w && src_h == dst_h) {
-        size_t pixel_count = (size_t) dst_w * (size_t) dst_h;
-        for (size_t i = 0; i < pixel_count; i++) {
-            dst[i] = rgb888_to_565(src[i * 3], src[i * 3 + 1], src[i * 3 + 2]);
+        for (int y = 0; y < dst_h; y++) {
+            const uint8_t * p = src + (size_t) y * dst_w * 3;
+            uint16_t * row = dst + (size_t) y * dst_w;
+            for (int x = 0; x < dst_w; x++, p += 3) row[x] = rgb888_to_565_spatial_dithered(p[0], p[1], p[2], x, y);
         }
         return dst;
     }
@@ -653,7 +699,7 @@ static uint16_t * resize_cover_fit(const uint8_t * src, int src_w, int src_h, in
         const uint8_t * row = src + (size_t) nearest_index(((dy + 0.5f) + crop_y) / scale - 0.5f, src_h) * src_w * 3;
         for (int dx = 0; dx < dst_w; dx++) {
             const uint8_t * p = row + (size_t) nearest_index(((dx + 0.5f) + crop_x) / scale - 0.5f, src_w) * 3;
-            dst_row[dx] = rgb888_to_565(p[0], p[1], p[2]);
+            dst_row[dx] = rgb888_to_565_spatial_dithered(p[0], p[1], p[2], dx, dy);
         }
     }
     return dst;
@@ -767,7 +813,8 @@ static cover_decode_result_t cache_bmp_downscale(const uint8_t * data, int n, in
                     b += p[0] * weight; g += p[1] * weight; r += p[2] * weight;
                 }
             }
-            dst[y * w + x] = rgb888_to_565((r + 32768) >> 16, (g + 32768) >> 16, (b + 32768) >> 16);
+            dst[y * w + x] = rgb888_to_565_spatial_dithered((int) ((r + 32768) >> 16), (int) ((g + 32768) >> 16),
+                                                            (int) ((b + 32768) >> 16), x, y);
         }
     }
     *out = dst;
@@ -877,8 +924,34 @@ static inline uint8_t paeth_predictor(int a, int b, int c) {
     return c;
 }
 
-/* Streaming decoder for large (up to MAX_PNG_STREAMING_NATIVE_SIDE) non-
- * interlaced, 8-bit or 16-bit, RGB/RGBA (color type 2/6) PNGs -- the one case regular
+/* PNG layouts the streaming decoder handles: non-interlaced gray, gray+alpha,
+ * RGB and RGBA at 8 or 16 bits, and 8-bit palette. Anything else (interlaced,
+ * 1/2/4-bit) only opens within the regular decoder's size cap. Used by both
+ * the router and the decoder so they cannot disagree. */
+static bool png_streamable(unsigned bit_depth, unsigned color_type, unsigned interlace) {
+    if (interlace != 0) return false;
+    if (color_type == 3) return bit_depth == 8;
+    return (color_type == 0 || color_type == 2 || color_type == 4 || color_type == 6) &&
+           (bit_depth == 8 || bit_depth == 16);
+}
+
+static void png_stream_pixel_rgb(const uint8_t * pixel, uint8_t color_type, uint32_t channels,
+                                 uint32_t bytes_per_channel, const uint8_t * palette,
+                                 uint32_t * r, uint32_t * g, uint32_t * b) {
+    if (color_type == 3) {
+        const uint8_t * rgb = palette + (size_t) pixel[0] * 3U;
+        *r = rgb[0]; *g = rgb[1]; *b = rgb[2];
+    } else if (channels <= 2) {
+        *r = *g = *b = pixel[0];
+    } else {
+        *r = pixel[0];
+        *g = pixel[bytes_per_channel];
+        *b = pixel[2 * bytes_per_channel];
+    }
+}
+
+/* Streaming decoder for large (up to MAX_PNG_STREAMING_NATIVE_SIDE) PNGs of a
+ * png_streamable() layout -- the one case regular
  * PNG decode (decode_png_rgb888(), lodepng) can't handle within a bounded
  * memory budget, since lodepng always materializes the full native-size
  * image before any scaling. Mirrors decode_jpeg_rgb888()'s own contract
@@ -888,6 +961,7 @@ static inline uint8_t paeth_predictor(int a, int b, int c) {
  * cover_decode_to_rgb565_ex() does the final scale-to-target/crop for both
  * decoders identically -- this function does not do any target-shaped
  * cropping of its own. */
+
 static cover_decode_result_t decode_png_streaming(const uint8_t * data, uint32_t size, size_t max_side,
                                                    int target_w, int target_h,
                                                    artwork_cancel_fn cancel_cb, void * user_data,
@@ -899,6 +973,9 @@ static cover_decode_result_t decode_png_streaming(const uint8_t * data, uint32_t
     uint8_t bit_depth = 0, color_type = 0, compression_method = 0, filter_method = 0, interlace_method = 0;
     uint64_t total_idat_size = 0;
     bool found_ihdr = false, found_iend = false;
+    /* Palette as RGB triplets; entries a short PLTE does not cover stay black. */
+    uint8_t palette[256 * 3] = { 0 };
+    bool found_plte = false;
 
     /* Parse chunks. Every bound check below is subtraction-based against the
      * bytes actually remaining in `data` (never an addition on
@@ -942,6 +1019,11 @@ static cover_decode_result_t decode_png_streaming(const uint8_t * data, uint32_t
             if (!found_ihdr) return COVER_DECODE_FAIL_UNSUPPORTED;
             if (!png_chunk_crc_ok(data, scan_pos, chunk_len)) return COVER_DECODE_FAIL_UNSUPPORTED;
             total_idat_size += chunk_len;
+        } else if (memcmp(type, "PLTE", 4) == 0) {
+            if (found_plte || chunk_len == 0 || chunk_len > sizeof(palette) || chunk_len % 3 != 0) return COVER_DECODE_FAIL_UNSUPPORTED;
+            if (!png_chunk_crc_ok(data, scan_pos, chunk_len)) return COVER_DECODE_FAIL_UNSUPPORTED;
+            memcpy(palette, data + scan_pos + 8, chunk_len);
+            found_plte = true;
         } else if (memcmp(type, "IEND", 4) == 0) {
             if (!png_chunk_crc_ok(data, scan_pos, chunk_len)) return COVER_DECODE_FAIL_UNSUPPORTED;
             found_iend = true;
@@ -962,7 +1044,7 @@ static cover_decode_result_t decode_png_streaming(const uint8_t * data, uint32_t
      * than relying on the zlib/filter-byte handling below to eventually
      * fail on it. */
     if (compression_method != 0 || filter_method != 0) return COVER_DECODE_FAIL_UNSUPPORTED;
-    if (interlace_method != 0 || (bit_depth != 8 && bit_depth != 16) || (color_type != 2 && color_type != 6))
+    if (!png_streamable(bit_depth, color_type, interlace_method) || (color_type == 3 && !found_plte))
         return COVER_DECODE_FAIL_UNSUPPORTED;
     if (native_w <= 0 || native_h <= 0 ||
         native_w > MAX_PNG_STREAMING_NATIVE_SIDE || native_h > MAX_PNG_STREAMING_NATIVE_SIDE)
@@ -973,26 +1055,6 @@ static cover_decode_result_t decode_png_streaming(const uint8_t * data, uint32_t
     int scaled_h = native_h >> scale;
     if (scaled_w < 1) scaled_w = 1;
     if (scaled_h < 1) scaled_h = 1;
-
-    /* jpeg_scale_for_target() stops increasing scale once EITHER dimension
-     * would drop below its target dimension -- a policy choice to avoid
-     * ever needing to upscale afterward, which matters for tjpgd (which
-     * only ever downscales). That guarantee doesn't matter here:
-     * resize_cover_fit() (the shared caller below) already upscales
-     * correctly regardless. For an extreme-aspect-ratio native image where
-     * one dimension is already below its target at scale=0 (e.g. a
-     * 1400x400 banner: height already below a 480 target height stops the
-     * loop at scale=0), the OTHER dimension can still exceed max_side and
-     * genuinely need further downscaling purely to fit the memory cap --
-     * keep downscaling past jpeg_scale_for_target()'s stopping point until
-     * it does, same 1/2^n step as everywhere else in this file. */
-    while ((scaled_w > (int) max_side || scaled_h > (int) max_side) && scaled_w > 1 && scaled_h > 1) {
-        scale++;
-        scaled_w = native_w >> scale;
-        scaled_h = native_h >> scale;
-        if (scaled_w < 1) scaled_w = 1;
-        if (scaled_h < 1) scaled_h = 1;
-    }
 
     size_t scaled_bytes = 0;
     if (!rgb888_size_ok((size_t) scaled_w, (size_t) scaled_h, max_side, &scaled_bytes))
@@ -1025,7 +1087,8 @@ static cover_decode_result_t decode_png_streaming(const uint8_t * data, uint32_t
      * admission estimate already does via png_native_bpp/8
      * (artwork_coordinator.c), so no changes are needed there. */
     uint32_t bytes_per_channel = bit_depth / 8;
-    uint32_t bpp_bytes = ((color_type == 6) ? 4U : 3U) * bytes_per_channel;
+    uint32_t channels = (color_type == 6) ? 4U : (color_type == 2) ? 3U : (color_type == 4) ? 2U : 1U;
+    uint32_t bpp_bytes = channels * bytes_per_channel;
     uint32_t row_bytes = (uint32_t) native_w * bpp_bytes + 1;
     uint8_t * row_curr = malloc(row_bytes);
     uint8_t * row_prev = calloc(1, row_bytes);
@@ -1141,9 +1204,12 @@ static cover_decode_result_t decode_png_streaming(const uint8_t * data, uint32_t
                      * 8-bit RGB888/RGB565 result, so the low byte of each
                      * sample carries no information this decoder uses. */
                     uint32_t base = 1 + (uint32_t) sx * bpp_bytes;
-                    accum_r[dst_x] += row_curr[base + 0 * bytes_per_channel];
-                    accum_g[dst_x] += row_curr[base + 1 * bytes_per_channel];
-                    accum_b[dst_x] += row_curr[base + 2 * bytes_per_channel];
+                    uint32_t r, g, b;
+                    png_stream_pixel_rgb(row_curr + base, color_type, channels, bytes_per_channel,
+                                         palette, &r, &g, &b);
+                    accum_r[dst_x] += r;
+                    accum_g[dst_x] += g;
+                    accum_b[dst_x] += b;
                 }
                 rows_in_bucket++;
 
@@ -1262,6 +1328,14 @@ static cover_decode_result_t decode_png_streaming(const uint8_t * data, uint32_t
 }
 
 
+static cover_decode_result_t cover_decode_acquire_result(artwork_acquire_result_t result) {
+    if (result == ARTWORK_ACQUIRE_OK) return COVER_DECODE_OK;
+    if (result == ARTWORK_ACQUIRE_LOW_MEM) return COVER_DECODE_FAIL_LOW_MEMORY;
+    if (result == ARTWORK_ACQUIRE_CANCELLED || result == ARTWORK_ACQUIRE_SUSPENDED)
+        return COVER_DECODE_FAIL_CANCELLED;
+    return COVER_DECODE_FAIL_BUSY;
+}
+
 cover_decode_result_t cover_decode_to_rgb565_ex(const uint8_t * data, uint32_t size,
                                                int target_w, int target_h,
                                                artwork_priority_t prio,
@@ -1331,29 +1405,20 @@ cover_decode_result_t cover_decode_to_rgb565_ex(const uint8_t * data, uint32_t s
             return COVER_DECODE_FAIL_OVERSIZED;
         }
     } else if (fmt == ARTWORK_FORMAT_JPEG_PROGRESSIVE) {
-        /* A 4096px progressive cover is allowed now because real per-file
-         * coefficient cost (progressive_coeff_bytes, billed below through
-         * memory admission) actually gates whether it's attempted, instead
-         * of a permanent dimension-only reject -- unlike
-         * ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE just below, this branch does
-         * NOT also apply a post-scale MAX_DECODED_COVER_SIDE check: doing so
-         * would reintroduce a premature permanent rejection for exactly the
-         * lopsided-aspect-ratio progressive files (e.g. a wide, short
-         * banner-shaped cover) that admission is supposed to gate instead. */
+        /* Coefficients stay at native resolution even when output is scaled.
+         * Reject work beyond the device budget permanently, not on every play. */
+        if (progressive_coeff_bytes > MAX_JPEG_PROGRESSIVE_COEFF_BYTES)
+            return COVER_DECODE_FAIL_OVERSIZED;
         if (native_w > MAX_JPEG_NATIVE_SIDE || native_h > MAX_JPEG_NATIVE_SIDE) {
             DBG_LOG("cover_decode: progressive JPEG rejected by native dimension cap (%dx%d > %d)\n",
                     native_w, native_h, MAX_JPEG_NATIVE_SIDE);
             return COVER_DECODE_FAIL_OVERSIZED;
         }
     } else if (fmt == ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE) {
-        /* Same lenient policy as tjpgd's own baseline cap (native up to
-         * MAX_JPEG_NATIVE_SIDE as long as post-scale fits) -- genuinely
-         * single-scan libjpeg decode has no native-dimension-scaling
-         * coefficient cost the way progressive does (decode_jpeg_libjpeg_
-         * rgb888()'s own jpeg_has_multiple_scans() guard rejects the one
-         * baseline case that WOULD have that cost), so progressive's
-         * stricter native-only cap doesn't apply here. Post-scale uses
-         * libjpeg's own ceiling rounding, not tjpgd's floor. */
+        /* Single-scan input streams; multiscan costs are billed in admission.
+         * Use libjpeg's ceiling-rounded output size. */
+        if (progressive_coeff_bytes > MAX_JPEG_PROGRESSIVE_COEFF_BYTES)
+            return COVER_DECODE_FAIL_OVERSIZED;
         if (native_w > MAX_JPEG_NATIVE_SIDE || native_h > MAX_JPEG_NATIVE_SIDE) {
             DBG_LOG("cover_decode: libjpeg-baseline JPEG rejected by native dimension cap (%dx%d > %d)\n",
                     native_w, native_h, MAX_JPEG_NATIVE_SIDE);
@@ -1368,9 +1433,7 @@ cover_decode_result_t cover_decode_to_rgb565_ex(const uint8_t * data, uint32_t s
         }
     } else {
         if ((size_t) native_w > max_side || (size_t) native_h > max_side) {
-            if (fmt == ARTWORK_FORMAT_PNG && png_interlace == 0 &&
-                (png_bit_depth == 8 || png_bit_depth == 16) &&
-                (png_color_type == 2 || png_color_type == 6)) {
+            if (fmt == ARTWORK_FORMAT_PNG && png_streamable(png_bit_depth, png_color_type, png_interlace)) {
                 if (native_w > MAX_PNG_STREAMING_NATIVE_SIDE || native_h > MAX_PNG_STREAMING_NATIVE_SIDE) {
                     DBG_LOG("cover_decode: streaming PNG rejected by hard native dimension cap (%dx%d > max %d)\n",
                             native_w, native_h, MAX_PNG_STREAMING_NATIVE_SIDE);
@@ -1408,10 +1471,20 @@ cover_decode_result_t cover_decode_to_rgb565_ex(const uint8_t * data, uint32_t s
 
     artwork_acquire_result_t acq = artwork_coordinator_acquire(prio, est_bytes, timeout_ms,
                                                                cancel_cb, user_data);
-    if (acq == ARTWORK_ACQUIRE_LOW_MEM) return COVER_DECODE_FAIL_LOW_MEMORY;
-    if (acq == ARTWORK_ACQUIRE_BUSY) return COVER_DECODE_FAIL_BUSY;
-    if (acq == ARTWORK_ACQUIRE_CANCELLED || acq == ARTWORK_ACQUIRE_SUSPENDED) return COVER_DECODE_FAIL_CANCELLED;
-    if (acq != ARTWORK_ACQUIRE_OK) return COVER_DECODE_FAIL_BUSY;
+    if (acq == ARTWORK_ACQUIRE_LOW_MEM && fmt == ARTWORK_FORMAT_PNG &&
+        png_streamable(png_bit_depth, png_color_type, png_interlace) &&
+        native_w <= MAX_PNG_STREAMING_NATIVE_SIDE && native_h <= MAX_PNG_STREAMING_NATIVE_SIDE) {
+        /* The full decode keeps several native-size buffers; the streaming one
+         * needs about the file size plus the scaled output. Retry under that
+         * smaller estimate before giving up. */
+        fmt = ARTWORK_FORMAT_PNG_STREAMING;
+        est_bytes = artwork_estimate_decode_bytes(fmt, size, (size_t) est_w, (size_t) est_h,
+                                                  (size_t) target_w, (size_t) target_h,
+                                                  progressive_coeff_bytes, png_native_bpp);
+        acq = artwork_coordinator_acquire(prio, est_bytes, timeout_ms, cancel_cb, user_data);
+    }
+    cover_decode_result_t acquire_result = cover_decode_acquire_result(acq);
+    if (acquire_result != COVER_DECODE_OK) return acquire_result;
 
     /* 3. Check for preemption right before starting expensive native decode */
     if (artwork_coordinator_should_yield(prio, cancel_cb, user_data)) {
@@ -1441,6 +1514,8 @@ cover_decode_result_t cover_decode_to_rgb565_ex(const uint8_t * data, uint32_t s
              * 32KB) -- release it and re-acquire under the correct estimate
              * before attempting the real (expensive) decode. */
             artwork_coordinator_release(prio);
+            if (progressive_coeff_bytes > MAX_JPEG_PROGRESSIVE_COEFF_BYTES)
+                return COVER_DECODE_FAIL_OVERSIZED;
 
             jpeg_libjpeg_scaled_dims(native_w, native_h, target_w, target_h, &est_w, &est_h);
             est_bytes = artwork_estimate_decode_bytes(ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE, size,
@@ -1448,10 +1523,8 @@ cover_decode_result_t cover_decode_to_rgb565_ex(const uint8_t * data, uint32_t s
                                                       (size_t) target_w, (size_t) target_h,
                                                       progressive_coeff_bytes, png_native_bpp);
             acq = artwork_coordinator_acquire(prio, est_bytes, timeout_ms, cancel_cb, user_data);
-            if (acq == ARTWORK_ACQUIRE_LOW_MEM) return COVER_DECODE_FAIL_LOW_MEMORY;
-            if (acq == ARTWORK_ACQUIRE_BUSY) return COVER_DECODE_FAIL_BUSY;
-            if (acq == ARTWORK_ACQUIRE_CANCELLED || acq == ARTWORK_ACQUIRE_SUSPENDED) return COVER_DECODE_FAIL_CANCELLED;
-            if (acq != ARTWORK_ACQUIRE_OK) return COVER_DECODE_FAIL_BUSY;
+            acquire_result = cover_decode_acquire_result(acq);
+            if (acquire_result != COVER_DECODE_OK) return acquire_result;
 
             if (artwork_coordinator_should_yield(prio, cancel_cb, user_data)) {
                 artwork_coordinator_release(prio);

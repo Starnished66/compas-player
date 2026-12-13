@@ -6,7 +6,9 @@
 #include "../coordinator/artwork_coordinator.h"
 
 #define MAX_DECODED_COVER_SIDE 1200   /* RGB888 after JPEG scale; PNG/BMP native */
-#define MAX_JPEG_NATIVE_SIDE   4096   /* SOF0 sanity cap; tjpgd width is uint16_t */
+#define MAX_JPEG_NATIVE_SIDE   8192   /* SOF sanity cap; tjpgd width is uint16_t */
+/* Permanent work limit, above the device's available RAM even before output. */
+#define MAX_JPEG_PROGRESSIVE_COEFF_BYTES (16ULL * 1024ULL * 1024ULL)
 #define MAX_PLAYER_COVER_SIDE  MAX_DECODED_COVER_SIDE
 #define MAX_THUMBNAIL_COVER_SIDE MAX_DECODED_COVER_SIDE
 
@@ -15,7 +17,7 @@
  * bound against a pathological/malicious dimension claim, not a
  * memory-workaround bound (the streaming decoder's own peak RAM is bounded
  * by the post-scale output size regardless of native size, so this can be
- * generous). Twice MAX_JPEG_NATIVE_SIDE, matching that same convention.
+ * generous). Matches MAX_JPEG_NATIVE_SIDE.
  * Shared with artwork_coordinator.c's admission estimate so the two can
  * never independently drift out of sync on what this decoder is allowed to
  * attempt (a prior mismatch -- estimator capped at 4096, decoder at 8192 --
@@ -43,7 +45,11 @@ static inline bool cover_decode_result_is_temporary(cover_decode_result_t res) {
 }
 
 /* Largest tjpgd scale n in {0,1,2,3} such that cover-fit from (w>>n)×(h>>n)
- * into target_w×target_h never upscales. tjpgd output is floor(native/2^n). */
+ * into target_w×target_h never upscales. tjpgd output is floor(native/2^n).
+ * Past that point it keeps halving (up to 1/8) while the longer side is still
+ * over MAX_DECODED_COVER_SIDE, so a wide or very large image fits the decoded
+ * cap even when its short side drops below the target (cover-fit upscales that
+ * afterwards). With native sides up to 8192 the result always fits. */
 static inline uint8_t jpeg_scale_for_target(int native_w, int native_h, int target_w, int target_h) {
     uint8_t scale = 0;
     if (native_w <= 0 || native_h <= 0 || target_w <= 0 || target_h <= 0) return 0;
@@ -54,6 +60,10 @@ static inline uint8_t jpeg_scale_for_target(int native_w, int native_h, int targ
         if (w < target_w || h < target_h) break;
         scale = n;
     }
+    /* libjpeg rounds the scaled size up, so check the rounded-up sides. */
+    while (scale < 3 && (((native_w + (1 << scale) - 1) >> scale) > MAX_DECODED_COVER_SIDE ||
+                         ((native_h + (1 << scale) - 1) >> scale) > MAX_DECODED_COVER_SIDE))
+        scale++;
     return scale;
 }
 
@@ -75,27 +85,28 @@ static inline bool jpeg_decode_dims_ok(int native_w, int native_h, int target_w,
  * BEFORE committing to either decoder -- see is_progressive/
  * tjpgd_incompatible above. */
 typedef struct {
-    bool is_progressive;  /* true only for SOF2 */
-    bool supported;       /* false for arithmetic coding (SOF9-SOF15), lossless
-                            * (SOF3), hierarchical, or a marker stream that never
+    bool is_progressive;  /* true for SOF2 and arithmetic SOF10 */
+    bool supported;       /* false for lossless (SOF3, SOF11), differential
+                            * (SOF5-7, SOF13-15), or a marker stream that never
                             * reached a SOF before running out of data/hitting a
                             * genuinely malformed marker -- caller must treat as
                             * COVER_DECODE_FAIL_UNSUPPORTED regardless of
                             * is_progressive in that case. */
-    /* true only for a baseline (SOF0) JPEG whose per-component sampling
+    /* true for a sequential JPEG tjpgd cannot take: any SOF other than SOF0
+     * (SOF1, arithmetic SOF9), or a SOF0 whose per-component sampling
      * factors tjpgd's own minimal whitelist would reject -- anything other
      * than 4:4:4 (0x11), 4:2:0 (0x22), or 4:2:2-horizontal (0x21) for
      * component 0, non-0x11 for any other component, or a component count
      * other than 1 or 3 (see lvgl/src/libs/tjpgd/tjpgd.c's own SOF0
      * handler). Always false when is_progressive is true (that case is
      * already fully handled by is_progressive) or when !supported.
-     * This is a ROUTING HINT, not a decode guarantee: a 2- or 4-component
-     * file can set this true, but the libjpeg fallback's forced JCS_RGB
-     * output does not implement CMYK/YCCK conversion, so such a file will
-     * still fail to decode (cleanly) rather than succeed. */
+     * This is a ROUTING HINT, not a decode guarantee: the libjpeg fallback
+     * converts 4-component CMYK/YCCK to RGB, but a 2-component file still
+     * fails to decode (cleanly). */
     bool tjpgd_incompatible;
     int native_w;
     int native_h;
+    int num_components;
     /* Real coefficient-buffer size estimate for JPEG admission control -- 0
      * only if !supported. Computed unconditionally for every supported
      * SOF0/SOF2 (not just progressive) from the SOF marker's own component
@@ -107,19 +118,17 @@ typedef struct {
      * caller's requested output size, and no decoder (this one included)
      * can avoid materializing it. A baseline (SOF0) file gets this same
      * conservative worst-case estimate too, because a cheap header-only
-     * probe can't tell single-scan and sequential-multiscan apart (that's a
-     * property of the entropy-coded scan structure, not the frame header),
-     * and multiscan needs the identical full-native coefficient buffer --
-     * billing every baseline as if it might be multiscan is deliberately
-     * conservative, not a bug (see decode_jpeg_libjpeg_rgb888()'s own
-     * comment in cover_decode.c). */
+     * file whose first scan holds every component is single-scan; libjpeg
+     * streams those without a coefficient array, so they are billed 0. A
+     * sequential file with a partial first scan (or no scan header found)
+     * is billed as if multiscan, which needs the full array. */
     uint64_t coeff_bytes;
 } jpeg_probe_t;
 
 /* Returns false only if no SOF marker was ever reached (truncated/malformed
  * input before any header info was available) -- check result->supported
  * too: a true return with supported=false means a SOF WAS found but it's an
- * unsupported JPEG process (arithmetic coding, lossless, etc), not that the
+ * unsupported JPEG process (lossless, differential), not that the
  * file is truncated. On any false/unsupported return, *result's other
  * fields are zeroed/false and must not be used. */
 bool jpeg_probe(const uint8_t * data, uint32_t size, jpeg_probe_t * result);
@@ -131,19 +140,13 @@ bool jpeg_probe(const uint8_t * data, uint32_t size, jpeg_probe_t * result);
  * must free(). JPEGs are decompressed at the largest 1/2^n that still covers
  * the target (tjpgd first for ordinary baseline, falling through to a
  * vendored libjpeg decoder if tjpgd itself fails on it; libjpeg is also
- * used directly, with no tjpgd attempt at all, for progressive/SOF2 and for
- * baseline with a chroma sampling factor tjpgd's own whitelist rejects --
- * see jpeg_probe_t), then cover-fitted; PNG/BMP decode at native size
- * first. JPEG native (baseline and
- * progressive alike) may be up to 4096px as long as scaled RGB888 <= 1200px
- * -- progressive's real, dimension-dependent coefficient-buffer cost is
- * billed separately through memory admission (coeff_bytes), not capped by
- * dimension alone; BMP still rejects native dimensions exceeding 1200px, and
- * so does PNG UNLESS it's non-interlaced, 8- or 16-bit, RGB/RGBA (color
- * type 2/6) -- that case instead streams (decode_png_streaming()) up to
- * MAX_PNG_STREAMING_NATIVE_SIDE (8192px) at bounded memory, since it can
- * downscale during decode the way JPEG already does; everything else
- * (interlaced, palette, grayscale, other bit depths) keeps the 1200px cap.
+ * used directly for progressive, arithmetic, extended sequential and other
+ * sampling/color layouts tjpgd cannot decode; see jpeg_probe_t). Native JPEG
+ * sides may reach 8192px; scaling keeps the decoded sides within 1200px.
+ * Coefficient storage has a permanent 16 MiB ceiling and is also
+ * checked against currently available memory. BMP retains the 1200px cap.
+ * Non-interlaced PNGs stream up to 8192px for 8/16-bit gray, gray+alpha,
+ * RGB/RGBA and 8-bit palette; other PNG layouts retain the 1200px cap.
  * Serialized through the process-wide artwork decode coordinator with memory admission. */
 bool cover_decode_to_rgb565(const uint8_t * data, uint32_t size, int target_w, int target_h,
                             uint16_t ** out_pixels);

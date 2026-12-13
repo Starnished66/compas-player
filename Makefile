@@ -897,15 +897,14 @@ STB_VORBIS_SRCS = $(STB_VORBIS_DIR)/stb_vorbis.c
 # reduction scheme with jddctmgr.c's own flexible arbitrary-ratio DCT
 # scaling (no separate jidctred.c exists either) -- confirmed directly
 # against this checkout's real file list, not assumed from older IJG
-# versions. jidctfst.c/jidctflt.c, jquant1.c/jquant2.c, and jdarith.c are
-# all still required at LINK time even though this app only ever selects
-# JDCT_ISLOW (jidctint.c)/JCS_RGB (no quantization)/baseline-or-progressive-
-# Huffman (never arithmetic, jpeg_probe() rejects those SOF markers before
-# this decoder is ever invoked) at runtime: jddctmgr.c/jdmaster.c/jdtrans.c
-# reference jpeg_idct_ifast/jpeg_idct_float/jinit_1pass_quantizer/
-# jinit_2pass_quantizer/jinit_arith_decoder unconditionally as C symbols
-# regardless of which runtime branch actually executes -- confirmed via a
-# real link failure, not guessed. This matches how every real IJG decoder-
+# versions. jdarith.c decodes arithmetic-coded covers (SOF9/SOF10).
+# jidctfst.c/jidctflt.c and jquant1.c/jquant2.c are still required at LINK
+# time even though this app only ever selects JDCT_ISLOW (jidctint.c) and
+# JCS_RGB/JCS_CMYK (no quantization) at runtime: jddctmgr.c/jdmaster.c/
+# jdtrans.c reference jpeg_idct_ifast/jpeg_idct_float/jinit_1pass_quantizer/
+# jinit_2pass_quantizer unconditionally as C symbols regardless of which
+# runtime branch actually executes -- confirmed via a real link failure, not
+# guessed. This matches how every real IJG decoder-
 # build links these decoder and encoder files; cjpeg itself also needs the
 # excluded front ends and image-format converters.
 JPEG_SRCS = $(addprefix $(JPEG_DIR)/, jcapimin.c jcapistd.c jcarith.c jccoefct.c jccolor.c \

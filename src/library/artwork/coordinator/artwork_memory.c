@@ -154,8 +154,8 @@ size_t artwork_estimate_decode_bytes(artwork_format_t fmt, size_t compressed_siz
      *   coefficient buffer (the dominant, dimension-dependent cost, scaling
      *   with the SOF's true native size, not this post-scale size) is
      *   billed separately via progressive_coeff_bytes below for BOTH
-     *   formats, not just progressive (see jpeg_probe_t's own comment for
-     *   why a baseline file is billed this same worst-case cost).
+     *   formats, not just progressive (it is 0 for single-scan
+     *   sequential files, see jpeg_probe_t).
      * - BMP: uncompressed linear stream; ~16KB overhead. */
     uint64_t decoder_workspace = 64ULL * 1024ULL;
     if (fmt == ARTWORK_FORMAT_PNG) {
@@ -225,25 +225,6 @@ size_t artwork_estimate_decode_bytes(artwork_format_t fmt, size_t compressed_siz
         uint64_t scaled_w = native_w >> scale, scaled_h = native_h >> scale;
         if (scaled_w < 1) scaled_w = 1;
         if (scaled_h < 1) scaled_h = 1;
-        /* decode_png_streaming() keeps downscaling past jpeg_scale_for_
-         * target()'s own stopping point when needed purely to fit
-         * max_side (MAX_DECODED_COVER_SIDE, the cap it actually enforces
-         * via rgb888_size_ok()) -- for an extreme-aspect-ratio native
-         * image (e.g. 8192x400) where one side is already below its
-         * target at scale=0, jpeg_scale_for_target() alone stops too
-         * early and this would otherwise bill the pre-extra-scale (much
-         * larger) buffer size, over-admitting relative to what the
-         * decoder will actually hold. Mirror that same extra downscale
-         * here so the two can't drift the way the old 4096-vs-8192 cap
-         * mismatch did. */
-        while ((scaled_w > MAX_DECODED_COVER_SIDE || scaled_h > MAX_DECODED_COVER_SIDE) &&
-               scaled_w > 1 && scaled_h > 1) {
-            scale++;
-            scaled_w = native_w >> scale;
-            scaled_h = native_h >> scale;
-            if (scaled_w < 1) scaled_w = 1;
-            if (scaled_h < 1) scaled_h = 1;
-        }
         uint64_t scaled_rgb888_bytes = scaled_w * scaled_h * 3ULL;
         uint64_t accum_bytes = scaled_w * 4ULL * 3ULL;
         decoder_workspace = (uint64_t) compressed_size /* idat_buf copy */
@@ -259,12 +240,8 @@ size_t artwork_estimate_decode_bytes(artwork_format_t fmt, size_t compressed_siz
          * struct/table footprint is genuinely bigger, independent of image
          * size. progressive_coeff_bytes (the real, dimension/sampling-
          * dependent cost) is added on top, not folded into this constant --
-         * real and non-zero for JPEG_LIBJPEG_BASELINE too, not just
-         * JPEG_PROGRESSIVE: jpeg_probe() computes it unconditionally for
-         * every supported SOF0/SOF2, deliberately conservative (billed as
-         * if any baseline file might turn out to be sequential-multiscan,
-         * since a cheap header probe can't tell single-scan and multiscan
-         * apart) so that case doesn't need its own separate rejection. */
+         * non-zero for JPEG_LIBJPEG_BASELINE too when it is multiscan;
+         * single-scan sequential files bill 0. */
         decoder_workspace = 128ULL * 1024ULL + progressive_coeff_bytes;
     } else if (fmt == ARTWORK_FORMAT_BMP) {
         decoder_workspace = 16ULL * 1024ULL;

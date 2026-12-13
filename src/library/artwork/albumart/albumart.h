@@ -18,7 +18,7 @@
 #define ALBUMART_PLAYER_CACHE_SIZE 480
 /* Largest external cover file the library reads, and how many other tracks of
  * an album are tried for embedded art when the representative one has none. */
-#define ALBUMART_SIDECAR_MAX_BYTES (2U * 1024U * 1024U)
+#define ALBUMART_SIDECAR_MAX_BYTES (4U * 1024U * 1024U)
 #define ALBUMART_SIBLING_FALLBACK_MAX 5
 
 /* POSIX port of Rockbox apps/recorder/albumart.c (GPLv2+), extended with a
@@ -26,6 +26,7 @@
  * Folder art takes priority over track sidecars. Search order:
  *   ./<album><size>.{jpeg,jpg,png,bmp}
  *   ./cover<size>.{jpeg,jpg,png,bmp}
+ *   ./{front,album,albumart}.{jpeg,jpg,png,bmp}  (unsized pass only)
  *   ./folder.{jpg,jpeg,png}  (unsized pass only)
  *   ./<track><size>.{jpeg,jpg,png,bmp}
  *   <musicroot>/.compas/albumart/v4-<album-key><size>.{jpeg,jpg,png,bmp}

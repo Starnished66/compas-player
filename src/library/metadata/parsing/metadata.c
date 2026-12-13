@@ -51,6 +51,41 @@ bool store_picture_bytes(track_metadata_t * out, const uint8_t * src, uint32_t n
     return true;
 }
 
+/* Keeps the first picture, except that a front cover (picture type 3) replaces
+ * a stored picture that is not one. A rejected newcomer leaves the stored one. */
+bool store_picture_preferring_front(track_metadata_t * out, const uint8_t * src, uint32_t n, bool front) {
+    if (!out) return false;
+    if (out->picture_data && (!front || out->picture_is_front)) return false;
+    if (!src || n == 0) return false;
+    if (n > EMBEDDED_COVER_MAX_BYTES) {
+        out->picture_too_large = true;
+        return false;
+    }
+    uint8_t * copy = malloc(n);
+    if (!copy) return false;
+    memcpy(copy, src, n);
+    return store_picture_owned_preferring_front(out, copy, n, front);
+}
+
+/* Takes ownership of src on every path. Used by the FLAC file walker to read
+ * the encoded image only once instead of staging an entire metadata block. */
+bool store_picture_owned_preferring_front(track_metadata_t * out, uint8_t * src, uint32_t n, bool front) {
+    if (!src) return false;
+    if (!out || n == 0) { free(src); return false; }
+    if (n > EMBEDDED_COVER_MAX_BYTES) {
+        out->picture_too_large = true;
+        free(src);
+        return false;
+    }
+    if (out->picture_data && (!front || out->picture_is_front)) { free(src); return false; }
+    uint8_t * previous = out->picture_data;
+    out->picture_data = src;
+    out->picture_size = n;
+    out->picture_is_front = front;
+    free(previous);
+    return true;
+}
+
 void copy_bounded(char * dst, size_t dst_size, const char * src, size_t src_len) {
     utf8_truncate_safe_bounded(dst, dst_size, src, src_len);
 }
@@ -311,10 +346,9 @@ void apply_replaygain_field(track_metadata_t * out, const char * key, size_t key
 }
 
 /* Generic Vorbis-Comment "KEY=VALUE" field matching -- shared by FLAC's
- * VORBIS_COMMENT block (below, via dr_flac's own iterator) and Opus's
+ * VORBIS_COMMENT block (read_flac_metadata()) and Opus's
  * OpusTags (read_opus_metadata(), same comment-list layout per RFC 7845
- * 5.2). Only the iteration mechanism differs between formats; this matching
- * logic has no dr_flac-specific coupling. */
+ * 5.2). Only the iteration mechanism differs between formats. */
 void apply_vorbis_comment_field(track_metadata_t * out, const char * comment, size_t comment_len,
                                        bool include_blobs) {
     const char * eq = memchr(comment, '=', comment_len);
@@ -381,18 +415,14 @@ void apply_vorbis_comment_field(track_metadata_t * out, const char * comment, si
  * by Xiph's own "PICTURE" tag convention for Vorbis-Comment-based formats):
  * a fixed run of big-endian fields (type, then length-prefixed MIME string,
  * length-prefixed description, width/height/depth/color-count) followed by
- * the length-prefixed image bytes themselves. dr_flac parses this same
- * layout internally for native FLAC picture blocks (exposed directly via
- * meta->data.picture in flac_meta_cb() in metadata_xiph_mp4.c), but that parsing isn't
- * reusable source code -- this is a from-scratch equivalent for the
- * base64-decoded bytes the Opus path hands it, keeping only the final
- * image bytes since track_metadata_t has no fields for the others. */
+ * the length-prefixed image bytes themselves. This parses base64-decoded
+ * Opus/Ogg comments; the native FLAC walker reads these fields from the file
+ * without allocating the whole block. Only the image bytes are kept. */
 static void parse_flac_picture_block(const uint8_t * data, size_t size, track_metadata_t * out) {
-    if (out->picture_data != NULL) return; /* keep the first picture found, same as FLAC/MP3/M4A */
-
     size_t pos = 0;
     if (size - pos < 4) return;
-    pos += 4; /* picture type -- not discriminated on, matching FLAC/MP3/M4A's "first picture wins" */
+    bool front = read_be32(data, false) == 3; /* picture type: front cover */
+    pos += 4;
 
     if (size - pos < 4) return;
     uint32_t mime_len = read_be32(data + pos, false);
@@ -414,8 +444,9 @@ static void parse_flac_picture_block(const uint8_t * data, size_t size, track_me
     pos += 4;
     if (pic_data_len == 0 || pic_data_len > size - pos) return;
 
-    store_picture_bytes(out, data + pos, pic_data_len);
+    store_picture_preferring_front(out, data + pos, pic_data_len, front);
 }
+
 
 /* METADATA_BLOCK_PICTURE=<base64> comment (Opus/Ogg Vorbis): decoded here
  * rather than in apply_vorbis_comment_field(), which stays a pure text-field

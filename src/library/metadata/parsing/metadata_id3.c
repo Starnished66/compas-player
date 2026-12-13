@@ -144,7 +144,7 @@ static uint32_t id3v2_terminated_field_end(const uint8_t * data, uint32_t size, 
  * the encoding byte (1-byte null for Latin-1/UTF-8, 2-byte null for
  * UTF-16), then the raw picture bytes to the end of the frame. */
 static void decode_id3v2_apic_frame(const uint8_t * data, uint32_t size, track_metadata_t * out) {
-    if (out->picture_data != NULL || size < 2) return; /* keep the first picture found, same as FLAC */
+    if (size < 2) return;
 
     uint8_t encoding = data[0];
     uint32_t pos = 1;
@@ -154,7 +154,8 @@ static void decode_id3v2_apic_frame(const uint8_t * data, uint32_t size, track_m
     pos = (uint32_t) (mime_end - data) + 1;
 
     if (pos >= size) return;
-    pos += 1; /* picture type byte */
+    bool front = data[pos] == 3; /* picture type: front cover */
+    pos += 1;
 
     uint32_t desc_start = pos;
     pos = id3v2_terminated_field_end(data, size, desc_start, encoding);
@@ -163,7 +164,7 @@ static void decode_id3v2_apic_frame(const uint8_t * data, uint32_t size, track_m
     uint32_t picture_size = size - pos;
     if (picture_size == 0) return;
 
-    store_picture_bytes(out, data + pos, picture_size);
+    store_picture_preferring_front(out, data + pos, picture_size, front);
 }
 
 /* TXXX frame body: 1 byte text encoding, a description string terminated
@@ -202,11 +203,12 @@ static void decode_id3v2_txxx_frame(const uint8_t * data, uint32_t size, track_m
  * type, a description string terminated per the encoding byte, then the
  * raw picture bytes to the end of the frame. */
 static void decode_id3v2_pic_frame(const uint8_t * data, uint32_t size, track_metadata_t * out) {
-    if (out->picture_data != NULL || size < 5) return; /* keep the first picture found, same as APIC */
+    if (size < 5) return;
 
     uint8_t encoding = data[0];
     uint32_t pos = 1 + 3; /* encoding byte + fixed 3-char image format code */
-    pos += 1; /* picture type byte */
+    bool front = data[pos] == 3; /* picture type: front cover */
+    pos += 1;
     if (pos >= size) return;
 
     uint32_t desc_start = pos;
@@ -216,7 +218,7 @@ static void decode_id3v2_pic_frame(const uint8_t * data, uint32_t size, track_me
     uint32_t picture_size = size - pos;
     if (picture_size == 0) return;
 
-    store_picture_bytes(out, data + pos, picture_size);
+    store_picture_preferring_front(out, data + pos, picture_size, front);
 }
 
 /* USLT (Unsynchronised lyrics/text transcription) frame body: 1 byte text

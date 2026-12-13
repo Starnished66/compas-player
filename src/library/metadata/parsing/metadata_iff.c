@@ -436,7 +436,6 @@ static void asf_read_content_description(FILE * f, off_t data_start, off_t end, 
 typedef struct {
     track_metadata_t * out;
     bool want_picture;
-    bool front; /* the stored picture is a front cover */
 } asf_ctx_t;
 
 /* Skips a UTF-16LE string including its 2-byte terminator; NULL if unterminated. */
@@ -452,20 +451,11 @@ static const uint8_t * asf_skip_utf16z(const uint8_t * p, const uint8_t * end) {
  * (type 3), else the first picture. */
 static void asf_store_picture(asf_ctx_t * c, const uint8_t * v, size_t n) {
     if (n < 5) return;
-    bool front = v[0] == 3;
-    if (c->out->picture_data && (!front || c->front)) return;
     const uint8_t * p = asf_skip_utf16z(v + 5, v + n);
     p = p ? asf_skip_utf16z(p, v + n) : NULL;
     uint32_t size = library_read_u32le(v + 1);
     if (!p || size > (size_t) (v + n - p)) return;
-    uint8_t * previous = c->out->picture_data;
-    c->out->picture_data = NULL;
-    if (store_picture_bytes(c->out, p, size)) {
-        free(previous);
-        c->front = front;
-    } else {
-        c->out->picture_data = previous;
-    }
+    store_picture_preferring_front(c->out, p, size, v[0] == 3);
 }
 
 /* Reads a WM/Picture byte-array value of len bytes. Returns false, with the
@@ -580,7 +570,7 @@ void read_wma_metadata(const char * path, track_metadata_t * out, bool include_b
 
     uint8_t top[30]; /* GUID, u64LE size, num_objects u32LE, 2 reserved bytes */
     if (fread(top, 1, sizeof(top), f) == sizeof(top) && memcmp(top, GUID_ASF_HEADER, 16) == 0) {
-        asf_ctx_t ctx = { out, wants_picture(include_blobs), false };
+        asf_ctx_t ctx = { out, wants_picture(include_blobs) };
         uint64_t header_size = read_u64le(&top[16]);
         off_t limit = header_size > INT64_MAX ? INT64_MAX : (off_t) header_size;
         asf_walk_objects(f, &ctx, (off_t) sizeof(top), limit, library_read_u32le(&top[24]), asf_on_object);

@@ -46,6 +46,8 @@ void append_tag_text(char * dst, size_t size, bool * has, uint8_t * flags,
 /* Field helpers (metadata.c). */
 bool safe_file_advance(off_t chunk_start, uint64_t size, off_t pad, off_t * out_next);
 bool store_picture_bytes(track_metadata_t * out, const uint8_t * src, uint32_t n);
+bool store_picture_preferring_front(track_metadata_t * out, const uint8_t * src, uint32_t n, bool front);
+bool store_picture_owned_preferring_front(track_metadata_t * out, uint8_t * src, uint32_t n, bool front);
 void copy_bounded(char * dst, size_t dst_size, const char * src, size_t src_len);
 void set_tag_text(char * dst, size_t dst_size, bool * has, const char * v, size_t n);
 void set_sequence(track_metadata_t * out, bool disc, int number);

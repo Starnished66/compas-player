@@ -62,6 +62,7 @@ typedef struct {
     /* Set when a recognized embedded image exceeds the parser's safe 4 MiB
      * extraction cap. Lets catalog sync distinguish it from absent artwork. */
     bool picture_too_large;
+    bool picture_is_front; /* Parser state: the stored picture is a front cover; not persisted. */
 
     /* Embedded lyrics text (MP3/AAC/AIFF/WAV/DSF/DFF ID3v2 USLT, FLAC/Opus
      * VORBIS_COMMENT LYRICS/UNSYNCEDLYRICS, M4A "\xA9lyr" atom) -- raw text
