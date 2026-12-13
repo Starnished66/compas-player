@@ -18,6 +18,8 @@ void player_cover_request_reflection_refresh(void);
 
 void fit_cover_img_to_card(void);
 void player_cover_size_changed_cb(lv_event_t * e);
+/* True when the player is the shown screen and nothing is moving or loading. */
+bool player_artwork_cache_idle(void);
 void player_cover_resync_raster(void);
 bool player_inline_query_cover(player_inline_cover_info_t * info);
 void player_cover_cache_timer_pause(void);

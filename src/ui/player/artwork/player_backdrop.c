@@ -7,6 +7,7 @@
 #include "../layout/player_layout_internal.h"
 #include "../transport/player_transport_images.h"
 #include "player_lyrics_backdrop.h"
+#include "../../../core/ui/display/rgb565_image.h"
 #include "../../application/gui.h"
 #include "../../appearance/gui_theme.h"
 #include "../../shell/gui_navigation.h"
@@ -19,6 +20,7 @@
 
 static uint8_t * current_reflection_bytes = NULL;
 static lv_image_dsc_t current_reflection_dsc;
+static lv_image_dsc_t current_reflection_base_dsc;
 static cover_file_id_t current_reflection_file;
 static player_frost_params_t current_reflection_params;
 static unsigned int current_reflection_epoch;
@@ -29,12 +31,28 @@ static struct {
     int blur_radius, blur_passes, darken_num, darken_den;
     uint32_t tint_rgb;
     int tint_weight;
+    uint32_t overlay_rgb;
+    int overlay_weight;
 } current_reflection_key;
+
+static void capture_background_recolor(void);
+static lv_obj_t * recolor_source_image;
+static uint32_t recolor_source_rgb;
+static lv_opa_t recolor_source_opa;
+
+static void background_recolor_deleted_cb(lv_event_t * event) {
+    if (lv_event_get_code(event) != LV_EVENT_DELETE ||
+        lv_event_get_target(event) != recolor_source_image) return;
+    recolor_source_image = NULL;
+    recolor_source_rgb = 0;
+    recolor_source_opa = LV_OPA_TRANSP;
+}
 
 /* Resolves effective frosted-glass layout parameters from player_layout_config,
  * applying defaults and defensive clamping. Reads the global layout config once
  * into a local snapshot to avoid data races with UI thread updates. */
 player_frost_params_t resolve_player_frost_params(void) {
+    capture_background_recolor();
     player_layout_config_t cfg = player_layout_config;
     player_frost_params_t params = {
         .flat = false,
@@ -73,9 +91,8 @@ player_frost_params_t resolve_player_frost_params(void) {
         }
     }
 
-    /* Like the stock player, the frost follows the theme's lightness: a dark
-     * theme keeps the darkened artwork, a light theme washes it out toward
-     * its own screen color instead. */
+    /* Dark themes keep darkened artwork; light themes tint it toward
+     * their screen color. */
     lv_style_value_t screen;
     if (lv_style_get_prop(&style_theme_screen_bg, LV_STYLE_BG_COLOR, &screen) == LV_STYLE_RES_FOUND &&
         !gui_theme_prefers_light_text(screen.color)) {
@@ -83,6 +100,10 @@ player_frost_params_t resolve_player_frost_params(void) {
         params.darken_den = 1;
         params.tint_rgb = lv_color_to_u32(screen.color) & 0xFFFFFF;
         params.tint_weight = REFLECTION_LIGHT_TINT_WEIGHT;
+    }
+    if (recolor_source_opa != LV_OPA_TRANSP) {
+        params.overlay_rgb = recolor_source_rgb;
+        params.overlay_weight = ((int) recolor_source_opa * 256 + LV_OPA_COVER / 2) / LV_OPA_COVER;
     }
     return params;
 }
@@ -96,22 +117,26 @@ static bool reflection_matches(const player_frost_params_t * params) {
            current_reflection_key.darken_num == params->darken_num &&
            current_reflection_key.darken_den == params->darken_den &&
            current_reflection_key.tint_rgb == params->tint_rgb &&
-           current_reflection_key.tint_weight == params->tint_weight;
+           current_reflection_key.tint_weight == params->tint_weight &&
+           current_reflection_key.overlay_rgb == params->overlay_rgb &&
+           current_reflection_key.overlay_weight == params->overlay_weight;
 }
 
 /* Clear all LVGL references before releasing reflection storage. The quick
  * drawer can hold its own image source for this same descriptor. */
 static void release_current_reflection(bool cache) {
-    bool had_state = current_reflection_bytes || current_reflection_dsc.data ||
+    bool had_state = current_reflection_bytes || current_reflection_dsc.data || current_reflection_base_dsc.data ||
                      current_reflection_key.valid;
     if (player_background_img) {
         lv_obj_add_flag(player_background_img, LV_OBJ_FLAG_HIDDEN);
         lv_image_set_src(player_background_img, NULL);
     }
     lv_image_cache_drop(&current_reflection_dsc);
+    lv_image_cache_drop(&current_reflection_base_dsc);
     uint8_t * old = current_reflection_bytes;
     current_reflection_bytes = NULL;
     memset(&current_reflection_dsc, 0, sizeof(current_reflection_dsc));
+    memset(&current_reflection_base_dsc, 0, sizeof(current_reflection_base_dsc));
     memset(&current_reflection_key, 0, sizeof(current_reflection_key));
     if (had_state) gui_shell_refresh_quick_drawer_cover();
     if (cache)
@@ -135,19 +160,26 @@ static void set_current_reflection_key(const player_frost_params_t * params) {
     current_reflection_key.darken_den = params->darken_den;
     current_reflection_key.tint_rgb = params->tint_rgb;
     current_reflection_key.tint_weight = params->tint_weight;
+    current_reflection_key.overlay_rgb = params->overlay_rgb;
+    current_reflection_key.overlay_weight = params->overlay_weight;
 }
 
 static void attach_current_reflection(void) {
     if (!current_reflection_bytes || !player_background_img) return;
-    memset(&current_reflection_dsc, 0, sizeof(current_reflection_dsc));
-    current_reflection_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    current_reflection_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-    current_reflection_dsc.header.w = REFLECTION_WIDTH;
-    current_reflection_dsc.header.h = BOARD_SCREEN_HEIGHT;
-    current_reflection_dsc.header.stride = REFLECTION_WIDTH * 2;
-    current_reflection_dsc.data = current_reflection_bytes;
-    current_reflection_dsc.data_size = (uint32_t) REFLECTION_WIDTH * BOARD_SCREEN_HEIGHT * 2;
+    player_frost_params_t params = resolve_player_frost_params();
+    bool show_overlay = params.overlay_weight > 0 && reflection_matches(&params);
+    uint32_t plane_bytes = (uint32_t) REFLECTION_WIDTH * BOARD_SCREEN_HEIGHT * 2U;
+    rgb565_image_descriptor_init(&current_reflection_base_dsc, current_reflection_bytes,
+                                 REFLECTION_WIDTH, BOARD_SCREEN_HEIGHT);
+    rgb565_image_descriptor_init(&current_reflection_dsc,
+                                 current_reflection_bytes + (show_overlay ? plane_bytes : 0U),
+                                 REFLECTION_WIDTH, BOARD_SCREEN_HEIGHT);
     lv_image_set_src(player_background_img, &current_reflection_dsc);
+    /* Disable the live recolor only when its worker-generated display plane is active. */
+    if (player_background_img == recolor_source_image) {
+        lv_obj_set_style_image_recolor_opa(player_background_img,
+            show_overlay ? LV_OPA_TRANSP : recolor_source_opa, LV_PART_MAIN);
+    }
     lv_obj_set_pos(player_background_img, 0, 0);
     lv_obj_set_size(player_background_img, REFLECTION_WIDTH, BOARD_SCREEN_HEIGHT);
     lv_image_set_pivot(player_background_img, 0, 0);
@@ -171,6 +203,29 @@ static lv_style_t backdrop_surface_style;
 static lv_style_t backdrop_track_style;
 static lv_style_t backdrop_arc_style;
 static bool backdrop_styles_ready;
+
+/* Preserve an XML background-image recolor after its opacity is made
+ * transparent because the same tint has been baked into the cached image. */
+static void capture_background_recolor(void) {
+    if (!player_background_img) {
+        recolor_source_image = NULL;
+        recolor_source_rgb = 0;
+        recolor_source_opa = LV_OPA_TRANSP;
+        return;
+    }
+
+    lv_opa_t live_opa = lv_obj_get_style_image_recolor_opa(player_background_img, LV_PART_MAIN);
+    bool new_image = player_background_img != recolor_source_image;
+    if (new_image || live_opa != LV_OPA_TRANSP) {
+        recolor_source_image = player_background_img;
+        if (new_image)
+            lv_obj_add_event_cb(recolor_source_image, background_recolor_deleted_cb,
+                                LV_EVENT_DELETE, NULL);
+        recolor_source_rgb = lv_color_to_u32(
+            lv_obj_get_style_image_recolor(player_background_img, LV_PART_MAIN)) & 0xFFFFFFU;
+        recolor_source_opa = live_opa;
+    }
+}
 
 void backdrop_styles_init(void) {
     if (backdrop_styles_ready) return;
@@ -205,7 +260,10 @@ lv_style_t * gui_player_backdrop_icon_style(void) {
 static lv_color_t player_backdrop_color(void) {
     if (current_reflection_bytes && player_background_img &&
         !lv_obj_has_flag(player_background_img, LV_OBJ_FLAG_HIDDEN)) {
-        const uint16_t * px = (const uint16_t *) current_reflection_bytes;
+        const size_t plane_bytes = (size_t) REFLECTION_WIDTH * BOARD_SCREEN_HEIGHT * 2U;
+        const uint8_t * display_bytes = current_reflection_dsc.data == current_reflection_bytes + plane_bytes
+            ? current_reflection_dsc.data : current_reflection_bytes;
+        const uint16_t * px = (const uint16_t *) display_bytes;
         uint32_t r = 0, g = 0, b = 0, n = 0;
         for (int32_t y = 0; y < BOARD_SCREEN_HEIGHT; y += 8) {
             for (int32_t x = 0; x < REFLECTION_WIDTH; x += 8) {
@@ -408,5 +466,5 @@ lv_style_t * player_backdrop_surface_style(void) {
 }
 
 const lv_image_dsc_t * gui_player_get_current_reflection_dsc(void) {
-    return current_reflection_bytes ? &current_reflection_dsc : NULL;
+    return current_reflection_bytes ? &current_reflection_base_dsc : NULL;
 }

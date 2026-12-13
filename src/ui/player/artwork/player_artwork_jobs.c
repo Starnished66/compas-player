@@ -57,6 +57,8 @@ static int cover_decode_result_blur_radius, cover_decode_result_blur_passes;
 static int cover_decode_result_darken_num, cover_decode_result_darken_den;
 static uint32_t cover_decode_result_tint_rgb;
 static int cover_decode_result_tint_weight;
+static uint32_t cover_decode_result_overlay_rgb;
+static int cover_decode_result_overlay_weight;
 static bool cover_decode_result_accent_valid;
 static uint32_t cover_decode_result_accent;
 static cover_file_id_t cover_decode_result_file;
@@ -149,7 +151,7 @@ static void cover_decode_partial_publish(const cover_decode_request_t * req,
 
 
 /* Cover art decoding (cover_decode_to_rgb565()) and reflection blur
- * computation (compute_reflection_bytes()) are offloaded to a background
+ * computation (player_compute_reflection_bytes_cancelable()) are offloaded to a background
  * pthread to avoid blocking the UI thread. Frost parameters (radius,
  * passes, darken ratio, or flat styling) are snapshotted on the UI thread
  * into each request before launching the worker thread, avoiding data races
@@ -458,7 +460,8 @@ static void * cover_decode_thread_func(void * arg) {
         player_frost_params_t params = {
             .flat = false, .blur_radius = req->blur_radius, .blur_passes = req->blur_passes,
             .darken_num = req->darken_num, .darken_den = req->darken_den,
-            .tint_rgb = req->tint_rgb, .tint_weight = req->tint_weight
+            .tint_rgb = req->tint_rgb, .tint_weight = req->tint_weight,
+            .overlay_rgb = req->overlay_rgb, .overlay_weight = req->overlay_weight
         };
         reflection = player_reflection_cache_get(&file_id, &params);
 #ifdef UI_PERF_TRACE
@@ -473,6 +476,8 @@ static void * cover_decode_thread_func(void * arg) {
                                                                      req->darken_den,
                                                                      req->tint_rgb,
                                                                      req->tint_weight,
+                                                                     req->overlay_rgb,
+                                                                     req->overlay_weight,
                                                                      player_cover_decode_cancelled,
                                                                      (void *) (uintptr_t) req->generation);
     }
@@ -514,6 +519,8 @@ static void * cover_decode_thread_func(void * arg) {
     cover_decode_result_darken_den = req->darken_den;
     cover_decode_result_tint_rgb = req->tint_rgb;
     cover_decode_result_tint_weight = req->tint_weight;
+    cover_decode_result_overlay_rgb = req->overlay_rgb;
+    cover_decode_result_overlay_weight = req->overlay_weight;
     cover_decode_result_accent_valid = accent_valid;
     cover_decode_result_accent = accent;
     cover_decode_result_file = file_id;
@@ -643,6 +650,7 @@ bool player_artwork_jobs_take_result(player_artwork_result_t * result) {
         .blur_radius=cover_decode_result_blur_radius,.blur_passes=cover_decode_result_blur_passes,
         .darken_num=cover_decode_result_darken_num,.darken_den=cover_decode_result_darken_den,
         .tint_rgb=cover_decode_result_tint_rgb,.tint_weight=cover_decode_result_tint_weight,
+        .overlay_rgb=cover_decode_result_overlay_rgb,.overlay_weight=cover_decode_result_overlay_weight,
         .accent_valid=cover_decode_result_accent_valid,.accent=cover_decode_result_accent,
         .file=cover_decode_result_file,.same=cover_decode_result_same
 #ifdef UI_PERF_TRACE

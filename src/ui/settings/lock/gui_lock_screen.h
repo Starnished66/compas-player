@@ -31,7 +31,7 @@ lv_obj_t * gui_lock_screen_get_screen(void);
 /* Returns true if the lock screen is currently visible/active on screen. */
 bool gui_lock_screen_is_showing(void);
 
-/* Shows the lock screen with the specified options. Returns true on success. */
+/* Shows the specified lock screen, or dismisses and releases it for OFF. */
 bool gui_lock_screen_show(const gui_lock_screen_options_t * options);
 /* Apply a hardware button-lock transition on the UI thread. */
 void gui_lock_screen_button_lock_changed(bool locked);
@@ -54,7 +54,7 @@ void gui_lock_screen_reset_drag_state(void);
 /* Lifecycle functions for gui_reload.c */
 void gui_lock_screen_init(void);
 void gui_lock_screen_teardown(void);
-/* Frees the cached lock screen images before an external session; the next show regenerates them. */
+/* Releases disabled lock artwork; enabled artwork stays ready for the next wake. */
 void gui_lock_screen_release_memory_for_external_session(void);
 
 #endif /* GUI_LOCK_SCREEN_H */

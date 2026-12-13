@@ -48,6 +48,8 @@ typedef struct {
     int darken_den;
     uint32_t tint_rgb;
     int tint_weight;
+    uint32_t overlay_rgb;
+    int overlay_weight;
 } cover_decode_request_t;
 
 /* partial.pixels transfers to the caller from take_partial. */
@@ -84,6 +86,8 @@ typedef struct {
     int blur_radius, blur_passes, darken_num, darken_den;
     uint32_t tint_rgb;
     int tint_weight;
+    uint32_t overlay_rgb;
+    int overlay_weight;
     bool accent_valid;
     uint32_t accent;
     cover_file_id_t file;

@@ -46,6 +46,8 @@ typedef struct {
     int blur_radius, blur_passes, darken_num, darken_den;
     uint32_t tint_rgb;
     int tint_weight;
+    uint32_t overlay_rgb;
+    int overlay_weight;
     uint8_t * pixels;
 } player_reflection_cache_entry_t;
 static player_reflection_cache_entry_t player_reflection_cache[PLAYER_REFLECTION_CACHE_ENTRIES];
@@ -76,7 +78,8 @@ uint8_t * player_reflection_cache_get(const cover_file_id_t * file,
             entry->width != REFLECTION_WIDTH || entry->height != BOARD_SCREEN_HEIGHT ||
             entry->blur_radius != params->blur_radius || entry->blur_passes != params->blur_passes ||
             entry->darken_num != params->darken_num || entry->darken_den != params->darken_den ||
-            entry->tint_rgb != params->tint_rgb || entry->tint_weight != params->tint_weight)
+            entry->tint_rgb != params->tint_rgb || entry->tint_weight != params->tint_weight ||
+            entry->overlay_rgb != params->overlay_rgb || entry->overlay_weight != params->overlay_weight)
             continue;
         uint8_t * pixels = entry->pixels;
         memset(entry, 0, sizeof(*entry));
@@ -94,7 +97,9 @@ void player_reflection_cache_put(const cover_file_id_t * file,
                                          unsigned int generation,
                                          player_artwork_cache_stale_policy_fn stale_policy) {
     if (!pixels) return;
-    if (!file || !file->valid ||
+    /* Keep the live base/display pair for the player and drawer, but do not
+     * retain another full pair in this optional reuse cache. */
+    if (!params || params->overlay_weight > 0 || !file || !file->valid ||
         system_get_mem_available_bytes() < player_raster_cache_memory_floor()) {
         free(pixels);
         return;
@@ -112,7 +117,8 @@ void player_reflection_cache_put(const cover_file_id_t * file,
         .valid = true, .file = *file, .width = REFLECTION_WIDTH, .height = BOARD_SCREEN_HEIGHT,
         .blur_radius = params->blur_radius, .blur_passes = params->blur_passes,
         .darken_num = params->darken_num, .darken_den = params->darken_den,
-        .tint_rgb = params->tint_rgb, .tint_weight = params->tint_weight, .pixels = pixels
+        .tint_rgb = params->tint_rgb, .tint_weight = params->tint_weight,
+        .overlay_rgb = params->overlay_rgb, .overlay_weight = params->overlay_weight, .pixels = pixels
     };
     pthread_mutex_unlock(&player_reflection_cache_mutex);
 }

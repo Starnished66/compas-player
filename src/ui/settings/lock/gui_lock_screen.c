@@ -14,6 +14,8 @@
 #include "../../text/rendering/fallback_font.h"
 #include "../../../hardware/power/battery.h"
 #include "../../effects/frosted_glass.h"
+#include "../../effects/artwork_scrim.h"
+#include "../../../core/ui/display/rgb565_image.h"
 #include "../../../library/artwork/albumart/albumart.h"
 #include "../../../library/artwork/decode/cover_decode.h"
 #include "../../../library/artwork/cache/image_thumb.h"
@@ -34,6 +36,9 @@ static int lock_hint_button_mode = -1;
 static lv_obj_t * lock_date_label, * lock_battery_label;
 static lv_obj_t * lock_backdrop, * lock_metadata, * lock_metadata_image;
 static lv_obj_t * lock_title, * lock_artist;
+static lv_obj_t * lock_top_dim, * lock_bottom_dim;
+static uint32_t lock_cached_background;
+static bool lock_composite_valid;
 static gui_lock_screen_image_fit_t current_fit;
 static lv_image_dsc_t lock_photo_dsc, lock_backdrop_dsc;
 static uint16_t * lock_photo_pixels;
@@ -46,6 +51,7 @@ static gui_lock_screen_mode_t lock_cached_art_mode;
 static uint64_t lock_cached_cover_generation;
 static pthread_t lock_art_thread;
 static bool lock_art_running;
+static bool lock_art_discard_result;
 static atomic_bool lock_art_done, lock_art_cancel;
 static lv_timer_t * lock_art_timer;
 typedef struct {
@@ -56,6 +62,8 @@ typedef struct {
     uint16_t * pixels;
     int width, height;
     uint8_t * backdrop;
+    uint32_t background_rgb;
+    bool composed;
 } lock_art_job_t;
 static lock_art_job_t lock_art_job;
 static void update_lock_art(void);
@@ -202,6 +210,7 @@ static void update_clock_display(void) {
 
 static void lock_clock_timer_cb(lv_timer_t * timer) {
     lock_preview_t * preview = lv_timer_get_user_data(timer);
+    if (current_mode == LOCK_SCREEN_MODE_OFF) return;
     if (preview) {
         if (preview != lock_preview || !backlight_screen_is_on() ||
             lv_obj_get_screen(preview->image) != lv_screen_active()) return;
@@ -213,6 +222,20 @@ static void lock_clock_timer_cb(lv_timer_t * timer) {
     }
     if (!backlight_screen_is_on()) { lv_timer_pause(timer); return; }
     update_clock_display();
+}
+
+static uint32_t lock_image_fit_scale(int32_t image_w, int32_t image_h,
+                                     int32_t output_w, int32_t output_h,
+                                     bool cover) {
+    uint32_t scale_x = cover
+        ? ((uint32_t) output_w * 256U + (uint32_t) image_w - 1U) / (uint32_t) image_w
+        : ((uint32_t) output_w * 256U) / (uint32_t) image_w;
+    uint32_t scale_y = cover
+        ? ((uint32_t) output_h * 256U + (uint32_t) image_h - 1U) / (uint32_t) image_h
+        : ((uint32_t) output_h * 256U) / (uint32_t) image_h;
+    uint32_t scale = cover ? (scale_x > scale_y ? scale_x : scale_y)
+                           : (scale_x < scale_y ? scale_x : scale_y);
+    return scale == 0 ? 1 : scale;
 }
 
 /* Compute the same 256-based scaling used by album-art lock screens. The
@@ -240,15 +263,7 @@ static void fit_lock_image(lv_obj_t * image, gui_lock_screen_image_fit_t fit) {
     uint32_t scale = 256;
     if (image_w > 0 && image_h > 0 && screen_w > 0 && screen_h > 0) {
         bool cover = fit == LOCK_SCREEN_IMAGE_FIT_COVER;
-        uint32_t scale_x = cover
-            ? ((uint32_t) screen_w * 256U + (uint32_t) image_w - 1U) / (uint32_t) image_w
-            : ((uint32_t) screen_w * 256U) / (uint32_t) image_w;
-        uint32_t scale_y = cover
-            ? ((uint32_t) screen_h * 256U + (uint32_t) image_h - 1U) / (uint32_t) image_h
-            : ((uint32_t) screen_h * 256U) / (uint32_t) image_h;
-        scale = cover ? (scale_x > scale_y ? scale_x : scale_y)
-                      : (scale_x < scale_y ? scale_x : scale_y);
-        if (scale == 0) scale = 1;
+        scale = lock_image_fit_scale(image_w, image_h, screen_w, screen_h, cover);
     }
 
     lv_obj_set_size(image, LV_PCT(100), LV_PCT(100));
@@ -264,6 +279,51 @@ static bool lock_art_should_cancel(void * unused) {
 
 /* JPEG/PNG photo decode, same accommodation as the album thumbnail worker. */
 #define LOCK_ART_THREAD_STACK_SIZE (4 * 1024 * 1024)
+
+/* The two black shades behind the clock and the metadata. The live objects
+ * show them until the worker's composition, which bakes the same gradients,
+ * replaces them. */
+typedef struct {
+    int32_t height;
+    lv_opa_t top_opa, bottom_opa;
+} lock_shade_t;
+static const lock_shade_t lock_top_shade = { BOARD_SCREEN_HEIGHT / 3, LV_OPA_60, LV_OPA_TRANSP };
+static const lock_shade_t lock_bottom_shade = { BOARD_SCREEN_HEIGHT / 2, LV_OPA_TRANSP, LV_OPA_80 };
+
+static lv_grad_dsc_t lock_shade_gradient(const lock_shade_t * shade) {
+    lv_grad_dsc_t gradient = { .dir = LV_GRAD_DIR_VER, .stops_count = 2 };
+    gradient.stops[0].opa = shade->top_opa;
+    gradient.stops[1].opa = shade->bottom_opa;
+    gradient.stops[1].frac = 255;
+    return gradient;
+}
+
+/* The worker replaces its private source with one screen-sized composition.
+ * The undimmed blur stays separate for the metadata card. */
+static void compose_lock_art(lock_art_job_t * job) {
+    if (job->mode != LOCK_SCREEN_MODE_CLOCK && !job->pixels) return;
+    int scale = 256;
+    if (job->pixels && job->fit != LOCK_SCREEN_IMAGE_FIT_NATURAL) {
+        bool cover = job->fit == LOCK_SCREEN_IMAGE_FIT_COVER;
+        scale = (int) lock_image_fit_scale(job->width, job->height,
+                                           BOARD_SCREEN_WIDTH, BOARD_SCREEN_HEIGHT, cover);
+    }
+    lv_grad_dsc_t top = lock_shade_gradient(&lock_top_shade);
+    lv_grad_dsc_t bottom = lock_shade_gradient(&lock_bottom_shade);
+    artwork_scrim_band_t top_band = { &top, 0, lock_top_shade.height };
+    artwork_scrim_band_t bottom_band = { &bottom, BOARD_SCREEN_HEIGHT - lock_bottom_shade.height,
+                                         lock_bottom_shade.height };
+    uint16_t * composed = artwork_scrim_compose_rgb565(job->pixels, job->width, job->height,
+        scale, job->fit == LOCK_SCREEN_IMAGE_FIT_CONTAIN ? (const uint16_t *)job->backdrop : NULL,
+        BOARD_SCREEN_WIDTH, BOARD_SCREEN_HEIGHT, job->background_rgb, &top_band, &bottom_band,
+        lock_art_should_cancel, NULL);
+    if (!composed) return;
+    free(job->pixels);
+    job->pixels = composed;
+    job->width = BOARD_SCREEN_WIDTH;
+    job->height = BOARD_SCREEN_HEIGHT;
+    job->composed = true;
+}
 
 static void * lock_art_worker(void * unused) {
     (void)unused;
@@ -303,6 +363,7 @@ static void * lock_art_worker(void * unused) {
         job->backdrop = frosted_glass_blur_rgb565(job->pixels, job->width, job->height,
                         BOARD_SCREEN_WIDTH, BOARD_SCREEN_HEIGHT, 5, 3, 3, 4, false);
     }
+    if (!lock_art_should_cancel(NULL)) compose_lock_art(job);
     atomic_store_explicit(&lock_art_done, true, memory_order_release);
     return NULL;
 }
@@ -322,24 +383,49 @@ static void stop_lock_art(void) {
     memset(&lock_art_job, 0, sizeof(lock_art_job));
 }
 
-static void set_lock_descriptor(lv_image_dsc_t * descriptor, const void * pixels,
-                                int width, int height) {
-    memset(descriptor, 0, sizeof(*descriptor));
-    descriptor->header.magic = LV_IMAGE_HEADER_MAGIC;
-    descriptor->header.cf = LV_COLOR_FORMAT_RGB565;
-    descriptor->header.w = width;
-    descriptor->header.h = height;
-    descriptor->header.stride = width * 2;
-    descriptor->data = pixels;
-    descriptor->data_size = (uint32_t)width * height * 2;
+static void show_lock_composite(void) {
+    if (lv_image_get_src(lock_image_obj) != &lock_photo_dsc) {
+        lv_image_set_src(lock_image_obj, &lock_photo_dsc);
+        fit_lock_image(lock_image_obj, LOCK_SCREEN_IMAGE_FIT_NATURAL);
+    }
+    lv_obj_remove_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lock_backdrop, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lock_top_dim, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(lock_bottom_dim, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void lock_art_poll_cb(lv_timer_t * timer) {
-    (void)timer;
-    if (!atomic_load_explicit(&lock_art_done, memory_order_acquire) || gui_navigation_transition_in_progress()) return;
-    pthread_join(lock_art_thread, NULL);
-    lock_art_running = false;
-    if (lock_art_job.mode == LOCK_SCREEN_MODE_IMAGE && lock_art_job.pixels) {
+/* Detach every consumer before releasing either owned plane. Callers choose
+ * the fallback only after the old source has been invalidated. */
+static void release_lock_art_images(void) {
+    if (lock_image_obj) {
+        lv_image_set_src(lock_image_obj, NULL);
+        lv_obj_add_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (lock_backdrop) {
+        lv_image_set_src(lock_backdrop, NULL);
+        lv_obj_add_flag(lock_backdrop, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (lock_metadata_image) {
+        lv_image_set_src(lock_metadata_image, NULL);
+        lv_obj_add_flag(lock_metadata_image, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_image_cache_drop(&lock_photo_dsc);
+    lv_image_cache_drop(&lock_backdrop_dsc);
+    free(lock_photo_pixels);
+    free(lock_backdrop_pixels);
+    lock_photo_pixels = NULL;
+    lock_backdrop_pixels = NULL;
+    memset(&lock_photo_dsc, 0, sizeof(lock_photo_dsc));
+    memset(&lock_backdrop_dsc, 0, sizeof(lock_backdrop_dsc));
+    lock_composite_valid = false;
+    lock_photo_cache_valid = false;
+    lock_cached_art_mode = LOCK_SCREEN_MODE_OFF;
+    if (lock_top_dim) lv_obj_remove_flag(lock_top_dim, LV_OBJ_FLAG_HIDDEN);
+    if (lock_bottom_dim) lv_obj_remove_flag(lock_bottom_dim, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void adopt_lock_photo(void) {
+    if (lock_art_job.pixels && (lock_art_job.composed || lock_art_job.mode == LOCK_SCREEN_MODE_IMAGE)) {
         snprintf(lock_cached_photo_path, sizeof(lock_cached_photo_path), "%s", lock_art_job.path);
         lock_photo_cache_valid = lock_art_job.backdrop != NULL;
         lock_cached_photo_fit = lock_art_job.fit;
@@ -348,11 +434,17 @@ static void lock_art_poll_cb(lv_timer_t * timer) {
         free(lock_photo_pixels);
         lock_photo_pixels = lock_art_job.pixels;
         lock_art_job.pixels = NULL;
-        set_lock_descriptor(&lock_photo_dsc, lock_photo_pixels, lock_art_job.width, lock_art_job.height);
-        lv_image_set_src(lock_image_obj, &lock_photo_dsc);
-        fit_lock_image(lock_image_obj, current_fit);
-        lv_obj_remove_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
+        rgb565_image_descriptor_init(&lock_photo_dsc, lock_photo_pixels,
+                                     lock_art_job.width, lock_art_job.height);
+        if (!lock_art_job.composed) {
+            lv_image_set_src(lock_image_obj, &lock_photo_dsc);
+            fit_lock_image(lock_image_obj, current_fit);
+            lv_obj_remove_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
+        }
     }
+}
+
+static void adopt_lock_backdrop(void) {
     if (lock_art_job.backdrop) {
         lv_image_set_src(lock_backdrop, NULL);
         lv_image_set_src(lock_metadata_image, NULL);
@@ -360,11 +452,13 @@ static void lock_art_poll_cb(lv_timer_t * timer) {
         free(lock_backdrop_pixels);
         lock_backdrop_pixels = lock_art_job.backdrop;
         lock_art_job.backdrop = NULL;
-        set_lock_descriptor(&lock_backdrop_dsc, lock_backdrop_pixels, BOARD_SCREEN_WIDTH, BOARD_SCREEN_HEIGHT);
-        lv_image_set_src(lock_backdrop, &lock_backdrop_dsc);
-        fit_lock_image(lock_backdrop, LOCK_SCREEN_IMAGE_FIT_COVER);
-        if (current_fit == LOCK_SCREEN_IMAGE_FIT_CONTAIN)
+        rgb565_image_descriptor_init(&lock_backdrop_dsc, lock_backdrop_pixels,
+                                     BOARD_SCREEN_WIDTH, BOARD_SCREEN_HEIGHT);
+        if (!lock_art_job.composed && current_fit == LOCK_SCREEN_IMAGE_FIT_CONTAIN) {
+            lv_image_set_src(lock_backdrop, &lock_backdrop_dsc);
+            fit_lock_image(lock_backdrop, LOCK_SCREEN_IMAGE_FIT_NATURAL);
             lv_obj_remove_flag(lock_backdrop, LV_OBJ_FLAG_HIDDEN);
+        }
         lv_image_set_src(lock_metadata_image, &lock_backdrop_dsc);
         lv_obj_set_size(lock_metadata_image, BOARD_SCREEN_WIDTH, BOARD_SCREEN_HEIGHT);
         lv_obj_update_layout(lock_metadata);
@@ -373,70 +467,48 @@ static void lock_art_poll_cb(lv_timer_t * timer) {
         lock_cached_art_mode = lock_art_job.mode;
         lock_cached_cover_generation = lock_art_job.cover_generation;
     }
+}
+
+static void lock_art_poll_cb(lv_timer_t * timer) {
+    (void)timer;
+    if (!atomic_load_explicit(&lock_art_done, memory_order_acquire) || gui_navigation_transition_in_progress()) return;
+    pthread_join(lock_art_thread, NULL);
+    lock_art_running = false;
+    if (lock_art_discard_result) {
+        lock_art_discard_result = false;
+        stop_lock_art();
+        return;
+    }
+    adopt_lock_photo();
+    adopt_lock_backdrop();
+    if (lock_art_job.composed) {
+        lock_composite_valid = true;
+        lock_cached_art_mode = lock_art_job.mode;
+        lock_cached_cover_generation = lock_art_job.cover_generation;
+        lock_cached_photo_fit = lock_art_job.fit;
+        lock_cached_background = lock_art_job.background_rgb;
+        show_lock_composite();
+    }
     if (lock_art_job.mode == LOCK_SCREEN_MODE_IMAGE && !lock_photo_cache_valid && !lock_photo_dsc.data &&
         (gui_lock_screen_is_showing() || (lock_preview && gui_navigation_contains(lv_obj_get_screen(lock_preview->image)))))
         show_info_toast(TR("Could not load lock screen photo"));
     stop_lock_art();
-    lv_obj_invalidate(lock_screen);
+    /* Image and visibility setters invalidate the changed regions. */
     refresh_lock_preview();
 }
 
-static void update_lock_art(void) {
-    uint64_t generation = 0;
-    const lv_image_dsc_t * cover = gui_player_get_current_cover_dsc(&generation);
-    /* Rebuilding settings or waking must not cancel identical work and
-     * synchronously wait for the same photo read/blur a second time. */
-    if (lock_art_running && lock_art_job.mode == current_mode &&
-        ((current_mode == LOCK_SCREEN_MODE_ALBUM_ART && lock_art_job.cover_generation == generation) ||
-         (current_mode == LOCK_SCREEN_MODE_IMAGE && lock_art_job.fit == current_fit &&
-          strcmp(lock_art_job.path, lock_photo_path) == 0))) return;
-    bool cached = lock_cached_art_mode == current_mode && lock_backdrop_dsc.data &&
-        ((current_mode == LOCK_SCREEN_MODE_ALBUM_ART && cover && cover->data &&
+static bool lock_composite_matches(const lv_image_dsc_t * cover, uint64_t generation,
+                                   uint32_t background) {
+    return lock_composite_valid && lock_photo_dsc.data && lock_cached_art_mode == current_mode &&
+        lock_cached_photo_fit == current_fit && lock_cached_background == background &&
+        (current_mode == LOCK_SCREEN_MODE_CLOCK ||
+         (current_mode == LOCK_SCREEN_MODE_ALBUM_ART && cover && cover->data &&
           lock_cached_cover_generation == generation) ||
-         (current_mode == LOCK_SCREEN_MODE_IMAGE && lock_photo_cache_valid && lock_photo_dsc.data &&
-          strcmp(lock_cached_photo_path, lock_photo_path) == 0 && lock_cached_photo_fit == current_fit));
-    if (cached) {
-        if (current_mode == LOCK_SCREEN_MODE_IMAGE) {
-            lv_image_set_src(lock_image_obj, &lock_photo_dsc);
-            fit_lock_image(lock_image_obj, current_fit);
-            lv_obj_remove_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
-        }
-        if (lock_backdrop_dsc.data) {
-            if (current_fit == LOCK_SCREEN_IMAGE_FIT_CONTAIN) lv_obj_remove_flag(lock_backdrop, LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_add_flag(lock_backdrop, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_remove_flag(lock_metadata_image, LV_OBJ_FLAG_HIDDEN);
-        }
-        return;
-    }
-    stop_lock_art();
-    lv_obj_add_flag(lock_backdrop, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(lock_metadata_image, LV_OBJ_FLAG_HIDDEN);
-    if (current_mode == LOCK_SCREEN_MODE_CLOCK) return;
-    lock_cached_art_mode = LOCK_SCREEN_MODE_OFF;
-    lock_photo_cache_valid = false;
-    if (current_mode == LOCK_SCREEN_MODE_IMAGE) {
-        lv_image_set_src(lock_image_obj, NULL);
-        lv_image_cache_drop(&lock_photo_dsc);
-        free(lock_photo_pixels);
-        lock_photo_pixels = NULL;
-        memset(&lock_photo_dsc, 0, sizeof(lock_photo_dsc));
-    }
-    lock_art_job.mode = current_mode;
-    lock_art_job.fit = current_fit;
-    lock_art_job.cover_generation = generation;
-    if (current_mode == LOCK_SCREEN_MODE_IMAGE) {
-        snprintf(lock_art_job.path, sizeof(lock_art_job.path), "%s", lock_photo_path);
-    } else {
-        if (!cover || !cover->data) return;
-        lock_art_job.width = cover->header.w;
-        lock_art_job.height = cover->header.h;
-        size_t bytes = (size_t)cover->header.w * cover->header.h * 2;
-        if (cover->header.cf != LV_COLOR_FORMAT_RGB565 || cover->header.stride != cover->header.w * 2 ||
-            !bytes || bytes > cover->data_size) return;
-        lock_art_job.pixels = malloc(bytes);
-        if (!lock_art_job.pixels) return;
-        memcpy(lock_art_job.pixels, cover->data, bytes);
-    }
+         (current_mode == LOCK_SCREEN_MODE_IMAGE && lock_photo_cache_valid &&
+          strcmp(lock_cached_photo_path, lock_photo_path) == 0));
+}
+
+static void start_lock_art_worker(void) {
     atomic_store(&lock_art_done, false);
     atomic_store(&lock_art_cancel, false);
     pthread_attr_t attr;
@@ -453,6 +525,61 @@ static void update_lock_art(void) {
     }
     lock_art_running = true;
     lock_art_timer = lv_timer_create(lock_art_poll_cb, 40, NULL);
+}
+
+static bool prepare_lock_art_source(const lv_image_dsc_t * cover) {
+    if (current_mode == LOCK_SCREEN_MODE_IMAGE) {
+        snprintf(lock_art_job.path, sizeof(lock_art_job.path), "%s", lock_photo_path);
+    } else if (current_mode == LOCK_SCREEN_MODE_ALBUM_ART) {
+        if (!cover || !cover->data) return false;
+        lock_art_job.width = cover->header.w;
+        lock_art_job.height = cover->header.h;
+        size_t bytes = (size_t)cover->header.w * cover->header.h * 2;
+        if (cover->header.cf != LV_COLOR_FORMAT_RGB565 || cover->header.stride != cover->header.w * 2 ||
+            !bytes || bytes > cover->data_size) return false;
+        lock_art_job.pixels = malloc(bytes);
+        if (!lock_art_job.pixels) return false;
+        memcpy(lock_art_job.pixels, cover->data, bytes);
+    }
+    return true;
+}
+
+static void update_lock_art(void) {
+    if (lock_art_discard_result) {
+        stop_lock_art();
+        lock_art_discard_result = false;
+    }
+    uint64_t generation = 0;
+    const lv_image_dsc_t * cover = gui_player_get_current_cover_dsc(&generation);
+    uint32_t background = lv_color_to_u32(lv_obj_get_style_bg_color(lock_screen, 0)) & 0xFFFFFF;
+    bool same_source = current_mode == LOCK_SCREEN_MODE_CLOCK ||
+        (current_mode == LOCK_SCREEN_MODE_ALBUM_ART && lock_art_job.cover_generation == generation) ||
+        (current_mode == LOCK_SCREEN_MODE_IMAGE && strcmp(lock_art_job.path, lock_photo_path) == 0);
+    if (lock_art_running && lock_art_job.mode == current_mode &&
+        lock_art_job.fit == current_fit && lock_art_job.background_rgb == background && same_source) return;
+    bool cached = lock_composite_matches(cover, generation, background);
+    if (cached) {
+        show_lock_composite();
+        if (current_mode != LOCK_SCREEN_MODE_CLOCK && lock_backdrop_dsc.data)
+            lv_obj_remove_flag(lock_metadata_image, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    stop_lock_art();
+    release_lock_art_images();
+    if (current_mode == LOCK_SCREEN_MODE_CLOCK)
+        lv_obj_add_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
+    else if (current_mode == LOCK_SCREEN_MODE_ALBUM_ART) {
+        lv_image_set_src(lock_image_obj, cover && cover->data ? (const void *)cover :
+                         (const void *)asset_path("playing_plane/default_cover_565.png"));
+        fit_lock_image(lock_image_obj, current_fit);
+        lv_obj_remove_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
+    }
+    lock_art_job.mode = current_mode;
+    lock_art_job.fit = current_fit;
+    lock_art_job.cover_generation = generation;
+    lock_art_job.background_rgb = background;
+    if (!prepare_lock_art_source(cover)) return;
+    start_lock_art_worker();
 }
 
 static void lock_settle_done_cb(lv_anim_t * a) {
@@ -639,20 +766,37 @@ static void stop_timers(void) {
  * without going through gui_lock_screen_show(). */
 static void lock_screen_loaded_cb(lv_event_t * event) {
     (void)event;
+    if (current_mode == LOCK_SCREEN_MODE_OFF) return;
     update_lock_swipe_hint();
     update_clock_display();
+    update_lock_art();
     if (backlight_screen_is_on()) start_timers();
 }
 
 static void lock_screen_unloaded_cb(lv_event_t * event) {
     (void)event;
     stop_timers();
+    /* Retain both the composition and pending work for the next wake.
+     * Source changes, rather than visibility, invalidate this cache. */
     lv_async_call(refresh_lock_preview_async_cb, NULL);
-    /* Worker completion can still populate the bounded cache while hidden. */
 }
 
 bool gui_lock_screen_has_background_work(bool include_photos) {
     return lock_art_running && (include_photos || lock_art_job.mode != LOCK_SCREEN_MODE_IMAGE);
+}
+
+static lv_obj_t * create_lock_dim(const lock_shade_t * shade, lv_align_t align) {
+    lv_obj_t * dim = lv_obj_create(lock_screen);
+    lv_obj_remove_style_all(dim);
+    lv_obj_set_size(dim, LV_PCT(100), shade->height);
+    lv_obj_align(dim, align, 0, 0);
+    lv_obj_set_style_bg_color(dim, lv_color_black(), 0);
+    lv_obj_set_style_bg_grad_color(dim, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(dim, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_main_opa(dim, shade->top_opa, 0);
+    lv_obj_set_style_bg_grad_opa(dim, shade->bottom_opa, 0);
+    lv_obj_set_style_bg_grad_dir(dim, LV_GRAD_DIR_VER, 0);
+    return dim;
 }
 
 static void build_lock_screen_if_needed(void) {
@@ -673,25 +817,8 @@ static void build_lock_screen_if_needed(void) {
     lv_obj_add_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
 
     /* Readable text without an opaque artwork card or black letterboxing. */
-    lv_obj_t * top_dim = lv_obj_create(lock_screen);
-    lv_obj_remove_style_all(top_dim);
-    lv_obj_set_size(top_dim, LV_PCT(100), BOARD_SCREEN_HEIGHT / 3);
-    lv_obj_set_style_bg_color(top_dim, lv_color_black(), 0);
-    lv_obj_set_style_bg_grad_color(top_dim, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(top_dim, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_main_opa(top_dim, LV_OPA_60, 0);
-    lv_obj_set_style_bg_grad_opa(top_dim, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_grad_dir(top_dim, LV_GRAD_DIR_VER, 0);
-    lv_obj_t * bottom_dim = lv_obj_create(lock_screen);
-    lv_obj_remove_style_all(bottom_dim);
-    lv_obj_set_size(bottom_dim, LV_PCT(100), BOARD_SCREEN_HEIGHT / 2);
-    lv_obj_align(bottom_dim, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(bottom_dim, lv_color_black(), 0);
-    lv_obj_set_style_bg_grad_color(bottom_dim, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(bottom_dim, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_main_opa(bottom_dim, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_grad_opa(bottom_dim, LV_OPA_80, 0);
-    lv_obj_set_style_bg_grad_dir(bottom_dim, LV_GRAD_DIR_VER, 0);
+    lock_top_dim = create_lock_dim(&lock_top_shade, LV_ALIGN_TOP_MID);
+    lock_bottom_dim = create_lock_dim(&lock_bottom_shade, LV_ALIGN_BOTTOM_MID);
 
     lock_clock_label = lv_label_create(lock_screen);
     lv_obj_add_style(lock_clock_label, &style_theme_text_primary, 0);
@@ -770,9 +897,7 @@ static void build_lock_screen_if_needed(void) {
 }
 
 static bool prepare_lock_screen(const gui_lock_screen_options_t * options) {
-    if (!options || options->mode == LOCK_SCREEN_MODE_OFF) {
-        return false;
-    }
+    if (!options || options->mode == LOCK_SCREEN_MODE_OFF) return false;
 
     build_lock_screen_if_needed();
 
@@ -782,14 +907,7 @@ static bool prepare_lock_screen(const gui_lock_screen_options_t * options) {
     current_fit = options->image_fit;
     if (current_mode == LOCK_SCREEN_MODE_ALBUM_ART && current_fit == LOCK_SCREEN_IMAGE_FIT_NATURAL)
         current_fit = LOCK_SCREEN_IMAGE_FIT_COVER;
-    lv_obj_add_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
-    if (current_mode == LOCK_SCREEN_MODE_ALBUM_ART) {
-        lv_obj_set_style_text_color(lock_clock_label, lv_color_white(), 0);
-        const lv_image_dsc_t * cover = gui_player_get_current_cover_dsc(NULL);
-        lv_image_set_src(lock_image_obj, cover && cover->data ? (const void *)cover : (const void *)asset_path("playing_plane/default_cover_565.png"));
-        fit_lock_image(lock_image_obj, current_fit);
-        lv_obj_remove_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
-    } else if (current_mode == LOCK_SCREEN_MODE_IMAGE) {
+    if (current_mode == LOCK_SCREEN_MODE_IMAGE) {
         snprintf(lock_photo_path, sizeof(lock_photo_path), "%s", options->image_path);
 
     }
@@ -800,7 +918,28 @@ static bool prepare_lock_screen(const gui_lock_screen_options_t * options) {
     return true;
 }
 
+static void disable_lock_screen(void) {
+    gui_lock_screen_reset_drag_state();
+    /* A committed swipe has already popped the navigation stack. Its
+     * snapshot transition will finish loading the destination itself. */
+    if (gui_lock_screen_is_showing() && !(lock_settle_ctx && lock_settle_ctx->commit))
+        nav_pop_immediate();
+    current_mode = LOCK_SCREEN_MODE_OFF;
+    stop_timers();
+    if (lock_unlock_timer) {
+        lv_timer_delete(lock_unlock_timer);
+        lock_unlock_timer = NULL;
+    }
+    stop_lock_art();
+    lock_art_discard_result = false;
+    release_lock_art_images();
+}
+
 bool gui_lock_screen_show(const gui_lock_screen_options_t * options) {
+    if (options && options->mode == LOCK_SCREEN_MODE_OFF) {
+        disable_lock_screen();
+        return true;
+    }
     if (wake_unlock_override) return true;
     if (!prepare_lock_screen(options)) return false;
     update_lock_swipe_hint();
@@ -845,7 +984,7 @@ static void refresh_lock_preview(void) {
     lv_image_cache_drop(&lock_preview->descriptor);
     free(lock_preview->pixels);
     lock_preview->pixels = pixels;
-    set_lock_descriptor(&lock_preview->descriptor, pixels, width, height);
+    rgb565_image_descriptor_init(&lock_preview->descriptor, pixels, width, height);
     lv_image_set_src(lock_preview->image, &lock_preview->descriptor);
     gui_navigation_invalidate_back_snapshot(lv_obj_get_screen(lock_preview->image));
 }
@@ -878,15 +1017,23 @@ lv_obj_t * gui_lock_screen_create_preview(lv_obj_t * parent, const gui_lock_scre
 
 void gui_lock_screen_refresh(bool artwork_changed) {
     bool preview_live = lock_preview && gui_navigation_contains(lv_obj_get_screen(lock_preview->image));
-    if ((!gui_lock_screen_is_showing() && !preview_live) || !lock_image_obj) return;
+    if (!lock_image_obj || current_mode == LOCK_SCREEN_MODE_OFF) return;
+    if (!gui_lock_screen_is_showing() && !preview_live) {
+        if (artwork_changed && current_mode == LOCK_SCREEN_MODE_ALBUM_ART) {
+            uint64_t generation = 0;
+            const lv_image_dsc_t * cover = gui_player_get_current_cover_dsc(&generation);
+            uint64_t expected = lock_art_running ? lock_art_job.cover_generation : lock_cached_cover_generation;
+            if (!cover || !cover->data || generation != expected) {
+                lock_art_discard_result = true;
+                atomic_store(&lock_art_cancel, true);
+                release_lock_art_images();
+            }
+        }
+        return;
+    }
     if (gui_lock_screen_is_showing() && backlight_screen_is_on()) start_timers();
     update_clock_display();
-    if (artwork_changed && current_mode == LOCK_SCREEN_MODE_ALBUM_ART) {
-        const lv_image_dsc_t * cover = gui_player_get_current_cover_dsc(NULL);
-        lv_image_set_src(lock_image_obj, cover && cover->data ? (const void *)cover : (const void *)asset_path("playing_plane/default_cover_565.png"));
-        fit_lock_image(lock_image_obj, current_fit);
-        update_lock_art();
-    }
+    update_lock_art();
     /* Coalesce metadata changes and keep snapshot/resize out of the
      * display's REFR_READY callback. */
     lv_async_call_cancel(refresh_lock_preview_async_cb, NULL);
@@ -902,36 +1049,20 @@ void gui_lock_screen_init(void) {
     lock_date_label = lock_battery_label = NULL;
     lock_backdrop = lock_metadata = lock_metadata_image = NULL;
     lock_title = lock_artist = NULL;
+    lock_top_dim = lock_bottom_dim = NULL;
+    lock_composite_valid = false;
+    lock_art_discard_result = false;
     lock_clock_timer = NULL;
     lock_touch_timer = NULL;
     current_mode = LOCK_SCREEN_MODE_OFF;
 }
 
-/* Frees the full-screen backdrop and photo (about 0.75 MiB each) before an
- * external session. Clearing the cache keys makes the next show regenerate
- * them through update_lock_art(). Skipped while the lock screen is showing or
- * its art job runs. */
+/* Enabled lock artwork is needed on the next wake, including external
+ * sessions. Only an inactive, disabled screen can surrender these images. */
 void gui_lock_screen_release_memory_for_external_session(void) {
-    if (!lock_screen || gui_lock_screen_is_showing() || lock_art_running ||
+    if (current_mode != LOCK_SCREEN_MODE_OFF || !lock_screen || gui_lock_screen_is_showing() || lock_art_running ||
         (!lock_photo_pixels && !lock_backdrop_pixels)) return;
-    if (lock_image_obj && lv_image_get_src(lock_image_obj) == &lock_photo_dsc) {
-        lv_image_set_src(lock_image_obj, NULL);
-        lv_obj_add_flag(lock_image_obj, LV_OBJ_FLAG_HIDDEN);
-    }
-    lv_image_set_src(lock_backdrop, NULL);
-    lv_obj_add_flag(lock_backdrop, LV_OBJ_FLAG_HIDDEN);
-    lv_image_set_src(lock_metadata_image, NULL);
-    lv_obj_add_flag(lock_metadata_image, LV_OBJ_FLAG_HIDDEN);
-    lv_image_cache_drop(&lock_photo_dsc);
-    lv_image_cache_drop(&lock_backdrop_dsc);
-    free(lock_photo_pixels);
-    free(lock_backdrop_pixels);
-    lock_photo_pixels = NULL;
-    lock_backdrop_pixels = NULL;
-    memset(&lock_photo_dsc, 0, sizeof(lock_photo_dsc));
-    memset(&lock_backdrop_dsc, 0, sizeof(lock_backdrop_dsc));
-    lock_photo_cache_valid = false;
-    lock_cached_art_mode = LOCK_SCREEN_MODE_OFF;
+    release_lock_art_images();
 }
 
 /* Called from gui_soft_reload() (gui_reload.c), after gui_navigation_teardown()
@@ -962,6 +1093,7 @@ void gui_lock_screen_teardown(void) {
     lock_photo_pixels = NULL;
     lock_backdrop_pixels = NULL;
     lock_photo_cache_valid = false;
+    lock_composite_valid = false;
     lock_cached_art_mode = LOCK_SCREEN_MODE_OFF;
     memset(&lock_photo_dsc, 0, sizeof(lock_photo_dsc));
     memset(&lock_backdrop_dsc, 0, sizeof(lock_backdrop_dsc));

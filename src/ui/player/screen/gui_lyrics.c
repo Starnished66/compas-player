@@ -1,4 +1,5 @@
 #include "gui_lyrics.h"
+#include "../../../core/ui/display/rgb565_image.h"
 #include "../../appearance/gui_theme.h"
 #include "../../text/i18n/i18n.h"
 #include <stdio.h>
@@ -503,14 +504,8 @@ static void poll_lyrics_backdrop(void) {
         current_lyrics_backdrop_for_index = lyrics_backdrop_result_for_index;
         current_lyrics_backdrop_generation = lyrics_backdrop_result_generation;
 
-        memset(&current_lyrics_backdrop_dsc, 0, sizeof(current_lyrics_backdrop_dsc));
-        current_lyrics_backdrop_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-        current_lyrics_backdrop_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
-        current_lyrics_backdrop_dsc.header.w = LYRICS_BACKDROP_WIDTH;
-        current_lyrics_backdrop_dsc.header.h = LYRICS_BACKDROP_HEIGHT;
-        current_lyrics_backdrop_dsc.header.stride = LYRICS_BACKDROP_WIDTH * 2;
-        current_lyrics_backdrop_dsc.data = current_lyrics_backdrop_bytes;
-        current_lyrics_backdrop_dsc.data_size = (uint32_t) LYRICS_BACKDROP_WIDTH * LYRICS_BACKDROP_HEIGHT * 2;
+        rgb565_image_descriptor_init(&current_lyrics_backdrop_dsc, current_lyrics_backdrop_bytes,
+                                     LYRICS_BACKDROP_WIDTH, LYRICS_BACKDROP_HEIGHT);
         lv_image_set_src(lyrics_backdrop_img, &current_lyrics_backdrop_dsc);
         if (lv_screen_active() == lyrics_screen)
             lv_obj_remove_flag(lyrics_backdrop_img, LV_OBJ_FLAG_HIDDEN);
@@ -1346,6 +1341,12 @@ void gui_lyrics_teardown(void) {
 
 lv_obj_t * gui_lyrics_get_screen(void) {
     return lyrics_screen;
+}
+
+bool gui_lyrics_is_scrolling(void) {
+    return gui_lyrics_is_visible() && lyrics_list && lv_obj_is_valid(lyrics_list) &&
+        (lv_obj_is_scrolling(lyrics_list) ||
+         lv_anim_get(lyrics_list, lyrics_follow_scroll_exec_cb) != NULL);
 }
 
 bool gui_lyrics_is_visible(void) {

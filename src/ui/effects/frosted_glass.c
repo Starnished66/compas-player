@@ -1,4 +1,5 @@
 #include "frosted_glass.h"
+#include "../../core/ui/display/rgb565_dither.h"
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -32,50 +33,6 @@ void box_blur_1d(const uint8_t * src, uint8_t * dst, int length, int stride, int
         if (rem_idx < 0) rem_idx = 0;
         sum += src[add_idx * stride] - src[rem_idx * stride];
     }
-}
-
-static uint16_t rgb888_to_565_with_threshold(int r, int g, int b, int threshold) {
-    r += threshold / 8 - 4;
-    g += threshold / 16 - 2;
-    b += threshold / 8 - 4;
-    if (r < 0) r = 0; else if (r > 255) r = 255;
-    if (g < 0) g = 0; else if (g > 255) g = 255;
-    if (b < 0) b = 0; else if (b > 255) b = 255;
-    return (uint16_t) (((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
-}
-
-/* RGB565 has only 32 red/blue and 64 green levels, so a strong blur exposes
- * broad contour bands even though all filtering above is done in 8-bit
- * planes. Ordered 8x8 dithering trades those coherent bands for a tiny,
- * stable sub-pixel texture. Stable (not random) matters because a changing
- * noise field would shimmer on every redraw. */
-uint16_t rgb888_to_565_dithered(int r, int g, int b, int x, int y) {
-    static const uint8_t bayer8[8][8] = {
-        { 0,48,12,60, 3,51,15,63 }, { 32,16,44,28,35,19,47,31 },
-        { 8,56, 4,52,11,59, 7,55 }, { 40,24,36,20,43,27,39,23 },
-        { 2,50,14,62, 1,49,13,61 }, { 34,18,46,30,33,17,45,29 },
-        { 10,58, 6,54, 9,57, 5,53 }, { 42,26,38,22,41,25,37,21 }
-    };
-    int threshold = bayer8[y & 7][x & 7];
-    return rgb888_to_565_with_threshold(r, g, b, threshold);
-}
-
-uint8_t frosted_glass_spatial_threshold(int x, int y) {
-    /* Coordinate-only noise: immutable between redraws and decodes. Unlike
-     * the Bayer matrix it does not concentrate high/low pixels on alternate
-     * scanlines or columns across the full-screen Player background. Keep
-     * the same quantization amplitude; removing dither would restore bands. */
-    uint32_t h = (uint32_t)x * 0x1f123bb5u ^ (uint32_t)y * 0x5f356495u;
-    h ^= h >> 16;
-    h *= 0x7feb352du;
-    h ^= h >> 15;
-    h *= 0x846ca68bu;
-    h ^= h >> 16;
-    return (uint8_t)(h >> 26);
-}
-
-uint16_t rgb888_to_565_spatial_dithered(int r, int g, int b, int x, int y) {
-    return rgb888_to_565_with_threshold(r, g, b, frosted_glass_spatial_threshold(x, y));
 }
 
 static uint8_t frosted_glass_bilerp_plane(const uint8_t * plane, int width, int height, uint32_t x_fp, uint32_t y_fp) {
@@ -112,15 +69,72 @@ static bool frosted_glass_blur_passes(uint8_t * plane, uint8_t * tmp, int width,
     return !frosted_glass_cancelled(cancel_cb, user_data);
 }
 
-uint8_t * frosted_glass_blur_rgb565_tinted_cancelable(const uint16_t * source,
-                                                     int source_width, int source_height,
-                                                     int out_width, int out_height,
-                                                     int blur_radius, int blur_passes,
-                                                     int darken_num, int darken_den,
-                                                     uint32_t tint_rgb, int tint_weight,
-                                                     bool mirror_y,
-                                                     frosted_glass_cancel_fn cancel_cb,
-                                                     void * user_data) {
+static void frosted_glass_color_tables(int lut[3][256], int overlay_lut[3][256],
+                                       int darken_num, int darken_den,
+                                       uint32_t tint_rgb, int tint_weight,
+                                       uint32_t overlay_rgb, int overlay_weight) {
+    const int tint[3] = { (int) (tint_rgb >> 16) & 0xFF, (int) (tint_rgb >> 8) & 0xFF, (int) tint_rgb & 0xFF };
+    for (int i = 0; i < 256; i++) {
+        int value = (int) ((int64_t) i * darken_num / darken_den);
+        if (value > 255) value = 255;
+        for (int c = 0; c < 3; c++)
+            lut[c][i] = tint_weight ? (value * (256 - tint_weight) + tint[c] * tint_weight) >> 8 : value;
+    }
+    const int overlay[3] = { (int) (overlay_rgb >> 16) & 0xFF,
+                             (int) (overlay_rgb >> 8) & 0xFF, (int) overlay_rgb & 0xFF };
+    if (overlay_weight) {
+        for (int c = 0; c < 3; c++) {
+            for (int i = 0; i < 256; i++)
+                overlay_lut[c][i] = (i * (256 - overlay_weight) + overlay[c] * overlay_weight) >> 8;
+        }
+    }
+}
+
+static bool frosted_glass_render_layers(const uint8_t * r, const uint8_t * g, const uint8_t * b,
+                                        int w, int h, int out_width, int out_height,
+                                        const uint32_t * x_fp_table,
+                                        const int lut[3][256], const int overlay_lut[3][256],
+                                        bool has_overlay, uint8_t * out_bytes,
+                                        frosted_glass_cancel_fn cancel_cb, void * user_data) {
+    size_t output_pixels = (size_t) out_width * (size_t) out_height;
+    uint16_t * out = (uint16_t *) out_bytes;
+    uint16_t * display = has_overlay ? out + output_pixels : NULL;
+    for (int y = 0; y < out_height; y++) {
+        if (frosted_glass_cancelled(cancel_cb, user_data)) return false;
+        if (y > 0 && y % 40 == 0) usleep(1000);
+        uint32_t y_fp = out_height > 1
+            ? (uint32_t) (((uint64_t) y * (h - 1) << 16) / (out_height - 1)) : 0;
+        uint16_t * row = out + (size_t) y * out_width;
+        for (int x = 0; x < out_width; x++) {
+            uint32_t x_fp = x_fp_table[x];
+            int rv = lut[0][frosted_glass_bilerp_plane(r, w, h, x_fp, y_fp)];
+            int gv = lut[1][frosted_glass_bilerp_plane(g, w, h, x_fp, y_fp)];
+            int bv = lut[2][frosted_glass_bilerp_plane(b, w, h, x_fp, y_fp)];
+            row[x] = rgb888_to_565_spatial_dithered(rv, gv, bv, x, y);
+            if (display) {
+                /* Extreme but valid ratios can narrow to negative int values;
+                 * match the dither helper's input clamp before indexing. */
+                int ri = rv < 0 ? 0 : rv > 255 ? 255 : rv;
+                int gi = gv < 0 ? 0 : gv > 255 ? 255 : gv;
+                int bi = bv < 0 ? 0 : bv > 255 ? 255 : bv;
+                display[(size_t) y * out_width + x] = rgb888_to_565_spatial_dithered(
+                    overlay_lut[0][ri], overlay_lut[1][gi], overlay_lut[2][bi], x, y);
+            }
+        }
+    }
+    return !frosted_glass_cancelled(cancel_cb, user_data);
+}
+
+uint8_t * frosted_glass_blur_rgb565_layers_cancelable(const uint16_t * source,
+                                                      int source_width, int source_height,
+                                                      int out_width, int out_height,
+                                                      int blur_radius, int blur_passes,
+                                                      int darken_num, int darken_den,
+                                                      uint32_t tint_rgb, int tint_weight,
+                                                      uint32_t overlay_rgb, int overlay_weight,
+                                                      bool mirror_y,
+                                                      frosted_glass_cancel_fn cancel_cb,
+                                                      void * user_data) {
     if (!source || source_width <= 0 || source_height <= 0 ||
         out_width <= 0 || out_height <= 0 ||
         source_width > FROSTED_MAX_IMAGE_DIMENSION || source_height > FROSTED_MAX_IMAGE_DIMENSION ||
@@ -139,6 +153,8 @@ uint8_t * frosted_glass_blur_rgb565_tinted_cancelable(const uint16_t * source,
     if (darken_den <= 0) darken_den = 1;
     if (tint_weight < 0) tint_weight = 0;
     if (tint_weight > 256) tint_weight = 256;
+    if (overlay_weight < 0) overlay_weight = 0;
+    if (overlay_weight > 256) overlay_weight = 256;
 
     const int w = FROSTED_RGB565_WORK_WIDTH;
     const int h = FROSTED_RGB565_WORK_HEIGHT;
@@ -280,7 +296,8 @@ uint8_t * frosted_glass_blur_rgb565_tinted_cancelable(const uint16_t * source,
     }
 
     size_t output_pixels = (size_t) out_width * (size_t) out_height;
-    uint8_t * out_bytes = malloc(output_pixels * 2);
+    size_t output_bytes = output_pixels * (overlay_weight ? 4u : 2u);
+    uint8_t * out_bytes = malloc(output_bytes);
     uint32_t * x_fp_table = malloc((size_t) out_width * sizeof(*x_fp_table));
     if (!out_bytes || !x_fp_table) {
         free(out_bytes);
@@ -305,33 +322,12 @@ uint8_t * frosted_glass_blur_rgb565_tinted_cancelable(const uint16_t * source,
     /* One table per channel: darken, then blend toward the tint before the
      * dither, so a tinted backdrop is quantized once like an untinted one. */
     int lut[3][256];
-    const int tint[3] = { (int) (tint_rgb >> 16) & 0xFF, (int) (tint_rgb >> 8) & 0xFF, (int) tint_rgb & 0xFF };
-    for (int i = 0; i < 256; i++) {
-        int value = (int) ((int64_t) i * darken_num / darken_den);
-        if (value > 255) value = 255;
-        for (int c = 0; c < 3; c++)
-            lut[c][i] = tint_weight ? (value * (256 - tint_weight) + tint[c] * tint_weight) >> 8 : value;
-    }
-    uint16_t * out = (uint16_t *) out_bytes;
-    for (int y = 0; y < out_height; y++) {
-        if (frosted_glass_cancelled(cancel_cb, user_data)) {
-            free(out_bytes); free(x_fp_table);
-            free(r); free(g); free(b); free(tmp);
-            return NULL;
-        }
-        if (y > 0 && y % 40 == 0) usleep(1000);
-        uint32_t y_fp = out_height > 1
-            ? (uint32_t) (((uint64_t) y * (h - 1) << 16) / (out_height - 1)) : 0;
-        uint16_t * row = out + (size_t) y * out_width;
-        for (int x = 0; x < out_width; x++) {
-            uint32_t x_fp = x_fp_table[x];
-            int rv = lut[0][frosted_glass_bilerp_plane(r, w, h, x_fp, y_fp)];
-            int gv = lut[1][frosted_glass_bilerp_plane(g, w, h, x_fp, y_fp)];
-            int bv = lut[2][frosted_glass_bilerp_plane(b, w, h, x_fp, y_fp)];
-            row[x] = rgb888_to_565_spatial_dithered(rv, gv, bv, x, y);
-        }
-    }
-    if (frosted_glass_cancelled(cancel_cb, user_data)) {
+    int overlay_lut[3][256];
+    frosted_glass_color_tables(lut, overlay_lut, darken_num, darken_den,
+                               tint_rgb, tint_weight, overlay_rgb, overlay_weight);
+    if (!frosted_glass_render_layers(r, g, b, w, h, out_width, out_height,
+                                    x_fp_table, lut, overlay_lut, overlay_weight != 0,
+                                    out_bytes, cancel_cb, user_data)) {
         free(out_bytes); free(x_fp_table);
         free(r); free(g); free(b); free(tmp);
         return NULL;
@@ -349,8 +345,8 @@ uint8_t * frosted_glass_blur_rgb565_cancelable(const uint16_t * source,
                                               bool mirror_y,
                                               frosted_glass_cancel_fn cancel_cb,
                                               void * user_data) {
-    return frosted_glass_blur_rgb565_tinted_cancelable(source, source_width, source_height,
-        out_width, out_height, blur_radius, blur_passes, darken_num, darken_den, 0, 0,
+    return frosted_glass_blur_rgb565_layers_cancelable(source, source_width, source_height,
+        out_width, out_height, blur_radius, blur_passes, darken_num, darken_den, 0, 0, 0, 0,
         mirror_y, cancel_cb, user_data);
 }
 

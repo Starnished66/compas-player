@@ -32,6 +32,18 @@ typedef struct {
     char album_action[PLAYER_LAYOUT_ACTION_MAX];
 } player_layout_interactions_t;
 
+typedef struct {
+    bool enabled;
+    bool base_fade;
+    int32_t top_start;
+    int32_t top_end;
+    int32_t bottom_start;
+    int32_t bottom_end;
+    uint8_t top_opa;
+    uint8_t bottom_opa;
+    uint32_t color;
+} player_layout_scrim_t;
+
 typedef void (*player_layout_action_handler_t)(const char * owner, const char * action);
 
 typedef enum {
@@ -126,6 +138,8 @@ bool player_layouts_canonical_id(const char * id, char * out, size_t size);
 /* Interaction metadata for the currently created layout. Defaults are
  * lyrics enabled and library navigation for artist/album. */
 const player_layout_interactions_t * player_layouts_get_interactions(void);
+/* Scrim settings for the currently created XML layout; disabled by default. */
+const player_layout_scrim_t * player_layouts_get_scrim(void);
 void player_layouts_set_action_handler(player_layout_action_handler_t handler);
 /* Associates a plugin owner with a session XML layout. */
 bool player_layouts_set_plugin_owner(const char * layout_id, const char * owner);

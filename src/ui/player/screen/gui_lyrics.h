@@ -12,6 +12,8 @@ lv_obj_t * gui_lyrics_get_screen(void);
 /* True only while fullscreen lyrics or an embedded lyrics pane is visible
  * on the active screen. */
 bool gui_lyrics_is_visible(void);
+/* Includes released scroll momentum, rebound, and automatic line following. */
+bool gui_lyrics_is_scrolling(void);
 
 void gui_lyrics_poll_load(void);
 void gui_lyrics_poll_backdrop(void);

@@ -66,6 +66,8 @@ bool player_inline_lyrics_is_animating(void);
 void player_inline_lyrics_cancel_timer(void);
 void player_inline_lyrics_generated_release(bool keep_backdrop);
 void player_inline_lyrics_invalidate_cover_source(void);
+/* True when a lyrics open or close timeline animates the object. */
+bool player_inline_lyrics_animates_obj(lv_obj_t * obj);
 void player_inline_lyrics_release_cache_memory(void);
 const void * player_inline_lyrics_source_for_scaling(const void * image_source);
 void player_inline_lyrics_register_perf_display_events(void);

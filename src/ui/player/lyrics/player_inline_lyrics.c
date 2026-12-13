@@ -157,7 +157,13 @@ static void player_timeline_cover_snapshot_restore(void) {
         lv_image_set_antialias(cover_img, player_timeline_cover_antialias);
         player_timeline_cover_antialias_saved = false;
     }
+    player_cover_fade_refresh(cover_card);
     player_timeline_cover_internal = was_internal;
+}
+
+bool player_inline_lyrics_animates_obj(lv_obj_t * obj) {
+    return player_layouts_timeline_has_animation_for_obj(player_timeline_lyrics_open, obj) ||
+           player_layouts_timeline_has_animation_for_obj(player_timeline_lyrics_close, obj);
 }
 
 void player_inline_lyrics_invalidate_cover_source(void) {

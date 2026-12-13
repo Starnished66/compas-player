@@ -230,7 +230,9 @@ static bool plugin_parse_lock_screen_options(lua_State * L, int options_index,
         *error_out = "missing mode";
         return false;
     }
-    if (strcmp(mode_str, "album_art") == 0) {
+    if (strcmp(mode_str, "off") == 0) {
+        opts->mode = LOCK_SCREEN_MODE_OFF;
+    } else if (strcmp(mode_str, "album_art") == 0) {
         opts->mode = LOCK_SCREEN_MODE_ALBUM_ART;
     } else if (strcmp(mode_str, "image") == 0) {
         opts->mode = LOCK_SCREEN_MODE_IMAGE;
@@ -238,7 +240,7 @@ static bool plugin_parse_lock_screen_options(lua_State * L, int options_index,
         opts->mode = LOCK_SCREEN_MODE_CLOCK;
     } else {
         lua_pop(L, 1);
-        *error_out = "invalid mode (expected 'album_art', 'image', or 'clock')";
+        *error_out = "invalid mode (expected 'off', 'album_art', 'image', or 'clock')";
         return false;
     }
     lua_pop(L, 1);

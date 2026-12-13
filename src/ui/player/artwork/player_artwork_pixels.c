@@ -74,15 +74,11 @@ bool player_cover_accent_from_rgb565(const uint16_t * px, int edge, uint32_t * o
     return cover_accent_pass(px, edge, 25, 25, 400, out_rgb) || cover_accent_pass(px, edge, 10, 10, 40, out_rgb);
 }
 
-uint8_t * compute_reflection_bytes(const uint8_t * cover_bytes, int edge, int blur_radius, int blur_passes, int darken_num, int darken_den) {
-    return player_compute_reflection_bytes_cancelable(cover_bytes, edge, blur_radius, blur_passes,
-                                                      darken_num, darken_den, 0, 0, NULL, NULL);
-}
-
 uint8_t * player_compute_reflection_bytes_cancelable(const uint8_t * cover_bytes, int edge,
                                                     int blur_radius, int blur_passes,
                                                     int darken_num, int darken_den,
                                                     uint32_t tint_rgb, int tint_weight,
+                                                    uint32_t overlay_rgb, int overlay_weight,
                                                     frosted_glass_cancel_fn cancel_cb,
                                                     void * user_data) {
     if (darken_den <= 0) darken_den = 1;
@@ -92,11 +88,12 @@ uint8_t * player_compute_reflection_bytes_cancelable(const uint8_t * cover_bytes
 
     /* Preserve the historical reflection dimensions, center crop, blur,
      * darkening, spatial dither, and unmirrored source pixel orientation. */
-    return frosted_glass_blur_rgb565_tinted_cancelable((const uint16_t *) cover_bytes,
+    return frosted_glass_blur_rgb565_layers_cancelable((const uint16_t *) cover_bytes,
                                                        edge, edge,
                                                        BOARD_SCREEN_WIDTH, BOARD_SCREEN_HEIGHT,
                                                        blur_radius, blur_passes,
                                                        darken_num, darken_den,
-                                                       tint_rgb, tint_weight, false,
+                                                       tint_rgb, tint_weight,
+                                                       overlay_rgb, overlay_weight, false,
                                                        cancel_cb, user_data);
 }

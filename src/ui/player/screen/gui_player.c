@@ -42,6 +42,7 @@
 #include "../queue/player_queue_resume.h"
 #include "gui_lyrics.h"
 #include "../../effects/frosted_glass.h"
+#include "../../effects/dithered_gradient.h"
 #include "../layout/player_layout.h"
 #include "../layout/player_layouts.h"
 #include "../layout/layout_crash_guard.h"
@@ -581,8 +582,10 @@ static void player_style_named_extras(lv_obj_t * obj) {
             lv_obj_set_style_bg_opa(child, LV_OPA_TRANSP, 0);
             lv_obj_set_style_image_recolor_opa(child, LV_OPA_COVER, 0);
         }
-        else if (name && strcmp(name, "accent_background") == 0 && lv_obj_check_type(child, &lv_obj_class))
+        else if (name && strcmp(name, "accent_background") == 0 && lv_obj_check_type(child, &lv_obj_class)) {
             lv_obj_add_style(child, gui_theme_accent_style(), 0);
+            dithered_gradient_attach(child, player_artwork_cache_idle);
+        }
         else if (name && strncmp(name, "glyph_", 6) == 0 && lv_obj_check_type(child, &lv_image_class))
             lv_obj_add_style(child, gui_player_backdrop_icon_style(), 0);
         else if (name && strncmp(name, "caption_", 8) == 0 && lv_obj_check_type(child, &lv_label_class))
@@ -1230,7 +1233,7 @@ static bool player_bind_widgets(lv_obj_t * scr) {
     lv_obj_update_layout(scr);
     if (r.cover_fade) {
         lv_color_t fade_color = lv_obj_get_style_bg_color(player_layout_root, LV_PART_MAIN);
-        if (!player_cover_fade_attach(r.cover_fade, fade_color)) {
+        if (!player_cover_fade_attach(r.cover_fade, fade_color, player_layouts_get_scrim())) {
             /* If the mask cannot be allocated, preserve metadata contrast. */
             lv_obj_set_style_bg_color(r.cover_fade, fade_color, 0);
             lv_obj_set_style_bg_opa(r.cover_fade, LV_OPA_60, 0);
@@ -1258,6 +1261,10 @@ static bool player_bind_widgets(lv_obj_t * scr) {
     player_bind_rating(&r);
     player_bind_transport_hits(scr, &r);
     player_bind_lyrics_pane(scr, &r, &inline_view);
+    player_cover_fade_bind(r.cover_card, r.cover_img,
+        player_inline_lyrics_animates_obj(r.cover_img) || player_inline_lyrics_animates_obj(r.cover_fade) ||
+        (r.cover_fade && lv_obj_get_child_count(r.cover_fade) &&
+         player_inline_lyrics_animates_obj(lv_obj_get_child(r.cover_fade, 0))));
 
     finalize_screen_navigation(scr);
     lv_obj_add_event_cb(scr, player_inline_lyrics_screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);

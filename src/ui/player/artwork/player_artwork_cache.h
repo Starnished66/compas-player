@@ -25,9 +25,11 @@ typedef struct {
     int darken_den;
     uint32_t tint_rgb;
     int tint_weight;
+    uint32_t overlay_rgb;
+    int overlay_weight;
 } player_frost_params_t;
 #define REFLECTION_WIDTH BOARD_SCREEN_WIDTH
-/* compute_reflection_bytes() keeps the existing 60x100 bounded work image
+/* player_compute_reflection_bytes_cancelable() keeps the existing 60x100 bounded work image
  * and delegates its crop/blur/upscale pipeline to frosted_glass.c. */
 #define REFLECTION_BLUR_RADIUS 5
 #define REFLECTION_BLUR_PASSES 3

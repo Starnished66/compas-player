@@ -84,6 +84,7 @@ static player_layout_interactions_t active_interactions = {
     .artist_action = "library",
     .album_action = "library",
 };
+static player_layout_scrim_t active_scrim;
 static player_layout_action_handler_t action_handler;
 static lv_obj_t * active_root;
 static char active_owner[PLAYER_LAYOUT_ACTION_MAX];
@@ -538,10 +539,15 @@ static void reset_interactions(void) {
     };
 }
 
+static void reset_scrim(void) {
+    active_scrim = (player_layout_scrim_t){ .color = 0x000000 };
+}
+
 static void invalidate_active_layout(void) {
     active_root = NULL;
     active_owner[0] = '\0';
     reset_interactions();
+    reset_scrim();
 }
 
 static bool action_name_is_valid(const char * action, bool allow_builtin) {
@@ -556,8 +562,72 @@ static bool action_name_is_valid(const char * action, bool allow_builtin) {
     return true;
 }
 
+static bool parse_scrim_integer(const char * text, long min, long max, int base, long * value) {
+    if (!text || !text[0]) return false;
+    char * end;
+    errno = 0;
+    long parsed = strtol(text, &end, base);
+    if (errno || end == text || *end || parsed < min || parsed > max) return false;
+    *value = parsed;
+    return true;
+}
+
+static bool parse_scrim_edge(const char * start, const char * end, const char * opacity,
+                             bool require_start, int32_t * out_start, int32_t * out_end,
+                             uint8_t * out_opacity) {
+    *out_start = 0;
+    *out_end = 0;
+    *out_opacity = 0;
+    if (!start && !end && !opacity) return true;
+    if (!end || (require_start && !start)) return false;
+
+    long parsed_end, parsed_start = 0, parsed_opacity = 255;
+    if (!parse_scrim_integer(end, 1, 1024, 10, &parsed_end)) return false;
+    if (start && !parse_scrim_integer(start, 0, 1024, 10, &parsed_start)) return false;
+    if (parsed_start >= parsed_end) return false;
+    if (opacity && !parse_scrim_integer(opacity, 0, 255, 10, &parsed_opacity)) return false;
+    *out_start = (int32_t)parsed_start;
+    *out_end = (int32_t)parsed_end;
+    *out_opacity = (uint8_t)parsed_opacity;
+    return true;
+}
+
+static bool parse_scrim_constants(lv_xml_component_scope_t * scope) {
+    const char * top_start = lv_xml_get_const(scope, "compas_scrim_top_start");
+    const char * top_end = lv_xml_get_const(scope, "compas_scrim_top_end");
+    const char * top_opa = lv_xml_get_const(scope, "compas_scrim_top_opa");
+    const char * bottom_start = lv_xml_get_const(scope, "compas_scrim_bottom_start");
+    const char * bottom_end = lv_xml_get_const(scope, "compas_scrim_bottom_end");
+    const char * bottom_opa = lv_xml_get_const(scope, "compas_scrim_bottom_opa");
+    const char * color = lv_xml_get_const(scope, "compas_scrim_color");
+    const char * base_fade = lv_xml_get_const(scope, "compas_scrim_base_fade");
+    bool declared = top_start || top_end || top_opa || bottom_start || bottom_end || bottom_opa || color || base_fade;
+    reset_scrim();
+    if (!declared) return true;
+
+    active_scrim.enabled = true;
+    if (!parse_scrim_edge(top_start, top_end, top_opa, false,
+                          &active_scrim.top_start, &active_scrim.top_end, &active_scrim.top_opa) ||
+        !parse_scrim_edge(bottom_start, bottom_end, bottom_opa, true,
+                          &active_scrim.bottom_start, &active_scrim.bottom_end, &active_scrim.bottom_opa)) return false;
+    long value;
+    if (color) {
+        if (!parse_scrim_integer(color, 0, 0xFFFFFF, 0, &value)) return false;
+        active_scrim.color = (uint32_t)value;
+    }
+    if (base_fade) {
+        if (strcmp(base_fade, "true") == 0) active_scrim.base_fade = true;
+        else if (strcmp(base_fade, "false") != 0) return false;
+    }
+    return true;
+}
+
 const player_layout_interactions_t * player_layouts_get_interactions(void) {
     return &active_interactions;
+}
+
+const player_layout_scrim_t * player_layouts_get_scrim(void) {
+    return &active_scrim;
 }
 
 void player_layouts_set_action_handler(player_layout_action_handler_t handler) {
@@ -1469,6 +1539,7 @@ static lv_obj_t * create_xml_layout(const char * entry_path, lv_obj_t * parent) 
     }
     if ((artist && !action_name_is_valid(artist, true)) || (album && !action_name_is_valid(album, true)))
         goto invalid_interactions;
+    if (!parse_scrim_constants(scope)) goto invalid_interactions;
     if (artist) snprintf(active_interactions.artist_action, sizeof(active_interactions.artist_action), "%s", artist);
     if (album) snprintf(active_interactions.album_action, sizeof(active_interactions.album_action), "%s", album);
     register_layout_folder_images(scope, entry_path);
@@ -1493,7 +1564,7 @@ static lv_obj_t * create_xml_layout(const char * entry_path, lv_obj_t * parent) 
     return root;
 
 invalid_interactions:
-    fprintf(stderr, "Warning: player layout: %s has invalid interaction constants\n", path);
+    fprintf(stderr, "Warning: player layout: %s has invalid interaction or scrim constants\n", path);
     player_layouts_release();
     return NULL;
 }

@@ -1,8 +1,10 @@
 #include "player_cover.h"
+#include "player_cover_fade.h"
 #include "player_backdrop.h"
 #include "player_artwork_cache.h"
 #include "player_artwork_jobs.h"
 #include "player_artwork_pixels.h"
+#include "../../../core/ui/display/rgb565_image.h"
 #include "player_lyrics_backdrop.h"
 #include "../screen/gui_player_internal.h"
 #include "../screen/gui_player.h"
@@ -102,6 +104,8 @@ static void service_reflection_refresh(void) {
         .darken_den = params.darken_den,
         .tint_rgb = params.tint_rgb,
         .tint_weight = params.tint_weight,
+        .overlay_rgb = params.overlay_rgb,
+        .overlay_weight = params.overlay_weight,
     };
     if (player_artwork_jobs_try_submit_reflection(request)) {
         reflection_refresh_pending = false;
@@ -124,6 +128,8 @@ void cover_decode_request_snapshot_frost(cover_decode_request_t * req) {
     req->darken_den = p.darken_den;
     req->tint_rgb = p.tint_rgb;
     req->tint_weight = p.tint_weight;
+    req->overlay_rgb = p.overlay_rgb;
+    req->overlay_weight = p.overlay_weight;
 }
 void gui_player_invalidate_cover_negatives(void) {
     player_artwork_jobs_invalidate_negatives();
@@ -234,23 +240,32 @@ void fit_cover_img_to_card(void) {
 }
 
 void player_cover_size_changed_cb(lv_event_t * e) {
-    (void) e;
     fit_cover_img_to_card();
+    player_cover_fade_refresh(lv_event_get_target(e));
 }
 
-static bool player_artwork_cache_idle(void) {
+/* The picture under the card's fade changed: let the fade follow it. */
+static void player_cover_fade_follow(void) {
+    if (cover_card && cover_img) player_cover_fade_refresh(cover_card);
+}
+
+bool player_artwork_cache_idle(void) {
     /* Source pixels are immutable. Unrelated scrolling labels may continue;
      * foreground gestures and artwork/layout changes defer construction. */
+    /* Do not publish cache work before wake permits a visible redraw. */
     bool idle = gui_player_get_screen() && lv_display_get_screen_active(NULL) == gui_player_get_screen() &&
-        backlight_screen_is_on() && !player_artwork_jobs_active() &&
+        backlight_screen_is_visible() && lv_display_is_invalidation_enabled(NULL) &&
+        !player_artwork_jobs_active() &&
         !gui_navigation_transition_in_progress() && !gui_player_lyrics_animation_in_progress() &&
+        !gui_lyrics_is_scrolling() &&
         !gui_shell_boot_prompt_blocked() && !gui_player_boot_prompt_blocked() &&
         gui_popup_visible_count() == 0 && !gui_notifications_toast_visible() &&
         (!cover_img || !lv_anim_get(cover_img, NULL)) &&
         (!cover_card || !lv_anim_get(cover_card, NULL)) &&
         lv_display_get_inactive_time(NULL) >= 350;
     for (lv_indev_t * input = lv_indev_get_next(NULL); idle && input; input = lv_indev_get_next(input))
-        if (lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED) idle = false;
+        if (lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED ||
+            lv_indev_get_scroll_obj(input)) idle = false;
     return idle;
 }
 
@@ -295,17 +310,11 @@ static void apply_decoded_cover_pixels(uint16_t * pixels, int edge, int for_inde
     current_cover_generation++;
     current_cover_for_index = for_index;
     current_cover_file = *file;
-    memset(&current_cover_dsc, 0, sizeof(current_cover_dsc));
-    current_cover_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
-    current_cover_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+    rgb565_image_descriptor_init(&current_cover_dsc, current_cover_bytes, edge, edge);
     current_cover_dsc.header.flags |= LV_IMAGE_FLAGS_USER3;
-    current_cover_dsc.header.w = edge;
-    current_cover_dsc.header.h = edge;
-    current_cover_dsc.header.stride = edge * 2;
-    current_cover_dsc.data = current_cover_bytes;
-    current_cover_dsc.data_size = (uint32_t) edge * edge * 2;
     if (cover_img) lv_image_set_src(cover_img, &current_cover_dsc);
     fit_cover_img_to_card();
+    player_cover_fade_follow();
     player_lyrics_backdrop_invalidate();
     gui_shell_refresh_quick_drawer_cover();
     gui_lock_screen_refresh(true);
@@ -389,7 +398,8 @@ void poll_cover_decode(void) {
              (!current_cover_file.valid || cover_file_id_same(&cover_result.file, &current_cover_file))) && !live.flat &&
             live.blur_radius == cover_result.blur_radius && live.blur_passes == cover_result.blur_passes &&
             live.darken_num == cover_result.darken_num && live.darken_den == cover_result.darken_den &&
-            live.tint_rgb == cover_result.tint_rgb && live.tint_weight == cover_result.tint_weight;
+            live.tint_rgb == cover_result.tint_rgb && live.tint_weight == cover_result.tint_weight &&
+            live.overlay_rgb == cover_result.overlay_rgb && live.overlay_weight == cover_result.overlay_weight;
         free(cover_result.pixels);
         if (current && cover_result.ok && cover_result.reflection) {
             player_backdrop_adopt_reflection(cover_result.reflection, &live, cover_result.reflection_epoch);
@@ -446,6 +456,7 @@ void poll_cover_decode(void) {
         current_cover_dsc.data = NULL;
         current_cover_dsc.data_size = 0;
         fit_cover_img_to_card();
+        player_cover_fade_follow();
         player_lyrics_backdrop_invalidate();
         /* No in-memory raw bitmap to reflect for the static placeholder
          * cover. Apply a configured flat color if set (it needs no cover
@@ -499,7 +510,9 @@ void poll_cover_decode(void) {
                    live_params.darken_num != cover_result.darken_num ||
                    live_params.darken_den != cover_result.darken_den ||
                    live_params.tint_rgb != cover_result.tint_rgb ||
-                   live_params.tint_weight != cover_result.tint_weight));
+                   live_params.tint_weight != cover_result.tint_weight ||
+                   live_params.overlay_rgb != cover_result.overlay_rgb ||
+                   live_params.overlay_weight != cover_result.overlay_weight));
 
         if (snapshot_is_stale) {
             /* Discard the worker's outdated result; the live refresh path
@@ -660,5 +673,6 @@ void player_cover_show_retained(void) {
     if (current_cover_bytes && current_cover_dsc.data && cover_img) {
         lv_image_set_src(cover_img, &current_cover_dsc);
         fit_cover_img_to_card();
+        player_cover_fade_follow();
     }
 }

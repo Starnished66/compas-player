@@ -14,12 +14,6 @@ extern "C" {
 
 void box_blur_1d(const uint8_t * src, uint8_t * dst, int length, int stride, int radius);
 
-uint16_t rgb888_to_565_dithered(int r, int g, int b, int x, int y);
-/* Non-periodic, coordinate-stable variant for full-screen frosted artwork. */
-uint16_t rgb888_to_565_spatial_dithered(int r, int g, int b, int x, int y);
-/* Coordinate-stable 0..63 noise shared by color and alpha dithering. */
-uint8_t frosted_glass_spatial_threshold(int x, int y);
-
 /* Full pipeline: snapshot source_screen, downsample into a work_width x
  * work_height buffer, run a separable box blur (blur_radius, blur_passes)
  * per RGB channel, then bilinear-upscale to out_width x out_height,
@@ -63,16 +57,20 @@ uint8_t * frosted_glass_blur_rgb565_cancelable(const uint16_t * source,
                                                void * user_data);
 
 /* As above, then blends every output pixel toward tint_rgb by
- * tint_weight/256 before dithering. A zero weight is the plain variant. */
-uint8_t * frosted_glass_blur_rgb565_tinted_cancelable(const uint16_t * source,
-                                                     int source_width, int source_height,
-                                                     int out_width, int out_height,
-                                                     int blur_radius, int blur_passes,
-                                                     int darken_num, int darken_den,
-                                                     uint32_t tint_rgb, int tint_weight,
-                                                     bool mirror_y,
-                                                     frosted_glass_cancel_fn cancel_cb,
-                                                     void * user_data);
+ * tint_weight/256 before dithering (zero weight: no tint). With a nonzero
+ * overlay_weight a second RGB565 plane follows the base plane, with the
+ * overlay also blended in before dithering; otherwise only the base plane
+ * is allocated. */
+uint8_t * frosted_glass_blur_rgb565_layers_cancelable(const uint16_t * source,
+                                                      int source_width, int source_height,
+                                                      int out_width, int out_height,
+                                                      int blur_radius, int blur_passes,
+                                                      int darken_num, int darken_den,
+                                                      uint32_t tint_rgb, int tint_weight,
+                                                      uint32_t overlay_rgb, int overlay_weight,
+                                                      bool mirror_y,
+                                                      frosted_glass_cancel_fn cancel_cb,
+                                                      void * user_data);
 
 #ifdef __cplusplus
 }
