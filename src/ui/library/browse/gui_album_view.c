@@ -226,6 +226,10 @@ void gui_album_view_build(gui_album_view_t * v, lv_obj_t * list, const gui_album
     lv_obj_set_style_pad_hor(v->root, PAGE_CONTENT_INSET, 0);
     lv_obj_set_style_pad_row(v->root, gap, 0);
     lv_obj_set_style_pad_bottom(v->root, BOARD_SCALE_PX(8), 0);
+    /* A compact list puts its header in a non-scrolling container and adds the air above it itself;
+     * a plain song list scrolls and starts flush, so the header brings its own. */
+    if (lv_obj_has_flag(list, LV_OBJ_FLAG_SCROLLABLE))
+        lv_obj_set_style_pad_top(v->root, PAGE_CONTENT_INSET, 0);
     lv_obj_set_flex_flow(v->root, LV_FLEX_FLOW_COLUMN);
 
     lv_obj_t * top = plain(v->root);
