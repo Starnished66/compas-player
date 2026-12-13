@@ -470,14 +470,14 @@ static void artist_songs_poll(lv_timer_t * timer) {
         return;
     }
     bool wanted = !job->left && !atomic_load_explicit(&job->cancel, memory_order_relaxed) && job->entries &&
-                  !library_scan_blocks_browsing() &&
+                  !library_rescan_active &&
                   job->catalog_generation == tagcache_generation();
     landing_verdict_t verdict = wanted ? landing_verdict(job->origin, &job->landing_waiting, &job->landing_since)
                                        : LANDING_DROP;
     /* Playback is not a navigation: a Play or Shuffle the user asked for plays when its songs are
      * in, whatever the landing rules say about pushing the page (a held finger, a menu, another
      * screen). Only a changed catalog or a failed read ends it. */
-    bool play_only = job->autoplay && verdict != LANDING_PUSH && job->entries && !library_scan_blocks_browsing() &&
+    bool play_only = job->autoplay && verdict != LANDING_PUSH && job->entries && !library_rescan_active &&
                      !atomic_load_explicit(&job->cancel, memory_order_relaxed) &&
                      job->catalog_generation == tagcache_generation();
     if (play_only) verdict = LANDING_DROP;
@@ -611,7 +611,7 @@ static bool artist_songs_take_prepared(const char * name, metadata_db_group_kind
     artist_songs_request_t * job = artist_songs_job;
     if (!job || !atomic_load_explicit(&job->done, memory_order_acquire) ||
         atomic_load_explicit(&job->cancel, memory_order_relaxed) || job->left || !job->entries ||
-        job->catalog_generation != tagcache_generation() || library_scan_blocks_browsing() || job->kind != kind ||
+        job->catalog_generation != tagcache_generation() || library_rescan_active || job->kind != kind ||
         job->album_sort != effective_group_album_sort(kind) || strcmp(job->name, name) != 0)
         return false;
     pthread_join(artist_songs_thread, NULL); /* finished: returns at once */
@@ -642,7 +642,7 @@ static bool artist_songs_adopt_running(const char * name, metadata_db_group_kind
          job->album_sort == effective_group_album_sort(kind)) ||
         atomic_load_explicit(&job->cancel, memory_order_relaxed) || job->left ||
         job->origin != lv_screen_active() || job->catalog_generation != tagcache_generation() ||
-        library_scan_blocks_browsing() || job->kind != kind || strcmp(job->name, name) != 0)
+        library_rescan_active || job->kind != kind || strcmp(job->name, name) != 0)
         return false;
     /* A read the user started with a Songs tap keeps its page: the tap still shows it. */
     bool keep_page = job->autoplay ? job->push_page : !job->prefetch;
@@ -659,7 +659,7 @@ static bool artist_songs_adopt_running(const char * name, metadata_db_group_kind
 static void artist_songs_press_notice_cb(lv_timer_t * timer) {
     (void) timer; /* one shot: LVGL deletes it after this call */
     artist_songs_press_timer = NULL;
-    if (library_scan_blocks_browsing() || artist_songs_job || artist_songs_pending.set) return;
+    if (library_rescan_active || artist_songs_job || artist_songs_pending.set) return;
     (void) artist_songs_start(true);
 }
 
@@ -672,7 +672,7 @@ static void artist_page_songs_press_cb(bool pressed) {
         }
         return;
     }
-    if (library_scan_blocks_browsing() || artist_songs_job || artist_songs_pending.set) return;
+    if (library_rescan_active || artist_songs_job || artist_songs_pending.set) return;
     /* After the pressed highlight has been drawn, not before it. */
     artist_songs_press_timer = lv_timer_create(artist_songs_press_notice_cb, 24, NULL);
     if (artist_songs_press_timer) lv_timer_set_repeat_count(artist_songs_press_timer, 1);
@@ -710,7 +710,7 @@ static bool artist_albums_show_all_songs(void) {
 }
 
 void artist_album_row_click_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     /* The albums start at index 0; All Songs lives in the page header. */
     int group_index = index;
     if (group_index < 0 || group_index >= artist_albums_group_count) return;
@@ -724,7 +724,7 @@ void artist_album_row_click_cb(int index) {
 void artist_album_row_press_cb(int index, bool pressed) {
     press_resolved_clear();
     if (!pressed) { album_prefetch_cancel(); return; }
-    if (library_scan_blocks_browsing() || index < 0 || index >= artist_albums_group_count) return;
+    if (library_rescan_active || index < 0 || index >= artist_albums_group_count) return;
     group_row_t group;
     if (metadata_db_get_albums_for_group_sorted(artist_albums_current_kind, artist_albums_current_name,
                                                 effective_group_album_sort(artist_albums_current_kind), index, 1, &group) != 1) return;
@@ -742,7 +742,7 @@ static void collection_menu_backdrop_cb(lv_event_t * e) {
 }
 
 static void show_collection_menu(bool album) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     lv_obj_t * popup = album ? album_collection_menu_popup : collection_menu_popup;
     lv_obj_t * backdrop = album ? album_collection_menu_backdrop : collection_menu_backdrop;
     if (!popup || !backdrop) return;
@@ -825,13 +825,13 @@ static void collection_play_requested(play_mode_t mode) {
 }
 
 static void collection_play_shuffled_cb(lv_event_t * e) {
-    if (library_scan_blocks_browsing() || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     hide_collection_menu();
     collection_play_requested(PLAY_MODE_SHUFFLE);
 }
 
 static void collection_play_sequential_cb(lv_event_t * e) {
-    if (library_scan_blocks_browsing() || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     hide_collection_menu();
     collection_play_requested(PLAY_MODE_SEQUENTIAL);
 }
@@ -854,7 +854,7 @@ static bool collection_song_at(int offset, song_row_t * song) {
 }
 
 static void collection_add_random_cb(lv_event_t * e) {
-    if (library_scan_blocks_browsing() || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     hide_collection_menu();
     if (collection_menu_song_count <= 0) return;
     song_row_t song;
@@ -881,23 +881,19 @@ static void collection_with_album_paths(void (*use)(const char * const * paths, 
 }
 
 static void collection_add_album_cb(lv_event_t * e) {
-    if (library_scan_blocks_browsing() || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     hide_collection_menu();
     collection_with_album_paths(gui_player_queue_add_many);
 }
 
 static void collection_add_album_playlist_cb(lv_event_t * e) {
-    if (library_scan_blocks_browsing() || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     hide_collection_menu();
     collection_with_album_paths(gui_playlists_open_for_paths);
 }
 
 static void collection_refresh_metadata_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if (library_rescan_active) {
-        show_info_toast(TR("Library is busy"));
-        return;
-    }
+    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     hide_collection_menu();
     if (collection_menu_is_album)
         start_library_metadata_refresh_album(collection_menu_name, collection_menu_album_artist);
@@ -906,11 +902,8 @@ static void collection_refresh_metadata_cb(lv_event_t * e) {
 }
 
 static void collection_reload_cover_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED || !collection_menu_is_album) return;
-    if (library_rescan_active) {
-        show_info_toast(TR("Library is busy"));
+    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED || !collection_menu_is_album)
         return;
-    }
     hide_collection_menu();
     start_library_cover_reload_album(collection_menu_name, collection_menu_album_artist);
 }
@@ -951,12 +944,12 @@ static void open_artist_collection_menu_at(metadata_db_group_kind_t kind,
 }
 
 void artist_collection_long_press_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     open_artist_collection_menu_at(METADATA_DB_GROUP_ARTIST, SEARCH_BINDING_ARTISTS, index);
 }
 
 void album_artist_collection_long_press_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     open_artist_collection_menu_at(METADATA_DB_GROUP_ALBUM_ARTIST, SEARCH_BINDING_ALBUM_ARTIST, index);
 }
 
@@ -969,17 +962,17 @@ static void open_album_collection_menu_at(int index) {
 /* The long-press menu of an album by identity (Cover Flow); nothing if it is gone. */
 void gui_library_open_album_menu(const char * name, const char * album_artist) {
     group_row_t group;
-    if (library_scan_blocks_browsing() || !metadata_db_resolve_album_group(name, album_artist, &group)) return;
+    if (library_rescan_active || !metadata_db_resolve_album_group(name, album_artist, &group)) return;
     open_album_collection_menu(&group, NULL);
 }
 
 void album_row_long_press_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     open_album_collection_menu_at(index);
 }
 
 static void artist_album_more_click_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     int group_index = index;
     group_row_t group;
     if (group_index >= 0 && group_index < artist_albums_group_count &&
@@ -992,7 +985,7 @@ static void artist_album_more_click_cb(int index) {
 /* Play and Shuffle: what the old "All songs" row's list would play, started
  * straight away without leaving the page, like the album page's buttons. */
 static void artist_page_play(play_mode_t mode) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     /* The songs the page's own read already prepared, or is still reading, are taken over instead
      * of collected again on the UI thread. */
     group_song_entry_t * prepared;
@@ -1042,12 +1035,12 @@ static void artist_page_play(play_mode_t mode) {
 static void artist_page_play_cb(void) { artist_page_play(PLAY_MODE_SEQUENTIAL); }
 static void artist_page_shuffle_cb(void) { artist_page_play(PLAY_MODE_SHUFFLE); }
 static void artist_page_songs_cb(void) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     (void) artist_albums_show_all_songs();
 }
 /* Long press on the Songs row: the artist menu the old row's more button opened. */
 static void artist_page_menu_cb(void) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     int64_t offset = metadata_db_get_group_offset(artist_albums_current_kind, artist_albums_current_name, NULL);
     group_row_t group;
     if (offset < 0 || metadata_db_get_groups_page(artist_albums_current_kind, (int) offset, 1, &group) != 1) return;
@@ -1063,7 +1056,7 @@ static void collection_rating_changed(int stars, void *data) {
 }
 
 static void collection_rate_album_cb(lv_event_t *e) {
-    if (library_scan_blocks_browsing() || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (library_rescan_active || lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     snprintf(rating_menu_artist, sizeof(rating_menu_artist), "%s", collection_menu_album_artist);
     snprintf(rating_menu_album, sizeof(rating_menu_album), "%s", collection_menu_name);
     hide_collection_menu();

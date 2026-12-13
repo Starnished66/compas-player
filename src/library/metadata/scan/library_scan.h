@@ -58,7 +58,6 @@ typedef struct {
     int done;
     int walk_items;
     int phase;
-    bool background_save_allowed; /* Only an actual commit of a healthy library. */
 } library_scan_progress_t;
 
 /* Prepare the single in-flight job before creating its worker thread. */

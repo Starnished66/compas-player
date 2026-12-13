@@ -98,7 +98,7 @@ static bool all_songs_resolve_path_at(int display_index, char * out, size_t out_
 }
 
 static void all_songs_row_click_cb(int display_index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     if (!library_search_showing_results(SEARCH_BINDING_ALL_SONGS) && all_songs_rating_active()) {
         int pos;
         if (all_songs_rating_rank_at(display_index, &pos) >= 0) all_songs_rating_play(pos);
@@ -117,7 +117,7 @@ static void all_songs_row_click_cb(int display_index) {
 }
 
 static void all_songs_row_long_press_cb(int display_index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     display_index = all_songs_song_index(display_index);
     if (display_index < 0) return;
     char path[600];
@@ -200,7 +200,7 @@ static int recently_added_song_index(int display_index) {
 }
 
 static void recently_added_row_click_cb(int display_index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     display_index = recently_added_song_index(display_index);
     if (display_index < 0) return;
     /* on_file_selected_lazy_recently_added() builds the queue lazily,
@@ -213,7 +213,7 @@ static void recently_added_row_click_cb(int display_index) {
 }
 
 static void recently_added_row_long_press_cb(int display_index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     display_index = recently_added_song_index(display_index);
     if (display_index < 0) return;
     char path[600];
@@ -240,7 +240,7 @@ void all_songs_tile_cb(lv_event_t * e) {
 
 /* All Songs / Recently Added: the same two starts over the whole library. */
 static void songs_bar_start(lv_event_t * e, int source, bool shuffle) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED || library_scan_blocks_browsing()) return;
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED || library_rescan_active) return;
     gui_player_seed_selection_song(NULL, NULL);
     playlist_start_source = source;
     playlist_start_selected(shuffle);
@@ -336,14 +336,14 @@ void press_resolved_clear(void) { press_resolved.valid = false; }
 /* True and `out` filled when the press of this very row resolved it a moment ago. */
 bool press_resolved_take(int source, int index, group_row_t * out) {
     bool ok = press_resolved.valid && press_resolved.source == source && press_resolved.index == index &&
-              lv_tick_elaps(press_resolved.tick) <= PRESS_RESOLVED_TTL_MS && !library_scan_blocks_browsing();
+              lv_tick_elaps(press_resolved.tick) <= PRESS_RESOLVED_TTL_MS && !library_rescan_active;
     press_resolved.valid = false;
     if (ok) *out = press_resolved.group;
     return ok;
 }
 
 static void artist_row_click_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     group_row_t group;
     if (!press_resolved_take(PRESS_SRC_ARTISTS, index, &group)) {
         int resolved = search_remap_index(SEARCH_BINDING_ARTISTS, index);
@@ -360,7 +360,7 @@ static void artist_prefetch_press(int index, bool pressed, int binding, metadata
                                   int press_source) {
     press_resolved_clear();
     if (!pressed) { gui_artist_data_close(); return; }
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     group_row_t group;
     if (metadata_db_get_groups_page(kind, search_remap_index(binding, index), 1, &group) != 1) return;
     press_resolved_set(press_source, index, &group);
@@ -524,7 +524,7 @@ static void album_load_poll(lv_timer_t * timer) {
                 gui_navigation_invalidate_back_snapshot(group_songs_screen);
             }
         } else if (current) {
-            bool valid = request->catalog_generation == tagcache_generation() && !library_scan_blocks_browsing();
+            bool valid = request->catalog_generation == tagcache_generation() && !library_rescan_active;
             if (valid && request->entries) {
                 set_group_songs_entries_owned(request->entries, request->count);
                 request->entries = NULL;
@@ -585,7 +585,7 @@ void cancel_album_load(void) {
 static album_load_request_t * album_prefetch_adopt(const group_row_t * group, const char * artist_filter) {
     album_load_request_t * request = album_load_job;
     if (!request || !request->prefetch || atomic_load_explicit(&request->cancel, memory_order_relaxed) ||
-        request->catalog_generation != tagcache_generation() || library_scan_blocks_browsing() ||
+        request->catalog_generation != tagcache_generation() || library_rescan_active ||
         strcmp(request->group.name, group->name) != 0 ||
         strcmp(request->group.album_artist, group->album_artist) != 0 ||
         strcmp(request->artist_filter, artist_filter ? artist_filter : "") != 0)
@@ -603,7 +603,7 @@ void album_prefetch_cancel(void) {
 /* A finger went down on this album: read its tracks now, so a tap finds them in
  * (or on their way). Never while another album read is running. */
 void album_prefetch_start(const group_row_t * group, const char * artist_filter) {
-    if (library_scan_blocks_browsing() || album_load_job || album_load_pending || library_async_kind_saturated(&album_orphans)) return;
+    if (library_rescan_active || album_load_job || album_load_pending || library_async_kind_saturated(&album_orphans)) return;
     album_load_request_t * request = calloc(1, sizeof(*request));
     if (!request) return;
     request->group = *group;
@@ -744,7 +744,7 @@ static void collapse_now_playing_library_return(lv_obj_t * target) {
 bool gui_library_open_now_playing_group(const char * path, bool album) {
     if (path && (!strncasecmp(path, "http://", 7) || !strncasecmp(path, "https://", 8)))
         return gui_subsonic_open_song_group(path, album);
-    if (!path || !path[0] || library_scan_blocks_browsing() || gui_library_navigation_blocked()) return false;
+    if (!path || !path[0] || library_rescan_active || gui_library_navigation_blocked()) return false;
 
     /* A local tagcache path is the membership guard. This keeps provider,
      * radio, and Subsonic metadata from accidentally opening a local group
@@ -803,7 +803,7 @@ bool gui_library_open_now_playing_group(const char * path, bool album) {
 }
 
 static void album_row_click_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     /* Resolve this specific (album, album_artist) pair at its current
      * display position via a single-row offset lookup (same pattern as All
      * Songs' own row-click resolution) -- disambiguated by album_artist too,
@@ -816,7 +816,7 @@ static void album_row_click_cb(int index) {
 /* An album by identity, as tapping it in the Albums list does (Cover Flow); nothing if it is gone. */
 void gui_library_open_album(const char * name, const char * album_artist) {
     group_row_t group;
-    if (library_scan_blocks_browsing() || !metadata_db_resolve_album_group(name, album_artist, &group)) return;
+    if (library_rescan_active || !metadata_db_resolve_album_group(name, album_artist, &group)) return;
     (void) show_album_group(&group);
 }
 
@@ -824,7 +824,7 @@ static void album_row_press_cb(int index, bool pressed) {
     press_resolved_clear();
     if (!pressed) { album_prefetch_cancel(); return; }
     group_row_t group;
-    if (library_scan_blocks_browsing() || !resolve_album_display_row(index, &group)) return;
+    if (library_rescan_active || !resolve_album_display_row(index, &group)) return;
     press_resolved_set(PRESS_SRC_ALBUMS, index, &group);
     album_prefetch_start(&group, NULL);
 }
@@ -881,7 +881,7 @@ lv_obj_t * build_albums_screen(void) {
 }
 
 static void album_artist_row_click_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     group_row_t group;
     if (!press_resolved_take(PRESS_SRC_ALBUM_ARTISTS, index, &group)) {
         int resolved = search_remap_index(SEARCH_BINDING_ALBUM_ARTIST, index);
@@ -1190,7 +1190,7 @@ static void genre_load_poll(lv_timer_t * timer) {
     /* Do not push while another slide is running. */
     if (gui_navigation_transition_in_progress()) return;
     bool wanted = genre_load_job->generation == genre_load_generation && genre_load_job->entries &&
-        !library_scan_blocks_browsing() && !genre_load_job->left &&
+        !library_rescan_active && !genre_load_job->left &&
         genre_load_job->catalog_generation == tagcache_generation();
     landing_verdict_t verdict = wanted ? landing_verdict(genre_load_job->origin, &genre_load_job->landing_waiting,
                                                          &genre_load_job->landing_since)
@@ -1463,14 +1463,14 @@ static bool genre_displayed_group(lv_obj_t *list, int index, group_row_t *out) {
 }
 
 void genre_albums_row_click_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     group_row_t row;
     if (!genre_displayed_group(genre_albums_list, index, &row)) return;
     open_genre_album(&row);
 }
 
 void genre_groups_row_click_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     genre_browse_query_t query = genre_browse_snapshot();
     metadata_db_group_kind_t kind = genre_view_group_kind(query.view);
     group_row_t row;
@@ -1572,7 +1572,7 @@ static void genre_row_press_cb(int index, bool pressed) {
         return;
     }
     int view = current_settings.genre_view_mode;
-    if (library_scan_blocks_browsing() || genre_load_job || genre_load_pending[0] || library_async_kind_saturated(&genre_orphans) ||
+    if (library_rescan_active || genre_load_job || genre_load_pending[0] || library_async_kind_saturated(&genre_orphans) ||
         (view > GENRE_VIEW_SONGS && view < GENRE_VIEW_COUNT)) return;
     group_row_t group;
     if (metadata_db_get_groups_page(METADATA_DB_GROUP_GENRE, index, 1, &group) != 1) return;
@@ -1601,7 +1601,7 @@ static void genre_row_press_cb(int index, bool pressed) {
 }
 
 static void genre_row_click_cb(int index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     group_row_t group;
     if (!press_resolved_take(PRESS_SRC_GENRES, index, &group) &&
         metadata_db_get_groups_page(METADATA_DB_GROUP_GENRE, index, 1, &group) != 1) return;

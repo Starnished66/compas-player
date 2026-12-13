@@ -275,7 +275,7 @@ int group_songs_visible_count(void) {
 }
 
 static void group_play_at(int pos) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     if (pos < 0 || pos >= group_songs_count) return;
     gui_player_seed_selection_song(NULL, NULL);
     if (group_songs_edit_m3u_path && group_songs_playlist_stale()) return;
@@ -305,7 +305,7 @@ static void group_play_at(int pos) {
 
 void group_songs_compact_play(int index) { group_play_at(index); }
 void group_songs_compact_context(int index) {
-    if (!library_scan_blocks_browsing() && index >= 0 && index < group_songs_count)
+    if (!library_rescan_active && index >= 0 && index < group_songs_count)
         open_song_context_menu(group_songs_entries[index].path);
 }
 
@@ -334,7 +334,7 @@ play_mode_t collection_play_mode(play_mode_t requested_mode) {
 }
 
 void playlist_start_selected(bool shuffle) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     int count = playlist_start_source == PLAY_ALL_SOURCE_GROUP ? group_songs_count
                                                                : (int) metadata_db_get_song_count();
     if (count <= 0) { show_info_toast(TR("Playlist is empty")); return; }
@@ -373,7 +373,7 @@ bool group_songs_album_layout(void) {
 }
 
 void group_song_row_long_press_cb(lv_event_t * e) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
     int pos = (int) (intptr_t) lv_event_get_user_data(e);
     open_song_context_menu(group_songs_entries[pos].path);
@@ -792,7 +792,7 @@ void group_songs_search_row_click_cb(int display_index) {
 }
 
 void group_songs_search_row_long_press_cb(int display_index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     int real_index = search_remap_index(SEARCH_BINDING_GROUP_SONGS, display_index);
     if (real_index >= 0 && real_index < group_songs_count && group_songs_entries[real_index].path)
         open_song_context_menu(group_songs_entries[real_index].path);

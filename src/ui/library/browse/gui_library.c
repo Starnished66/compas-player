@@ -748,7 +748,7 @@ void gui_library_apply_sorting(gui_library_sort_scope_t scope) {
  * all_songs_row_click_cb's own "build in display order, pass display_index
  * straight through" shape), so display_index never needs remapping here. */
 static void files_search_row_click_cb(int display_index) {
-    if (library_scan_blocks_browsing()) return;
+    if (library_rescan_active) return;
     gui_player_seed_selection_song(NULL, NULL);
     int all_songs_display_index = library_search_showing_results(SEARCH_BINDING_FILES)
         ? search_remap_index(SEARCH_BINDING_FILES, display_index) : display_index;
@@ -936,7 +936,6 @@ void refresh_library_lists_in_place(void) {
 
 void invalidate_library_views_after_publication(library_rescan_mode_t completed_mode,
                                                        bool identity_changed) {
-    press_resolved_clear();
     library_search_invalidate_catalog();
     library_search_invalidate_bindings();
     hide_collection_menu();
@@ -1193,7 +1192,7 @@ _Static_assert(UI_MUSIC_COUNT + PLUGIN_MAX_MUSIC_LIST_ITEMS <= UI_ORDER_MAX,
 static void global_search_selected(const library_global_result_t *result, bool long_press) {
     /* Navigation can invalidate the search buffer. */
     library_global_result_t item = *result;
-    if (item.kind <= LIBRARY_GLOBAL_PLAYLIST && library_scan_blocks_browsing()) return;
+    if (item.kind <= LIBRARY_GLOBAL_PLAYLIST && gui_library_scan_active()) return;
     if (long_press) {
         if (item.kind == LIBRARY_GLOBAL_SONG)
             open_song_context_menu_for(item.target, SONG_MENU_ALL);
@@ -1731,7 +1730,7 @@ bool gui_library_navigation_blocked(void) {
     /* These operations use a modal progress/completion screen. Thumbnail
      * decoding, post-scan cache warming, and search are deliberately absent:
      * they are cancellable/optional workers and do not own the active screen. */
-    return gui_folder_actions_busy() || library_scan_blocks_browsing() || library_rescan_success_pending ||
+    return gui_folder_actions_busy() || library_rescan_active || library_rescan_success_pending ||
            gui_library_sd_format_is_active();
 }
 

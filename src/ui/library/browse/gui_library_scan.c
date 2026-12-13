@@ -38,8 +38,6 @@ gui_busy_handle_t library_rescan_token = 0;
 
 static pthread_t library_rescan_thread;
 static bool library_rescan_from_music;
-static bool library_rescan_had_library;
-static bool library_rescan_background_save;
 _Atomic bool library_rescan_active = false;
 void (*library_setup_scan_complete)(bool success);
 bool library_rescan_success_pending = false;
@@ -501,7 +499,6 @@ static void library_rescan_cancel_cb(void * user) {
 
 /* The blocking scan screen, with Cancel, for every database scan. */
 static void show_library_rescan_screen(library_rescan_mode_t mode) {
-    library_rescan_background_save = false;
     bool metadata = mode == LIBRARY_RESCAN_TARGETED || mode == LIBRARY_RESCAN_FORCE_METADATA;
     const char * title = mode == LIBRARY_RESCAN_FORCE_METADATA ? TR("Refreshing\nall metadata...")
         : mode == LIBRARY_RESCAN_TARGETED ? TR("Refreshing\nmetadata...")
@@ -540,8 +537,6 @@ static bool start_library_rescan_job(bool allow_rebuild, library_rescan_mode_t m
     if (library_rescan_active || library_rescan_success_pending) {
         for (int i = 0; i < target_count; i++) free(target_paths[i]);
         free(target_paths);
-        if (library_rescan_active && mode != LIBRARY_RESCAN_TARGETED)
-            show_info_toast(TR("Library is busy"));
         return false;
     }
     if (gui_network_usb_storage_session_active() || gui_network_usb_storage_switch_pending()) {
@@ -556,7 +551,6 @@ static bool start_library_rescan_job(bool allow_rebuild, library_rescan_mode_t m
      * target. Do not overlap it with a previous warmer or lazy cover decode;
      * cancellation is cooperative and bounded by the artwork timeout. */
     quiesce_thumbnails();
-    library_rescan_had_library = metadata_db_get_song_count() > 0;
     library_rescan_mode = mode;
     library_scan_request_t scan_request = {
         .mode = mode == LIBRARY_RESCAN_FORCE_METADATA ? LIBRARY_SCAN_MODE_FORCE_METADATA
@@ -760,7 +754,6 @@ static bool start_library_cover_reload_job(bool all_albums, const song_row_t * t
     quiesce_thumbnails();
     gui_player_begin_cover_reload();
 
-    library_rescan_background_save = false;
     library_rescan_mode = all_albums ? LIBRARY_RESCAN_REFRESH_COVERS_ALL
                                      : LIBRARY_RESCAN_REFRESH_COVERS_ALBUM;
     library_scan_reset_cancel();
@@ -903,19 +896,6 @@ static uint32_t library_rescan_success_since_tick = 0;
 static void show_library_rescan_progress(void) {
     library_scan_progress_t progress;
     library_scan_get_progress(&progress);
-    if (library_rescan_background_save) return;
-    if (progress.phase == LIBRARY_SCAN_PHASE_SAVE && progress.background_save_allowed &&
-        library_rescan_had_library && !library_setup_scan_complete &&
-        !gui_navigation_transition_in_progress() &&
-        lv_screen_active() == gui_busy_get_screen()) {
-        library_rescan_background_save = true;
-        gui_busy_hide_immediate(library_rescan_token);
-        if (library_rescan_mode != LIBRARY_RESCAN_TARGETED) {
-            nav_reset_to_home();
-            if (library_rescan_from_music) nav_push(gui_library_get_music_screen());
-        }
-        return;
-    }
     int total = progress.total, done = progress.done;
     char detail[96];
     if (progress.phase == LIBRARY_SCAN_PHASE_WALK) {
@@ -950,12 +930,9 @@ static bool library_rescan_success_showing(void) {
     return true;
 }
 
-/* Visible lists stay alive when the scan has released the screen. */
+/* Full scans rebuild the library screens; a targeted refresh keeps its list. */
 static void refresh_after_rescan(library_rescan_mode_t mode) {
-    if (library_rescan_background_save) {
-        if (mode == LIBRARY_RESCAN_NORMAL) library_thumbnails_clear_cache();
-        refresh_library_lists_in_place();
-    } else if (mode == LIBRARY_RESCAN_TARGETED) refresh_library_lists_in_place();
+    if (mode == LIBRARY_RESCAN_TARGETED) refresh_library_lists_in_place();
     else refresh_library_screens_after_reload(mode == LIBRARY_RESCAN_NORMAL);
 }
 
@@ -990,7 +967,7 @@ static void show_rescan_result(library_rescan_mode_t mode, const library_scan_re
 
 void poll_library_rescan(void) {
     library_thumbnails_retry_warmup();
-    /* Keep the device awake through the save, even after the popup closes. */
+    /* Keep the screen awake while the scan screen shows progress. */
     if (library_rescan_active || library_rescan_success_pending) lv_display_trigger_activity(NULL);
     if (library_rescan_success_showing()) return;
 
@@ -1051,7 +1028,7 @@ void poll_library_rescan(void) {
     if (published) duration_prune_request();
     if (published) invalidate_library_views_after_publication(completed_mode, identity_changed);
     if (completed_mode == LIBRARY_RESCAN_NORMAL) gui_books_refresh_visible();
-    if (scan_cancelled && !library_rescan_background_save) {
+    if (scan_cancelled) {
         finish_cancelled_rescan(completed_mode, published);
         return;
     }
@@ -1067,7 +1044,7 @@ void poll_library_rescan(void) {
      * decodes stay first. */
     if (!overall_success) {
         gui_busy_hide(library_rescan_token);
-        if (!library_setup_scan_complete && !library_rescan_background_save) nav_reset_to_home();
+        if (!library_setup_scan_complete) nav_reset_to_home();
         if (scan_result.operation_outcome == METADATA_DB_LOAD_UNMOUNTED) {
             show_error_toast(TR("No SD card"));
         } else if (scan_result.load_blocked) {
@@ -1089,8 +1066,9 @@ void poll_library_rescan(void) {
     show_rescan_result(completed_mode, &scan_result);
     library_rescan_free_target_paths();
     library_rescan_mode = LIBRARY_RESCAN_NORMAL;
-    /* Background saves and targeted refreshes keep the current screen. */
-    if (library_rescan_background_save || completed_mode == LIBRARY_RESCAN_TARGETED) return;
+    /* A targeted refresh returns to the list it was started from, refreshed
+     * in place; only full scans rebuild the library and reset to Home. */
+    if (completed_mode == LIBRARY_RESCAN_TARGETED) return;
     if (library_setup_scan_complete) {
         finish_setup_scan(true);
         return;
@@ -1104,10 +1082,6 @@ void gui_library_cancel_scan(void) {
     if (library_rescan_mode == LIBRARY_RESCAN_REFRESH_COVERS_ALL ||
         library_rescan_mode == LIBRARY_RESCAN_REFRESH_COVERS_ALBUM)
         library_thumbnails_cancel_cover_reload();
-}
-
-bool library_scan_blocks_browsing(void) {
-    return library_rescan_active && !library_rescan_background_save;
 }
 
 bool gui_library_scan_active(void) {
