@@ -54,7 +54,7 @@ static void rating_land(lv_timer_t *timer) {
 }
 
 static void rating_schedule(rating_list_t *list) {
-    if (list->job || library_rescan_active || !list->available()) return;
+    if (list->job || library_scan_blocks_browsing() || !list->available()) return;
     rating_job_t *job = calloc(1, sizeof(*job));
     if (!job) return;
     job->lifetime = list->lifetime;

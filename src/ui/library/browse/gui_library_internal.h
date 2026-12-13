@@ -356,6 +356,7 @@ void build_library_update_prompt_popup(void);
 void gui_library_scan_join_for_shutdown(void);
 void library_prompt_card_changed(void);
 void library_prompt_requeue_visible(void);
+bool library_scan_blocks_browsing(void);
 extern _Atomic bool library_rescan_active; /* read by the thumbnail warmer thread and the remote settings */
 extern bool library_rescan_success_pending;
 void library_rescan_free_target_paths(void);

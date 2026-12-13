@@ -619,6 +619,10 @@ static void * sd_format_thread_func(void * arg) {
 }
 
 static void start_sd_format(void) {
+    if (library_rescan_active || library_rescan_success_pending) {
+        show_info_toast(TR("Library is busy"));
+        return;
+    }
     if (sd_repair_in_progress()) {
         show_error_toast(TR("SD card repair is still running"));
         return;

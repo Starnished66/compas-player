@@ -48,6 +48,7 @@ static atomic_int scan_progress_total = 0;
 static atomic_int scan_progress_done = 0;
 static atomic_int scan_progress_walk_items = 0;
 static atomic_int scan_progress_phase = LIBRARY_SCAN_PHASE_WALK;
+static atomic_bool scan_background_save_allowed = false;
 static atomic_bool scan_cancel_requested = false;
 _Atomic uint32_t library_scan_last_ui_activity_ms = 0;
 
@@ -491,6 +492,8 @@ static void scan_finish_no_op(void) {
 }
 
 static bool scan_commit(bool preserve_rebuild) {
+    scan_background_save_allowed = !preserve_rebuild &&
+        scan_job.result.operation_outcome == METADATA_DB_LOAD_SUCCESS_NORMAL;
     scan_progress_phase = LIBRARY_SCAN_PHASE_SAVE;
     int32_t generation_before = tagcache_generation();
     bool committed = metadata_db_end_update();
@@ -942,6 +945,8 @@ static void library_scan_once_with_options(bool force_all_metadata) {
 
 void library_scan_prepare(const library_scan_request_t *request) {
     if (!request) return;
+    scan_background_save_allowed = false;
+    scan_progress_phase = LIBRARY_SCAN_PHASE_WALK;
     scan_job.mode = request->mode;
     scan_job.allow_rebuild = request->allow_rebuild;
     scan_job.join_albums = request->join_albums;
@@ -1005,6 +1010,7 @@ void library_scan_get_progress(library_scan_progress_t *out) {
     out->total = atomic_load(&scan_progress_total);
     out->done = atomic_load(&scan_progress_done);
     out->phase = atomic_load(&scan_progress_phase);
+    out->background_save_allowed = atomic_load(&scan_background_save_allowed);
     out->walk_items = atomic_load(&scan_progress_walk_items);
 }
 
