@@ -144,7 +144,11 @@ lv_obj_t * gui_album_view_play_bar_build(lv_obj_t * parent, int32_t row_width, i
     if (track_count <= 0) return NULL;
     char text[48];
     snprintf(text, sizeof(text), TR_N("%lld track", "%lld tracks", (long) track_count), (long long) track_count);
-    return gui_play_bar_build(parent, row_width, text, play_cb, shuffle_cb);
+    /* Same side inset as the album page's own buttons. */
+    lv_obj_t * bar = gui_play_bar_build(parent, row_width - 2 * PAGE_CONTENT_INSET, text, play_cb, shuffle_cb);
+    lv_obj_set_width(bar, row_width);
+    lv_obj_set_style_pad_hor(bar, PAGE_CONTENT_INSET, 0);
+    return bar;
 }
 
 void gui_album_view_uppercase_suffix(const char * suffix, char * out, size_t size) {

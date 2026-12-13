@@ -103,7 +103,7 @@ void compact_list_set_now_playing(lv_obj_t * list, int item_index);
 
 /* Scrolls a build_compact_list_screen() list so item `index` lands at the
  * top of the viewport -- exposed as a semantic helper (rather than exposing
- * COMPACT_LIST_TOP_PAD/COMPACT_LIST_ROW_STRIDE themselves, private to
+ * COMPACT_LIST_ROW_STRIDE itself, private to
  * compact_list.c) so callers like gui.c's A-Z browse index don't need to
  * know this list's internal row geometry. */
 void compact_list_scroll_to_index(lv_obj_t * list, int index);

@@ -23,11 +23,6 @@
 
 /* ---- Compact list (virtualized) ---- */
 
-/* Matches the old flex layout's own spacing (pad_top=4, pad_gap=4) --
- * explicit here instead since a virtualized list positions every row by
- * hand (lv_obj_set_pos), not through LVGL's flex engine. */
-#define COMPACT_LIST_TOP_PAD PAGE_CONTENT_INSET /* air between the title bar and the first row */
-
 /* Real row objects that exist at once, reused (repositioned + relabeled)
  * as the list scrolls, regardless of how many items the list actually
  * has -- generous enough to cover the visible viewport (~8 rows at this
@@ -753,7 +748,7 @@ static void compact_list_update_window(lv_obj_t * list, compact_list_virtual_dat
         int bound_index = data->row_logical_index[slot];
         data->row_logical_index[slot] = index;
         ((compact_list_row_ctx_t *) data->row_ctx[slot])->logical_index = index;
-        lv_obj_set_y(row, COMPACT_LIST_TOP_PAD + data->top_offset + index * data->row_stride);
+        lv_obj_set_y(row, data->top_offset + index * data->row_stride);
         const char * label = NULL;
         int64_t identity = 0;
         const char * trailing_asset = NULL;
@@ -889,7 +884,7 @@ static void compact_list_update_window(lv_obj_t * list, compact_list_virtual_dat
                               data->pending_job ? TR("Your library is being loaded.") : TR("Leave this view and try again.");
         lv_label_set_text(lv_obj_get_child(data->message, 0), heading);
         lv_label_set_text(lv_obj_get_child(data->message, 1), detail);
-        lv_obj_set_y(data->message, lv_obj_get_scroll_y(list) + COMPACT_LIST_TOP_PAD + data->top_offset);
+        lv_obj_set_y(data->message, lv_obj_get_scroll_y(list) + data->top_offset);
         lv_obj_remove_flag(data->message, LV_OBJ_FLAG_HIDDEN);
     }
 #ifdef UI_PERF_TRACE
@@ -1100,7 +1095,7 @@ static void compact_list_delete_event_cb(lv_event_t * e) {
 
 void compact_list_scroll_to_index(lv_obj_t * list, int index) {
     COMPACT_LIST_DATA_OR_RETURN("scroll_to_index");
-    lv_obj_scroll_to_y(list, COMPACT_LIST_TOP_PAD + data->top_offset + index * data->row_stride, LV_ANIM_OFF);
+    lv_obj_scroll_to_y(list, data->top_offset + index * data->row_stride, LV_ANIM_OFF);
 }
 
 void compact_list_set_now_playing(lv_obj_t * list, int item_index) {
@@ -1121,7 +1116,13 @@ void compact_list_set_now_playing(lv_obj_t * list, int item_index) {
      * position. LVGL's own scroll clipping hides it exactly like any other
      * child once it scrolls out of the visible viewport -- no need to track
      * the pool's current window here at all. */
-    lv_obj_set_y(data->now_playing_bar, COMPACT_LIST_TOP_PAD + data->top_offset + item_index * data->row_stride);
+    lv_obj_set_y(data->now_playing_bar, data->top_offset + item_index * data->row_stride);
+}
+
+/* Rows start right under the title bar, but a header (play bar, artist hero) keeps PAGE_CONTENT_INSET of
+ * air above it, so it reserves that much more than its own height. */
+static int32_t compact_list_header_reserve(int32_t height) {
+    return height > 0 ? height + PAGE_CONTENT_INSET : 0;
 }
 
 /* A paged header exists only in paged mode: eager item lists (search results) have none. Called as the
@@ -1129,7 +1130,7 @@ void compact_list_set_now_playing(lv_obj_t * list, int item_index) {
 static void compact_list_apply_paged_header(compact_list_virtual_data_t * data) {
     if (!data->paged_header) return;
     bool paged = data->fetch_page != NULL;
-    data->top_offset = paged ? data->paged_header_height : 0;
+    data->top_offset = paged ? compact_list_header_reserve(data->paged_header_height) : 0;
     if (paged) lv_obj_remove_flag(data->paged_header, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(data->paged_header, LV_OBJ_FLAG_HIDDEN);
 }
@@ -1173,7 +1174,7 @@ void compact_list_set_items(lv_obj_t * list, const compact_list_item_t * items, 
     compact_list_apply_paged_header(data);
     data->window_start = -1; /* force compact_list_update_window() below to actually repaint */
 
-    int32_t total_height = COMPACT_LIST_TOP_PAD + data->top_offset + item_count * data->row_stride;
+    int32_t total_height = data->top_offset + item_count * data->row_stride;
     lv_obj_set_pos(data->spacer, 0, total_height > 0 ? total_height - 1 : 0);
 
     /* A shorter result set than the previous scroll position would
@@ -1213,7 +1214,7 @@ void compact_list_set_paged_provider(lv_obj_t * list, compact_list_fetch_page_cb
     compact_list_apply_paged_header(data);
     data->window_start = -1; /* force compact_list_update_window() below to actually repaint */
 
-    int32_t total_height = COMPACT_LIST_TOP_PAD + data->top_offset + data->item_count * data->row_stride;
+    int32_t total_height = data->top_offset + data->item_count * data->row_stride;
     lv_obj_set_pos(data->spacer, 0, total_height > 0 ? total_height - 1 : 0);
 
     lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
@@ -1304,7 +1305,7 @@ lv_obj_t * build_compact_list_widget(lv_obj_t * parent, const compact_list_item_
          * LIST_ROW_HEIGHT background and touch target. */
         row_label_enable_marquee(row);
         lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_pos(row, row_x, COMPACT_LIST_TOP_PAD + slot * data->row_stride);
+        lv_obj_set_pos(row, row_x, slot * data->row_stride);
         lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN); /* shown by the initial window update below once it has real content */
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         data->rows[slot] = row;
@@ -1356,7 +1357,7 @@ lv_obj_t * build_compact_list_widget(lv_obj_t * parent, const compact_list_item_
     lv_obj_set_style_border_width(spacer, 0, 0);
     lv_obj_remove_flag(spacer, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(spacer, LV_OBJ_FLAG_CLICKABLE);
-    int32_t total_height = COMPACT_LIST_TOP_PAD + data->top_offset + item_count * data->row_stride;
+    int32_t total_height = data->top_offset + item_count * data->row_stride;
     lv_obj_set_pos(spacer, 0, total_height > 0 ? total_height - 1 : 0);
     data->spacer = spacer;
 
@@ -1378,7 +1379,7 @@ lv_obj_t * build_compact_list_widget(lv_obj_t * parent, const compact_list_item_
         lv_obj_set_style_radius(bar, COMPACT_LIST_NOW_PLAYING_BAR_WIDTH / 2, 0);
         lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_pos(bar, 0, COMPACT_LIST_TOP_PAD);
+        lv_obj_set_pos(bar, 0, 0);
         lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN); /* shown by compact_list_set_now_playing() once something's actually playing */
         data->now_playing_bar = bar;
     }
@@ -1608,14 +1609,14 @@ void compact_list_set_row_height(lv_obj_t * list, int32_t row_height) {
     for (int slot = 0; slot < COMPACT_LIST_POOL_SIZE; slot++) {
         lv_obj_set_style_height(data->rows[slot], row_height, LV_PART_MAIN);
         lv_obj_set_style_pad_top(data->rows[slot], text_pad_top, LV_PART_MAIN);
-        lv_obj_set_y(data->rows[slot], COMPACT_LIST_TOP_PAD + slot * data->row_stride);
+        lv_obj_set_y(data->rows[slot], slot * data->row_stride);
     }
     if (data->now_playing_bar) lv_obj_set_height(data->now_playing_bar, row_height);
-    int32_t total_height = COMPACT_LIST_TOP_PAD + data->top_offset + data->item_count * data->row_stride;
+    int32_t total_height = data->top_offset + data->item_count * data->row_stride;
     lv_obj_set_pos(data->spacer, 0, total_height > 0 ? total_height - 1 : 0);
     if (data->now_playing_bar && data->now_playing_index >= 0)
         lv_obj_set_y(data->now_playing_bar,
-                     COMPACT_LIST_TOP_PAD + data->top_offset + data->now_playing_index * data->row_stride);
+                     data->top_offset + data->now_playing_index * data->row_stride);
     data->window_start = -1;
     compact_list_update_window(list, data);
 }
@@ -1647,7 +1648,7 @@ void compact_list_refresh_font_layout(lv_obj_t * list) {
         compact_list_set_paged_header(list, data->paged_header, lv_obj_get_height(data->paged_header));
     else if (data->header)
         compact_list_set_header(list, data->header,
-            data->top_offset + lv_obj_get_height(data->header) - old_header_height);
+            data->top_offset - PAGE_CONTENT_INSET + lv_obj_get_height(data->header) - old_header_height);
     compact_list_refresh_visible(list);
 }
 
@@ -1670,23 +1671,23 @@ lv_obj_t * build_compact_list_screen(const char * title, lv_event_cb_t back_btn_
 }
 
 /* Lays `header` (a child of the list, width already set) above the rows and
- * shifts every row, the scroll range and the A-Z jump by `height`, so the
- * header scrolls away with the list. NULL/0 removes the reservation. */
+ * shifts every row, the scroll range and the A-Z jump by `height` plus
+ * PAGE_CONTENT_INSET of air above it, so the header scrolls away with the list. NULL/0 removes the reservation. */
 void compact_list_set_header(lv_obj_t * list, lv_obj_t * header, int32_t height) {
     COMPACT_LIST_DATA_OR_RETURN("set_header");
     if (height < 0 || !header) height = 0;
     int32_t old_top = data->top_offset;
     data->header = height > 0 ? header : NULL;
-    data->top_offset = height;
+    data->top_offset = compact_list_header_reserve(height);
     if (header) {
         int32_t x = (lv_display_get_horizontal_resolution(lv_display_get_default()) - lv_obj_get_width(header)) / 2;
-        lv_obj_set_pos(header, x > 0 ? x : 0, COMPACT_LIST_TOP_PAD);
+        lv_obj_set_pos(header, x > 0 ? x : 0, PAGE_CONTENT_INSET);
     }
-    int32_t total_height = COMPACT_LIST_TOP_PAD + data->top_offset + data->item_count * data->row_stride;
+    int32_t total_height = data->top_offset + data->item_count * data->row_stride;
     lv_obj_set_pos(data->spacer, 0, total_height > 0 ? total_height - 1 : 0);
     if (data->now_playing_bar && data->now_playing_index >= 0)
         lv_obj_set_y(data->now_playing_bar,
-                     COMPACT_LIST_TOP_PAD + data->top_offset + data->now_playing_index * data->row_stride);
+                     data->top_offset + data->now_playing_index * data->row_stride);
     if (data->window_start >= 0 && header && old_top >= 0 && old_top != data->top_offset) {
         /* Only the header's height changed: the rows already bound stay as they are and move by the
          * difference (a rebind would rewrite every slot with what it already shows). Rows entering
@@ -1694,7 +1695,7 @@ void compact_list_set_header(lv_obj_t * list, lv_obj_t * header, int32_t height)
         for (int slot = 0; slot < COMPACT_LIST_POOL_SIZE; slot++) {
             int index = data->row_logical_index[slot];
             if (index < 0 || lv_obj_has_flag(data->rows[slot], LV_OBJ_FLAG_HIDDEN)) continue;
-            lv_obj_set_y(data->rows[slot], COMPACT_LIST_TOP_PAD + data->top_offset + index * data->row_stride);
+            lv_obj_set_y(data->rows[slot], data->top_offset + index * data->row_stride);
         }
         compact_list_update_window(list, data);
         return;
@@ -1767,7 +1768,7 @@ bool compact_list_row_span(lv_obj_t * list, int logical_index, int32_t * top, in
                            int32_t * viewport_height) {
     compact_list_virtual_data_t * data = compact_list_find_live(list);
     if (!data || logical_index < 0) return false;
-    int32_t y = COMPACT_LIST_TOP_PAD + data->top_offset + logical_index * data->row_stride;
+    int32_t y = data->top_offset + logical_index * data->row_stride;
     int32_t h = lv_obj_get_height(list);
     if (h <= 0) {
         /* Not laid out yet: use the size it was built with, else the display. */
