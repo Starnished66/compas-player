@@ -422,6 +422,7 @@ static int l_plugin_show_settings_list(lua_State * L) {
     bool has_preview = false;
     bool has_dashboard = false;
     bool has_status = false;
+    bool has_faders = false;
     plugin_status_options_t status = {0};
     plugin_control_dashboard_options_t dashboard = {0};
     dashboard.accent_first = true;
@@ -440,6 +441,7 @@ static int l_plugin_show_settings_list(lua_State * L) {
             const char * layout = luaL_checkstring(L, -1);
             if (strcmp(layout, "dashboard") == 0) has_dashboard = true;
             else if (strcmp(layout, "status") == 0) has_status = true;
+            else if (strcmp(layout, "faders") == 0) has_faders = true;
             else if (strcmp(layout, "list") != 0)
                 return luaL_error(L, "plugin.show_settings_list: unknown layout");
         }
@@ -489,6 +491,8 @@ static int l_plugin_show_settings_list(lua_State * L) {
         lua_pop(L, 1);
     }
 
+    if (has_faders && has_preview)
+        return luaL_error(L, "plugin.show_settings_list: faders cannot include a preview");
     if (has_status) {
         if (has_preview) return luaL_error(L, "status cannot include a preview");
         parse_status(L, &status);
@@ -689,7 +693,8 @@ static int l_plugin_show_settings_list(lua_State * L) {
     int slot = gui_plugin_show_settings_list(title, row_types, labels, toggle_initial, slider_min, slider_max,
                                               slider_value, icon_paths, heights, widths, text_sizes, wrap_labels, values, bars, count,
                                               update_existing, has_preview ? &preview_options : NULL,
-                                              has_dashboard ? &dashboard : NULL, has_status ? &status : NULL);
+                                              has_dashboard ? &dashboard : NULL, has_status ? &status : NULL,
+                                              has_faders);
     if (slot < 0 || slot >= PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE) {
         /* A failed native allocation did not take ownership of callbacks. */
         for (int i = 0; i < ref_count; i++) luaL_unref(L, LUA_REGISTRYINDEX, new_refs[i]);

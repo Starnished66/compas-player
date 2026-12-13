@@ -120,7 +120,9 @@ bool gui_plugin_list_reset_scroll(int slot);
  * per-slot Lua callback-ref storage off the same slot gui.c actually used.
  * When update_existing is true, an already-live screen with this title is
  * repopulated in place and is not pushed again; absent a match, a new screen
- * is opened normally. */
+ * is opened normally. When `faders` is true, every slider row is drawn as a
+ * vertical fader in one bank, placed where the first slider row is; the
+ * other rows keep their order around it (options.layout = "faders", ui.settings_list_faders). */
 struct plugin_control_dashboard_options;
 struct plugin_status_options;
 bool gui_plugin_settings_is_top(int slot);
@@ -132,7 +134,7 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
                                    const int * bars, int count, bool update_existing,
                                    const gui_lock_screen_options_t * preview,
                                    const struct plugin_control_dashboard_options * dashboard,
-                                   const struct plugin_status_options * status);
+                                   const struct plugin_status_options * status, bool faders);
 
 /* Starts playback of a brand-new playlist built from `paths[0..count)`,
  * starting at paths[start_index] -- same "starting something new clears
