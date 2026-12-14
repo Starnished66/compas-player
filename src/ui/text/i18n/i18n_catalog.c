@@ -13,6 +13,8 @@ extern const i18n_entry_t i18n_entries_it[];
 extern const size_t i18n_count_it;
 extern const i18n_entry_t i18n_entries_ja[];
 extern const size_t i18n_count_ja;
+extern const i18n_entry_t i18n_entries_ko[];
+extern const size_t i18n_count_ko;
 extern const i18n_entry_t i18n_entries_nl[];
 extern const size_t i18n_count_nl;
 extern const i18n_entry_t i18n_entries_pt_BR[];
@@ -35,6 +37,7 @@ const i18n_lang_t i18n_catalog_langs[] = {
     {"fr", "Français", i18n_entries_fr, &i18n_count_fr},
     {"it", "Italiano", i18n_entries_it, &i18n_count_it},
     {"ja", "日本語", i18n_entries_ja, &i18n_count_ja},
+    {"ko", "한국어", i18n_entries_ko, &i18n_count_ko},
     {"nl", "Nederlands", i18n_entries_nl, &i18n_count_nl},
     {"pt_BR", "Português (Brasil)", i18n_entries_pt_BR, &i18n_count_pt_BR},
     {"pt_PT", "Português (Portugal)", i18n_entries_pt_PT, &i18n_count_pt_PT},
