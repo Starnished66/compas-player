@@ -263,7 +263,7 @@ int tagcache_artist_names(const char * raw_artist, char out[][TAGCACHE_TAG_MAX],
 int tagcache_genre_each(const char * raw_genre, bool (*fn)(const char * start, size_t len, void * user), void * user);
 bool tagcache_genre_matches(const char * raw_genre, const char * name);
 
-/* Call only after a complete full-file tag refresh, before committing. */
+/* Call after a full tag refresh, before committing. */
 void tagcache_complete_tag_upgrade(void);
 
 #endif /* TAGCACHE_H */

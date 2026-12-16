@@ -299,9 +299,6 @@ typedef enum {
     SCAN_SONG_NO_STAT,  /* stat() failed -- metadata was parsed but never upserted (no mtime/size to key the row by) */
 } scan_song_result_t;
 
-/* Forced-refresh files parsed but not stored because stat() failed. */
-static int scan_unstored_count;
-
 static int compare_scan_target_paths(const void * a, const void * b) {
     return strcmp(*(char * const *) a, *(char * const *) b);
 }
@@ -464,7 +461,6 @@ static void scan_result_reset(void) {
     scan_job.result.refreshed_count = 0;
     scan_job.result.changed_count = 0;
     scan_job.result.failed_count = 0;
-    scan_unstored_count = 0;
     scan_job.result.matched_existing = 0;
     scan_job.result.identity_changed = false;
     scan_job.result.succeeded = false;
@@ -730,8 +726,6 @@ static bool scan_spool_songs(FILE * spool, int root_fd, int count, bool force, b
          * stat() failed, so the song was not refreshed either. */
         if (force && (result == SCAN_SONG_FAILED || result == SCAN_SONG_NO_STAT))
             scan_job.result.failed_count++;
-        /* Parsed but not stored: the old row stands, so the tag upgrade is incomplete. */
-        if (force && result == SCAN_SONG_NO_STAT) scan_unstored_count++;
         if (force && result == SCAN_SONG_PARSED) {
             scan_job.result.refreshed_count++;
             if (tags_changed) scan_job.result.changed_count++;
@@ -897,13 +891,8 @@ static void library_scan_once_with_options(bool force_all_metadata) {
     bool missing_paths = force_all_metadata &&
                          (int64_t) scan_job.result.matched_existing != metadata_db_get_song_count();
     if (missing_paths) scan_job.result.identity_changed = true;
-    /* Never certify format 10 after a partial walk. Parser failures were attempted with the new reader.
-     * Abort staging so the old generation and its upgrade prompt survive. */
-    if (tag_upgrade && (skipped_count || scan_unstored_count)) {
-        metadata_db_abort_update();
-        scan_result_fail();
-        return;
-    }
+    /* The upgrade follows the same rules as any other update: unreadable files
+     * and folders are stepped over and their songs keep their stored tags. */
     if (tag_upgrade) metadata_db_complete_tag_upgrade();
     if (!tag_upgrade && library_scan_refresh_skips_commit(force_all_metadata, preserve_rebuild, skipped_count,
                                           scan_job.result.changed_count, row_inserted, false)) {
