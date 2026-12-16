@@ -1111,6 +1111,8 @@ typedef struct {
     int32_t row_height;  /* 0 = default, ignored for a slider row */
     int32_t row_width;   /* 0 = default; supported by all row types */
     char text_size[8];   /* "" = this row type's own default -- see populate_plugin_settings_list_screen() */
+    char value[32];      /* "" = none; muted text at the row's right edge */
+    int bar;             /* -1 = none; 0-100 accent bar under the label */
 } plugin_settings_list_row_state_t;
 
 static plugin_settings_list_row_state_t
@@ -1281,17 +1283,22 @@ static void clear_plugin_settings_rows(int slot) {
 
 static bool build_plugin_settings_dashboard(int slot) {
     plugin_control_dashboard_row_t rows[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    /* A tile's text after its first newline is its second line. */
+    static char titles[PLUGIN_SETTINGS_LIST_MAX_ROWS][sizeof(plugin_settings_list_row_state[0][0].label)];
     int count = plugin_settings_list_row_state_count[slot];
     for (int i = 0; i < count; i++) {
         plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][i];
+        snprintf(titles[i], sizeof(titles[i]), "%s", st->label);
+        char * newline = strchr(titles[i], '\n');
+        if (newline) *newline = '\0';
         rows[i].type = st->type;
-        rows[i].label = st->label;
+        rows[i].label = titles[i];
         rows[i].toggle_value = st->toggle_value;
         rows[i].slider_min = st->slider_min;
         rows[i].slider_max = st->slider_max;
         rows[i].slider_value = st->slider_value;
         rows[i].icon_path = st->icon_path[0] ? st->icon_path : NULL;
-        rows[i].detail = NULL;
+        rows[i].detail = newline ? newline + 1 : NULL;
     }
     plugin_control_dashboard_callbacks_t callbacks = {
         .tap = plugin_manager_settings_list_row_selected,
@@ -1312,6 +1319,48 @@ static void build_plugin_settings_slider(int slot, int row) {
         plugin_settings_list_slider_cards[slot][plugin_settings_list_slider_card_count[slot]++] = card;
 }
 
+/* A row's optional right-hand value and its bar under the label. The value
+ * ends where the label column ends; the bar spans the label and the value.
+ * Returns the label width left over. */
+static int32_t plugin_settings_row_extras(lv_obj_t * row_obj, lv_obj_t * label,
+                                          const plugin_settings_list_row_state_t * st,
+                                          int32_t left, int32_t label_width) {
+    int32_t span = label_width;
+    lv_obj_t * value = NULL;
+    int32_t value_x = 0;
+    if (st->value[0]) {
+        value = lv_label_create(row_obj);
+        lv_obj_add_style(value, &style_theme_text_muted, 0);
+        lv_obj_set_style_text_font(value, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+        lv_label_set_text(value, st->value);
+        lv_obj_update_layout(value);
+        value_x = left + label_width - lv_obj_get_width(value);
+        label_width -= lv_obj_get_width(value) + BOARD_SCALE_PX(12);
+    }
+    int32_t text_y = 0;
+    if (st->bar >= 0) {
+        int32_t bar_height = BOARD_SCALE_PX(6);
+        int32_t gap = BOARD_SCALE_PX(8);
+        int32_t text_height = lv_font_get_line_height(lv_obj_get_style_text_font(label, LV_PART_MAIN));
+        lv_obj_t * bar = lv_bar_create(row_obj);
+        lv_obj_set_size(bar, span, bar_height);
+        lv_bar_set_range(bar, 0, 100);
+        lv_bar_set_value(bar, st->bar, LV_ANIM_OFF);
+        lv_obj_add_style(bar, gui_theme_accent_style(), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(bar, lv_obj_get_style_text_color(label, LV_PART_MAIN), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_20, LV_PART_MAIN);
+        lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+        /* Text and bar centred as one group, like a row's summary line. */
+        int32_t needed = text_height + gap + bar_height + LIST_ROW_TEXT_VERTICAL_PADDING;
+        if (lv_obj_get_height(row_obj) < needed) lv_obj_set_height(row_obj, needed);
+        text_y = -(gap + bar_height) / 2;
+        lv_obj_align(label, LV_ALIGN_LEFT_MID, left, text_y);
+        lv_obj_align(bar, LV_ALIGN_LEFT_MID, left, (text_height + gap) / 2);
+    }
+    if (value) lv_obj_align(value, LV_ALIGN_LEFT_MID, value_x, text_y);
+    return label_width;
+}
+
 static void build_plugin_settings_row(int slot, int row) {
     plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][row];
     if (st->type == PLUGIN_SETTINGS_ROW_SLIDER) {
@@ -1319,6 +1368,10 @@ static void build_plugin_settings_row(int slot, int row) {
         return;
     }
     lv_obj_t * list = plugin_settings_list_lists[slot];
+    if (st->type == PLUGIN_SETTINGS_ROW_HEADER) {
+        plugin_settings_row_objects[slot][row] = add_section_header(list, st->label);
+        return;
+    }
     bool toggle = st->type == PLUGIN_SETTINGS_ROW_TOGGLE;
     bool text_only = st->type == PLUGIN_SETTINGS_ROW_TEXT;
     lv_obj_t * row_obj = toggle ? add_pill_toggle_row(list, st->label, st->toggle_value, NULL)
@@ -1338,6 +1391,7 @@ static void build_plugin_settings_row(int slot, int row) {
     int32_t label_width = toggle ? pill_row_toggle_label_width(row_obj, label, lv_obj_get_child(row_obj, 1))
         : pill_row_clamp_width(st->row_width > 0 ? st->row_width : pill_row_default_width()) - left
             - (text_only ? LIST_ROW_LABEL_INSET : LIST_ROW_CHEVRON_RESERVE);
+    if (!toggle) label_width = plugin_settings_row_extras(row_obj, label, st, left, label_width);
     configure_plugin_row_label(row_obj, label, label_width, st->wrap);
 }
 
@@ -1367,6 +1421,10 @@ static void refresh_plugin_settings_status(int slot) {
     for (int i = 0; i < plugin_settings_list_row_state_count[slot]; i++) {
         lv_obj_t * row = plugin_settings_row_objects[slot][i];
         plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][i];
+        if (st->type == PLUGIN_SETTINGS_ROW_HEADER) {
+            lv_label_set_text(row, st->label);
+            continue;
+        }
         lv_obj_t * label = lv_obj_get_child(row, 0);
         lv_label_set_text(label, st->label);
         /* Width already includes the icon and switch/chevron reserves. */
@@ -1376,11 +1434,17 @@ static void refresh_plugin_settings_status(int slot) {
     }
 }
 
+/* A bar sits right under a one-line label, so such a row never wraps. */
+static bool plugin_settings_row_wraps(int type, bool wrap, int bar) {
+    return wrap && type != PLUGIN_SETTINGS_ROW_SLIDER && bar < 0;
+}
+
 int gui_plugin_show_settings_list(const char * title, const int * row_types, const char * const * labels,
                                    const bool * toggle_initial, const int * slider_min, const int * slider_max,
                                    const int * slider_value, const char * const * icon_paths, const int32_t * heights,
                                    const int32_t * widths, const char * const * text_sizes,
-                                   const bool * wrap_labels, int count, bool update_existing,
+                                   const bool * wrap_labels, const char * const * values,
+                                   const int * bars, int count, bool update_existing,
                                    const gui_lock_screen_options_t * preview,
                                    const struct plugin_control_dashboard_options * dashboard,
                                    const struct plugin_status_options * status) {
@@ -1452,16 +1516,19 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
     bool refresh_status = updating_existing && status && plugin_settings_status_enabled[slot] &&
                           plugin_settings_status_views[slot] && n == plugin_settings_list_row_state_count[slot];
     for (int i = 0; refresh_status && i < n; i++) {
+        bool wrap = plugin_settings_row_wraps(row_types[i], wrap_labels && wrap_labels[i], bars ? bars[i] : -1);
         plugin_settings_list_row_state_t * old = &plugin_settings_list_row_state[slot][i];
         refresh_status = old->type == row_types[i] && old->row_height == heights[i] &&
-                         old->row_width == widths[i] && old->wrap == (wrap_labels && wrap_labels[i]) &&
+                         old->row_width == widths[i] && old->wrap == wrap &&
                          strcmp(old->icon_path, icon_paths[i] ? icon_paths[i] : "") == 0 &&
-                         strcmp(old->text_size, text_sizes[i] ? text_sizes[i] : "") == 0;
+                         strcmp(old->text_size, text_sizes[i] ? text_sizes[i] : "") == 0 &&
+                         strcmp(old->value, values && values[i] ? values[i] : "") == 0 &&
+                         old->bar == (bars ? bars[i] : -1);
     }
     for (int i = 0; i < n; i++) {
         plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][i];
         st->type = row_types[i];
-        st->wrap = wrap_labels && wrap_labels[i] && row_types[i] != PLUGIN_SETTINGS_ROW_SLIDER;
+        st->wrap = plugin_settings_row_wraps(row_types[i], wrap_labels && wrap_labels[i], bars ? bars[i] : -1);
         snprintf(st->label, st->wrap ? sizeof(st->label) : 96, "%s", labels[i] ? labels[i] : "");
         st->toggle_value = toggle_initial[i];
         st->slider_min = slider_min[i];
@@ -1471,6 +1538,8 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
         st->row_height = heights[i];
         st->row_width = widths[i];
         snprintf(st->text_size, sizeof(st->text_size), "%s", text_sizes[i] ? text_sizes[i] : "");
+        snprintf(st->value, sizeof(st->value), "%s", values && values[i] ? values[i] : "");
+        st->bar = bars ? bars[i] : -1;
     }
     plugin_settings_list_row_state_count[slot] = n;
 

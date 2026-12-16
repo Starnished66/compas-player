@@ -114,6 +114,7 @@
 #define PLUGIN_SETTINGS_ROW_TAP    0 /* plain tap row -- on_select(), no args */
 #define PLUGIN_SETTINGS_ROW_TOGGLE 1 /* on/off switch -- on_change(new_value: bool) */
 #define PLUGIN_SETTINGS_ROW_SLIDER 2 /* on_change(new_value: number), fires on release only */
+#define PLUGIN_SETTINGS_ROW_HEADER 4 /* section header caption, non-interactive */
 
 /* Two pool slots -- settings submenus nest shallower in practice than plain
  * list browsing (plugin.show_list()'s own pool is 4), so smaller with real

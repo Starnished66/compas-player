@@ -90,6 +90,8 @@ static void status_build_gauge(status_gauge_view_t * g, lv_obj_t * parent) {
     lv_label_set_text(g->bolt, LV_SYMBOL_CHARGE);
     lv_obj_center(g->bolt);
     g->value = status_label(g->column, GUI_FONT_ROLE_BODY);
+    lv_obj_set_width(g->value, LV_PCT(100));
+    lv_label_set_long_mode(g->value, LV_LABEL_LONG_WRAP);
     g->label = status_label(g->column, GUI_FONT_ROLE_STATUS);
     lv_obj_set_width(g->label, LV_PCT(100));
     lv_label_set_long_mode(g->label, LV_LABEL_LONG_WRAP);
@@ -121,6 +123,8 @@ plugin_status_view_t * plugin_status_build(lv_obj_t * parent, int slot) {
     lv_obj_set_width(view->caption, pill_row_default_width() - BOARD_SCALE_PX(24));
     lv_label_set_long_mode(view->caption, LV_LABEL_LONG_DOT);
     view->columns = status_box(body, LV_FLEX_FLOW_ROW);
+    /* Tops line up when only one gauge's label wraps. */
+    lv_obj_set_flex_align(view->columns, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
     view->tabs_title = add_section_header(body, "");
     view->tabs = status_box(body, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_flex_align(view->tabs, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
@@ -137,14 +141,19 @@ static void status_update_gauge(status_gauge_view_t * g, const plugin_status_gau
     lv_obj_t * image = lv_obj_get_child(g->art, 0);
     status_image(g->art, &image, g->image, item->image, BOARD_SCALE_PX(88), foreground);
     lv_obj_set_flag(g->art, LV_OBJ_FLAG_HIDDEN, image == NULL);
-    lv_color_t color = !item->charging && item->percent >= 0 && item->percent < 5
+    lv_color_t color = !item->no_low_warning && !item->charging && item->percent >= 0 && item->percent < 5
                            ? lv_color_hex(GUI_COLOR_BATTERY_WARNING) : foreground;
     lv_arc_set_value(g->ring, item->percent < 0 ? 0 : item->percent);
     lv_obj_set_style_arc_color(g->ring, foreground, LV_PART_MAIN);
     lv_obj_set_style_arc_color(g->ring, color, LV_PART_INDICATOR);
     lv_obj_set_style_text_color(g->bolt, color, 0);
     lv_obj_set_flag(g->bolt, LV_OBJ_FLAG_HIDDEN, !item->charging);
-    if (item->percent < 0) lv_label_set_text(g->value, "-");
+    bool big = item->value[0] != '\0';
+    lv_obj_set_flag(g->ring, LV_OBJ_FLAG_HIDDEN, item->no_ring);
+    lv_obj_set_flag(g->value, LV_OBJ_FLAG_HIDDEN, item->no_ring && !big);
+    lv_obj_set_style_text_font(g->value, gui_theme_font(big ? GUI_FONT_ROLE_TITLE : GUI_FONT_ROLE_BODY), 0);
+    if (big) lv_label_set_text(g->value, item->value);
+    else if (item->percent < 0) lv_label_set_text(g->value, "-");
     else lv_label_set_text_fmt(g->value, "%d%%", item->percent);
     lv_label_set_text(g->label, item->label);
 }
@@ -167,13 +176,20 @@ static int status_word_width(const char * text, const lv_font_t * font) {
     return widest;
 }
 
+/* A label inside the pill keeps clear of its rounded ends; one under an icon
+ * has the whole column. */
+static int status_tab_text_width(const plugin_status_tab_t * item, int width) {
+    return item->icon[0] ? width : width - BOARD_SCALE_PX(8);
+}
+
 static const lv_font_t * status_tab_font(const plugin_status_options_t * options, int width) {
     const lv_font_t * font = gui_theme_font(GUI_FONT_ROLE_STATUS);
     const int sizes[] = {18, 16, 12};
     for (size_t step = 0; ; step++) {
         bool fits = true;
         for (int i = 0; i < options->tab_count; i++)
-            if (status_word_width(options->tabs[i].label, font) > width) fits = false;
+            if (status_word_width(options->tabs[i].label, font) > status_tab_text_width(&options->tabs[i], width))
+                fits = false;
         if (fits) return font;
         if (step == sizeof(sizes) / sizeof(sizes[0])) return NULL;
         const lv_font_t * smaller = fallback_font_fixed(sizes[step]);
@@ -215,7 +231,7 @@ static int status_update_tab(status_tab_view_t * tab, const plugin_status_tab_t 
     lv_obj_set_style_bg_opa(tab->button, item->selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(tab->button, item->selected ? 0 : BOARD_SCALE_PX(2), 0);
     lv_obj_set_style_text_font(tab->label, font, 0);
-    status_tab_text(tab->label, item->label, font, width);
+    status_tab_text(tab->label, item->label, font, status_tab_text_width(item, width));
     lv_obj_set_width(tab->label, width);
     status_image(tab->button, &tab->icon, tab->image, item->icon, BOARD_SCALE_PX(44), color);
 
@@ -275,6 +291,7 @@ void plugin_status_update(plugin_status_view_t * view, const plugin_status_optio
     lv_obj_set_flag(view->caption, LV_OBJ_FLAG_HIDDEN, !options->caption[0]);
     lv_color_t foreground = lv_obj_get_style_text_color(view->gauges[0].value, 0);
     int width = pill_row_default_width() - BOARD_SCALE_PX(24);
+    lv_obj_set_flag(view->columns, LV_OBJ_FLAG_HIDDEN, options->gauge_count == 0);
     for (int i = 0; i < PLUGIN_STATUS_MAX; i++) {
         status_gauge_view_t * g = &view->gauges[i];
         lv_obj_set_flag(g->column, LV_OBJ_FLAG_HIDDEN, i >= options->gauge_count);

@@ -22,6 +22,9 @@ typedef struct plugin_control_dashboard_options {
     bool accent_first;
     bool active;
     char detail[128];
+    char unit[32];        /* word under the dial value; "" = "BPM" */
+    char value_text[32];  /* replaces the dial number; "" = the slider value */
+    bool readonly;        /* dial shows the slider value only: no drag, no -/+ */
 } plugin_control_dashboard_options_t;
 
 typedef void (*plugin_control_dashboard_tap_cb)(int slot, int row);
@@ -33,7 +36,8 @@ typedef struct {
 } plugin_control_dashboard_callbacks_t;
 
 /* Renders the conventional seven-row instrument layout: start/stop, one
- * tempo slider, tap tempo, then four compact settings actions. Returns false
+ * tempo slider, tap tempo, then four compact settings actions. A tile label's
+ * text after its first newline becomes that tile's muted second line. Returns false
  * if the row shape is unsupported; it never owns/copies callback state. */
 bool plugin_control_dashboard_build(lv_obj_t * parent,
                                     const plugin_control_dashboard_row_t * rows,

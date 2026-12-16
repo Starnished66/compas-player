@@ -228,10 +228,39 @@ static void dash_build_tile(lv_obj_t * parent, plugin_control_dashboard_context_
         lv_color_t foreground = lv_color_hex(gui_theme_prefers_light_text(accent_lv_color())
                                                  ? GUI_BREEZE_TEXT_ON_DARK : GUI_BREEZE_TEXT_ON_LIGHT);
         lv_obj_set_style_text_color(title, foreground, 0);
+        if (caption) lv_obj_set_style_text_color(caption, foreground, 0);
         if (item->icon_path && item->icon_path[0]) dash_recolor_latest_icon(tile, foreground);
     } else if (item->icon_path && item->icon_path[0]) {
         dash_recolor_latest_icon(tile, dash_theme_text_color());
     }
+}
+
+/* The six tiles in grid order: every row but the dial slider. */
+static const int dashboard_rows[6] = { 0, 2, 3, 4, 5, 6 };
+
+static bool dash_finish(plugin_control_dashboard_context_t * context, lv_obj_t * body,
+                        const plugin_control_dashboard_row_t * rows,
+                        const plugin_control_dashboard_options_t * options,
+                        const int32_t * row_heights, int32_t * grid_rows) {
+    lv_obj_t * tiles = lv_obj_create(body);
+    lv_obj_set_width(tiles, LV_PCT(100));
+    lv_obj_set_height(tiles, row_heights[0] + row_heights[1] + row_heights[2] + 2 * DASH_SCALE(8));
+    lv_obj_set_style_bg_opa(tiles, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(tiles, 0, 0);
+    lv_obj_set_style_pad_all(tiles, 0, 0);
+    lv_obj_set_style_pad_row(tiles, DASH_SCALE(8), 0);
+    lv_obj_set_style_pad_column(tiles, DASH_SCALE(8), 0);
+    static int32_t grid_columns[] = { LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST };
+    lv_obj_set_layout(tiles, LV_LAYOUT_GRID);
+    lv_obj_set_grid_dsc_array(tiles, grid_columns, grid_rows);
+    lv_obj_add_event_cb(tiles, dash_grid_rows_deleted, LV_EVENT_DELETE, grid_rows);
+    lv_obj_remove_flag(tiles, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    for (int i = 0; i < 6; i++) {
+        int row = dashboard_rows[i];
+        const char * detail = (row == 4 && options) ? options->detail : NULL;
+        dash_build_tile(tiles, context, &rows[row], row, i % 2, i / 2, detail, row_heights[i / 2], row == 0);
+    }
+    return true;
 }
 
 bool plugin_control_dashboard_build(lv_obj_t * parent,
@@ -273,7 +302,6 @@ bool plugin_control_dashboard_build(lv_obj_t * parent,
 
     int32_t * grid_rows = lv_malloc(sizeof(int32_t) * 4);
     if (!grid_rows) { free(context); return false; }
-    static const int dashboard_rows[6] = { 0, 2, 3, 4, 5, 6 };
     int32_t row_heights[3] = { DASH_SCALE(78), DASH_SCALE(78), DASH_SCALE(78) };
     for (int i = 0; i < 6; i++) {
         int row = dashboard_rows[i];
@@ -320,10 +348,16 @@ bool plugin_control_dashboard_build(lv_obj_t * parent,
     lv_obj_set_style_arc_color(arc, accent_lv_color(), LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
     lv_obj_set_style_border_width(arc, 0, LV_PART_KNOB);
-    context->arc = arc;
-    lv_obj_add_event_cb(arc, dash_arc_event, LV_EVENT_ALL, &context->row_events[tempo]);
-    lv_obj_remove_flag(arc, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    register_swipe_dead_zone(arc);
+    bool readonly = options && options->readonly;
+    if (readonly) {
+        /* Display only: the arc shows the value and the page keeps scrolling. */
+        lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
+    } else {
+        context->arc = arc;
+        lv_obj_add_event_cb(arc, dash_arc_event, LV_EVENT_ALL, &context->row_events[tempo]);
+        lv_obj_remove_flag(arc, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        register_swipe_dead_zone(arc);
+    }
 
     lv_obj_t * center = lv_obj_create(dial_panel);
     lv_obj_set_size(center, LV_PCT(100), LV_SIZE_CONTENT);
@@ -336,10 +370,12 @@ bool plugin_control_dashboard_build(lv_obj_t * parent,
     lv_obj_remove_flag(center, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     context->value_label = lv_label_create(center);
     char bpm[12]; snprintf(bpm, sizeof(bpm), "%d", rows[tempo].slider_value);
-    dash_label(context->value_label, bpm, GUI_FONT_ROLE_TITLE, false);
+    const char * value_text = options && options->value_text[0] ? options->value_text : bpm;
+    dash_label(context->value_label, value_text, GUI_FONT_ROLE_TITLE, false);
     lv_obj_set_style_text_font(context->value_label, &app_font_display, 0);
     lv_obj_t * unit = lv_label_create(center);
-    dash_label(unit, "BPM", GUI_FONT_ROLE_STATUS, true);
+    dash_label(unit, options && options->unit[0] ? options->unit : "BPM", GUI_FONT_ROLE_STATUS, true);
+    if (readonly) return dash_finish(context, body, rows, options, row_heights, grid_rows);
 
     lv_obj_t * down = lv_button_create(dial_panel);
     lv_obj_set_size(down, DASH_SCALE(42), DASH_SCALE(42));
@@ -367,23 +403,5 @@ bool plugin_control_dashboard_build(lv_obj_t * parent,
     lv_obj_align(up, LV_ALIGN_RIGHT_MID, -DASH_SCALE(10), 0);
     context->increment_event.arc = arc;
 
-    lv_obj_t * tiles = lv_obj_create(body);
-    lv_obj_set_width(tiles, LV_PCT(100));
-    lv_obj_set_height(tiles, row_heights[0] + row_heights[1] + row_heights[2] + 2 * DASH_SCALE(8));
-    lv_obj_set_style_bg_opa(tiles, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(tiles, 0, 0);
-    lv_obj_set_style_pad_all(tiles, 0, 0);
-    lv_obj_set_style_pad_row(tiles, DASH_SCALE(8), 0);
-    lv_obj_set_style_pad_column(tiles, DASH_SCALE(8), 0);
-    static int32_t grid_columns[] = { LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST };
-    lv_obj_set_layout(tiles, LV_LAYOUT_GRID);
-    lv_obj_set_grid_dsc_array(tiles, grid_columns, grid_rows);
-    lv_obj_add_event_cb(tiles, dash_grid_rows_deleted, LV_EVENT_DELETE, grid_rows);
-    lv_obj_remove_flag(tiles, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    for (int i = 0; i < 6; i++) {
-        int row = dashboard_rows[i];
-        const char * detail = (row == 4 && options) ? options->detail : NULL;
-        dash_build_tile(tiles, context, &rows[row], row, i % 2, i / 2, detail, row_heights[i / 2], row == 0);
-    }
-    return true;
+    return dash_finish(context, body, rows, options, row_heights, grid_rows);
 }

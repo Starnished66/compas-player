@@ -9,6 +9,9 @@ typedef struct {
     char label[96];
     int percent; /* -1 is unknown */
     bool charging;
+    bool no_low_warning; /* below 5% keeps the normal color: not a battery */
+    bool no_ring; /* image and label only: no ring, no percent */
+    char value[24]; /* "" = none; a large number shown instead of the ring */
 } plugin_status_gauge_t;
 
 typedef struct {
