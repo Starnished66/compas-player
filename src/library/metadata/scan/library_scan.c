@@ -172,6 +172,8 @@ static bool scan_all_songs_with_timeout(const char * root, int * out_spool_fd,
     w->root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (w->root_fd < 0) { free(w); return false; }
     snprintf(w->root, sizeof(w->root), "/proc/self/fd/%d", w->root_fd);
+    /* A power cut or a pulled card can leave the last scan's file behind. */
+    unlinkat(w->root_fd, ".compas_scan.tmp", 0);
     w->spool_fd = openat(w->root_fd, ".compas_scan.tmp", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (w->spool_fd < 0) { close(w->root_fd); free(w); return false; }
     unlinkat(w->root_fd, ".compas_scan.tmp", 0);
