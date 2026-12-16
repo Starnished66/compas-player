@@ -800,10 +800,12 @@ static void player_publish_roles(lv_obj_t * scr, player_roles_t * r) {
     volume_slider = r->volume;
 }
 
-/* An invisible back button stays tappable: hit-testing ignores opacity. */
+/* An invisible back button stays tappable: hit-testing ignores opacity.
+ * Layered opacity, because layout timelines fade the plain opacity in and
+ * out with the lyrics; at zero LVGL skips drawing it entirely. */
 static void player_apply_dismiss_opa(lv_obj_t * dismiss) {
     bool hidden = current_settings.hide_player_topbar && current_settings.hide_player_back_button;
-    lv_obj_set_style_opa(dismiss, hidden ? LV_OPA_TRANSP : LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_opa_layered(dismiss, hidden ? LV_OPA_TRANSP : LV_OPA_COVER, LV_PART_MAIN);
 }
 
 static void player_bind_lyrics_look(lv_obj_t * scr, const player_roles_t * r) {
