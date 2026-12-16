@@ -3,6 +3,8 @@
  * off on a clean exit. */
 
 #include "../../hardware/power/charge_boot.h"
+#include "../../core/persistence/settings_file_flag.h"
+#include "../../core/system/lifecycle/sd_release.h"
 #include "../scan/scanner.h"
 #include "../install/installer.h"
 #include "../display/fb_draw.h"
@@ -59,28 +61,10 @@ void boot_checkpoint(const char *step) { bootloader_checkpoint(step); }
 
 static void record_shutdown_phase(const char * phase, int error);
 
-/* The kernel marks a FAT volume dirty while it is mounted writable and
- * clears the mark only on unmount or a read-only remount. The player has
- * exited here, so its files are closed; finish pending writes and release
- * the volume cleanly before rebooting. */
+/* The player has exited here, so its files are closed. */
 static void release_sd_card(void) {
-    bootloader_checkpoint("shutdown storage sync begin");
-    sync();
-    bootloader_checkpoint("shutdown storage sync done; SD unmount begin");
-    if (umount2(SD_MOUNT_POINT, 0) == 0) {
-        record_shutdown_phase("sd unmounted", 0);
-        return;
-    }
-    int error = errno;
-    if (error == EINVAL || error == ENOENT) {
-        record_shutdown_phase("sd not mounted", error);
-        return;
-    }
-    record_shutdown_phase("sd unmount failed", error);
-    if (mount(NULL, SD_MOUNT_POINT, NULL, MS_REMOUNT | MS_RDONLY, NULL) == 0)
-        record_shutdown_phase("sd remounted read-only", 0);
-    else
-        record_shutdown_phase("sd read-only remount failed", errno);
+    bootloader_checkpoint("shutdown storage sync begin; SD unmount begin");
+    sd_release(record_shutdown_phase);
 }
 
 /* stderr from the player is not kept across a reboot, so an abnormal exit
@@ -268,7 +252,7 @@ static void reboot_device(bool requested_restart) {
 }
 
 static void poweroff_device(void) {
-    bool charge = charge_boot_request_shutdown();
+    bool charge = charge_boot_request_shutdown(settings_file_flag("car_mode_enabled"));
     release_sd_card();
     if (charge) {
         sync();

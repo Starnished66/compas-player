@@ -7,6 +7,8 @@
 #include "../../../library/tagcache/core/tagcache.h"
 #include "../../../audio/engine/audio.h"
 #include "reboot_handoff.h"
+#include "sd_release.h"
+#include "../runtime/board_config.h"
 #include "../../../ui/player/queue/resume_crash_guard.h"
 #include "../../../ui/player/layout/layout_crash_guard.h"
 #include "../../../network/bluetooth/control/bluetooth_control.h"
@@ -110,12 +112,22 @@ static void shutdown_terminal(int action) {
     resume_crash_guard_clear(); /* a deliberate power-off is not a crash */
     layout_crash_guard_clean_exit();
     bt_control_debug_capture_release(true);
-    if (charge_boot_request_shutdown()) {
+    bool car_mode = current_settings.car_mode_enabled;
+    if (charge_boot_request_shutdown(car_mode)) {
         /* The loader owns the final poweroff or charging restart. */
         if (parent_is_bootloader()) _exit(0);
         if (idle_shutdown_reboot_handoff()) return;
         (void)charge_boot_mark_off();
     }
+#if BOARD_R1_HARDWARE
+    if (car_mode) {
+        /* Firmware v1.6.5's loader clears the running mark when the player
+         * exits, which sends the next cable start to the charging screen.
+         * Power off here instead, keeping the mark. */
+        sd_release(NULL);
+        (void)reboot(RB_POWER_OFF);
+    }
+#endif
     sync();
     execl("/sbin/poweroff", "poweroff", (char *)NULL);
     (void)reboot(RB_POWER_OFF);
