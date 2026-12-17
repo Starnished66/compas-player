@@ -465,6 +465,7 @@ static void scan_result_reset(void) {
     scan_job.result.failed_count = 0;
     scan_job.result.matched_existing = 0;
     scan_job.result.identity_changed = false;
+    scan_job.result.tag_upgrade = false;
     scan_job.result.succeeded = false;
     scan_job.result.incomplete = false;
     scan_job.result.load_blocked = false;
@@ -895,6 +896,7 @@ static void library_scan_once_with_options(bool force_all_metadata) {
     if (missing_paths) scan_job.result.identity_changed = true;
     /* The upgrade follows the same rules as any other update: unreadable files
      * and folders are stepped over and their songs keep their stored tags. */
+    scan_job.result.tag_upgrade = tag_upgrade;
     if (tag_upgrade) metadata_db_complete_tag_upgrade();
     if (!tag_upgrade && library_scan_refresh_skips_commit(force_all_metadata, preserve_rebuild, skipped_count,
                                           scan_job.result.changed_count, row_inserted, false)) {

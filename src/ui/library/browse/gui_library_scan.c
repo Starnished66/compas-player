@@ -946,9 +946,10 @@ static void finish_cancelled_rescan(library_rescan_mode_t mode, bool published) 
     finish_setup_scan(false);
 }
 
-/* The message for a scan that finished without error. */
+/* The message for a scan that finished without error. The one-time format
+ * update is a library update to the user, not a metadata refresh. */
 static void show_rescan_result(library_rescan_mode_t mode, const library_scan_result_t * result) {
-    if (mode != LIBRARY_RESCAN_NORMAL) {
+    if (mode != LIBRARY_RESCAN_NORMAL && !result->tag_upgrade) {
         /* Parser failures, non-ENOENT stat errors and skipped folders all
          * mean some songs were not re-read. */
         if (result->failed_count > 0 || result->incomplete)

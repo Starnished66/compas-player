@@ -46,6 +46,7 @@ typedef struct {
     bool saved;
     bool published;
     bool identity_changed;
+    bool tag_upgrade; /* this refresh was the one-time library format update */
     int refreshed_count;
     int changed_count;
     int failed_count;
