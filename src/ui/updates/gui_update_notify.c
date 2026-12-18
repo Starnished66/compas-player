@@ -28,6 +28,7 @@ static prompt_kind_t prompt_kind;
 static bool prompt_showing;
 static bool open_firmware_pending; /* Updates screen is opening; start its online check next */
 static bool looked;
+static bool checked_since_boot; /* every start checks once, then once a day */
 static uint32_t last_look_ms, look_spacing_ms;
 static char firmware_version[64];
 
@@ -40,6 +41,7 @@ static int64_t clock_now(void) {
 }
 
 static bool check_due(void) {
+    if (!checked_since_boot) return true;
     int64_t now = clock_now();
     int64_t last = current_settings.update_check_last;
     if (now < CLOCK_PLAUSIBLE_EPOCH || last > now) return true;
@@ -47,6 +49,7 @@ static bool check_due(void) {
 }
 
 static void record_check(void) {
+    checked_since_boot = true;
     int64_t now = clock_now();
     if (now < CLOCK_PLAUSIBLE_EPOCH) return;
     current_settings.update_check_last = now;
@@ -128,9 +131,12 @@ static void hide_prompt(void) {
     prompt_kind = PROMPT_NONE;
 }
 
+/* Later on a new release still offers the plugin updates. */
 static void prompt_later_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    bool firmware = prompt_kind == PROMPT_FIRMWARE;
     hide_prompt();
+    if (firmware) start_plugin_check();
 }
 
 static void prompt_update_cb(lv_event_t * e) {
