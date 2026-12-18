@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Standard Android-style "switch class" jack-detect node -- verified on
  * real hardware (not guessed): reads "0" with nothing plugged in and "1"
@@ -32,6 +33,10 @@ enum HEADPHONE_STATE get_headphone_state(void) {
     if (switch_is_active(BALANCED_SWITCH_STATE_PATH)) return HEADPHONE_STATE_BALANCED;
     if (switch_is_active(HEADSET_SWITCH_STATE_PATH)) return HEADPHONE_STATE_HEADSET;
     return HEADPHONE_STATE_NONE;
+}
+
+bool headphone_detection_available(void) {
+    return access(HEADSET_SWITCH_STATE_PATH, R_OK) == 0;
 }
 
 #ifndef HOST_BUILD

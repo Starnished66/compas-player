@@ -147,6 +147,22 @@ static void sync_accessory_volume(void) {
     }
 }
 
+/* Headphones, Bluetooth or USB audio, as last sampled by poll_output_connection(). */
+static bool output_connected = true;
+
+static void pause_for_missing_output(void) {
+    if (!audio_is_playing()) return;
+    audio_toggle_pause();
+    set_play_button_state(false);
+    show_info_toast(TR("Paused: headphones disconnected"));
+}
+
+/* Playback started with nothing connected never sees a disconnect, and an
+ * endless queue would keep the device awake until the battery runs out. */
+static void pause_next_track_without_output(void) {
+    if (!output_connected && headphone_detection_available()) pause_for_missing_output();
+}
+
 static void consume_playback_events(void) {
     uint64_t playback_err_gen = 0;
     audio_error_t playback_err = audio_consume_error_ex(&playback_err_gen);
@@ -154,8 +170,10 @@ static void consume_playback_events(void) {
         gui_player_handle_playback_error_ex(playback_err, playback_err_gen);
     } else if (audio_consume_track_advanced()) {
         gui_player_handle_auto_advance();
+        pause_next_track_without_output();
     } else if (audio_consume_track_finished()) {
         gui_player_handle_track_finished();
+        pause_next_track_without_output();
     }
 }
 
@@ -376,20 +394,13 @@ static bool bt_output_connected_debounced(void) {
 static void poll_output_connection(void) {
     bool bt_connected_debounced = bt_output_connected_debounced();
 
-    static bool last_output_connected = true; /* starts true so nothing fires before any real state has been sampled */
+    bool was_connected = output_connected;
+    bool usb_connected = !audio_output_is_local_requested() && !audio_output_is_bluetooth_requested();
     /* Headphone detection covers both single-ended and balanced jacks. */
-    bool output_connected = get_headphone_state() != HEADPHONE_STATE_NONE || bt_connected_debounced;
+    output_connected = get_headphone_state() != HEADPHONE_STATE_NONE || bt_connected_debounced || usb_connected;
     /* Pause playback on disconnect while preserving decoder and position
-     * so playback can resume when an output is reconnected. Only triggers
-     * if audio is actively playing to avoid toggling an already-paused track. */
-    bool was_playing = audio_is_playing();
-    if (last_output_connected && !output_connected && was_playing) {
-        DBG_LOG("gui: output disconnected while playing -- pausing playback\n");
-        audio_toggle_pause();
-        set_play_button_state(false);
-        show_info_toast(TR("Paused: headphones disconnected"));
-    }
-    last_output_connected = output_connected;
+     * so playback can resume when an output is reconnected. */
+    if (was_connected && !output_connected) pause_for_missing_output();
 
     /* Synchronize balanced output routing for hardware supporting balanced jacks. */
     audio_output_sync_balanced_output();
