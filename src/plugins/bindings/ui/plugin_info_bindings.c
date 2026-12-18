@@ -21,6 +21,7 @@ static const char * const plugin_capabilities[] = {
     "headset.page",
     "ui.settings_text",
     "ui.settings_dashboard",
+    "ui.settings_list_faders",
     "ui.settings_status",
     "ui.settings_status_no_gauges",
     "ui.settings_status_no_ring",
