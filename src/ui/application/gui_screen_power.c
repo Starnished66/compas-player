@@ -90,6 +90,11 @@ static bool idle_blocked_by_external_power = false;
 /* Idle power off was requested and has not yet been seen to either end the process or be refused. */
 static bool idle_poweroff_requested = false;
 
+/* An empty battery has to stay empty this long before the device powers off. */
+#define EMPTY_BATTERY_CONFIRM_S 15
+static bool empty_battery_seen = false;
+static uint32_t empty_battery_since_tick = 0;
+
 /* An idle sleep that returned without anyone pressing anything is an
  * unconfirmed wake: the screen comes on, but with no input for a minute it
  * goes dark again and the idle action is due at once. Any input confirms it. */
@@ -1078,7 +1083,7 @@ static bool idle_power_action_ready(bool external_power_blocks_idle) {
         lv_tick_elaps(screen_off_since_tick) >= idle_action_delay_ms() &&
         !shutdown_background_work_active() &&
         gui_network_prepare_radio_sleep();
-    if (!ready) gui_network_usb_dac_power_cancelled(USB_DAC_POWER_IDLE);
+    if (!ready && !empty_battery_seen) gui_network_usb_dac_power_cancelled(USB_DAC_POWER_IDLE);
     return ready;
 }
 
@@ -1243,6 +1248,27 @@ static void poll_idle_poweroff_aborted(void) {
     gui_shell_bt_dac_resumed();
 }
 
+/* Powers off cleanly, whatever is running and whether or not the screen is on,
+ * before the power chip cuts the supply with the SD card still in use. */
+static void poll_empty_battery(void) {
+    if (!battery_is_nearly_empty()) {
+        if (empty_battery_seen) gui_network_usb_dac_power_cancelled(USB_DAC_POWER_IDLE);
+        empty_battery_seen = false;
+        return;
+    }
+    if (!empty_battery_seen) {
+        empty_battery_seen = true;
+        empty_battery_since_tick = lv_tick_get();
+        char message[96];
+        snprintf(message, sizeof(message), TR("Battery empty: powering off in %d s"), EMPTY_BATTERY_CONFIRM_S);
+        show_info_toast(message);
+    }
+    if (idle_shutdown_pending() || lv_tick_elaps(empty_battery_since_tick) < EMPTY_BATTERY_CONFIRM_S * 1000u) return;
+    idle_power_off();
+    /* Refused or could not save: try again after the same wait. */
+    if (idle_poweroff_requested) empty_battery_since_tick = lv_tick_get();
+}
+
 screen_poll_result_t poll_screen_power(void) {
     bool screen_was_on = backlight_screen_is_on();
 
@@ -1253,6 +1279,7 @@ screen_poll_result_t poll_screen_power(void) {
     poll_wake_confirmation();
     poll_screen_inactivity_timeout();
     poll_idle_poweroff_aborted();
+    poll_empty_battery();
 
     /* Battery: skip every bit of UI-only refresh work below (label updates,
      * and especially the wpa_cli/bluetoothctl subprocess forks behind

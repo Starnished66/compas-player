@@ -382,3 +382,20 @@ bool battery_is_full(void) {
     if (!read_best_battery_status(status, sizeof(status))) return false;
     return strcmp(status, "Full") == 0;
 }
+
+/* The kernel gauge driver distrusts a 0% reading from this voltage up. */
+#define NEARLY_EMPTY_PERCENT 2
+#define NEARLY_EMPTY_MAX_UV 3700000L
+
+bool battery_is_nearly_empty(void) {
+    char voltage[16];
+    pthread_mutex_lock(&battery_cache_mutex);
+    bool low = refresh_battery_cache_locked() && cached_capacity <= NEARLY_EMPTY_PERCENT &&
+               read_sysfs_attr(cached_battery_device, "voltage_now", voltage, sizeof(voltage));
+    pthread_mutex_unlock(&battery_cache_mutex);
+    if (!low) return false;
+
+    long microvolts = strtol(voltage, NULL, 10);
+    return microvolts > 0 && microvolts < NEARLY_EMPTY_MAX_UV &&
+           battery_get_external_power_state() == BATTERY_EXTERNAL_POWER_DISCONNECTED;
+}

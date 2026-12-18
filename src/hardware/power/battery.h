@@ -41,4 +41,8 @@ bool battery_is_charging(void);
  * on the host simulator or if no battery device is found. */
 bool battery_is_full(void);
 
+/* True when the battery is about to run out: 2% or less, confirmed by the cell
+ * voltage (the gauge can hold a false 0%), and known to be unplugged. */
+bool battery_is_nearly_empty(void);
+
 #endif /* BATTERY_H */
