@@ -136,10 +136,13 @@ static void add_customization_help(lv_obj_t *list) {
     lv_obj_set_style_text_align(help, LV_TEXT_ALIGN_LEFT, 0);
 }
 
+/* Fixed switch rows above the reorderable Quick Drawer items. */
+#define QUICK_DRAWER_TOGGLE_COUNT 4
+
 /* Rows of the offered entries in saved order, then the rest; unoffered rows stay hidden at the end. */
 static void place_ui_order_rows(const ui_item_order_t * order, int item_count) {
     bool listed[UI_ORDER_MAX] = { false };
-    int visual_index = ui_order_kind == UI_ORDER_DRAWER ? 3 : 0;
+    int visual_index = ui_order_kind == UI_ORDER_DRAWER ? QUICK_DRAWER_TOGGLE_COUNT : 0;
     for (unsigned pos = 0; pos < order->count; ++pos) {
         int id = order->ids[pos];
         if (id >= item_count || listed[id] || !ui_order_rows[id]) continue;
@@ -270,13 +273,15 @@ static void quick_drawer_setting_toggle_cb(lv_event_t * e) {
     int which = (int)(intptr_t)lv_event_get_user_data(e);
     if (which == 0) current_settings.ui_customization.drawer_enabled = !current_settings.ui_customization.drawer_enabled;
     else if (which == 1) current_settings.ui_customization.drawer_eq_visible = !current_settings.ui_customization.drawer_eq_visible;
-    else current_settings.quick_drawer_volume_visible = !current_settings.quick_drawer_volume_visible;
+    else if (which == 2) current_settings.quick_drawer_volume_visible = !current_settings.quick_drawer_volume_visible;
+    else current_settings.quick_drawer_brightness_visible = !current_settings.quick_drawer_brightness_visible;
     settings_save_async(&current_settings);
     bool value = which == 0 ? current_settings.ui_customization.drawer_enabled :
                  which == 1 ? current_settings.ui_customization.drawer_eq_visible :
-                              current_settings.quick_drawer_volume_visible;
+                 which == 2 ? current_settings.quick_drawer_volume_visible :
+                              current_settings.quick_drawer_brightness_visible;
     topbar_set_clicked_row_switch(e, value);
-    if (which == 2) gui_shell_refresh_quick_drawer_volume_visibility();
+    if (which >= 2) gui_shell_refresh_quick_drawer_volume_visibility();
     else gui_shell_apply_customization();
 }
 static void add_quick_drawer_toggles(lv_obj_t * list) {
@@ -284,7 +289,10 @@ static void add_quick_drawer_toggles(lv_obj_t * list) {
         { N_("Enabled"), current_settings.ui_customization.drawer_enabled, 0 },
         { N_("Equalizer"), current_settings.ui_customization.drawer_eq_visible, 1 },
         { N_("Volume slider"), current_settings.quick_drawer_volume_visible, 2 },
+        { N_("Brightness slider"), current_settings.quick_drawer_brightness_visible, 3 },
     };
+    _Static_assert(sizeof(toggles) / sizeof(toggles[0]) == QUICK_DRAWER_TOGGLE_COUNT,
+                   "QUICK_DRAWER_TOGGLE_COUNT must match the toggle rows");
     for (size_t i = 0; i < sizeof(toggles) / sizeof(toggles[0]); ++i) {
         lv_obj_t * row = add_pill_toggle_row(list, TR(toggles[i].label), toggles[i].value, NULL);
         lv_obj_add_event_cb(row, quick_drawer_setting_toggle_cb, LV_EVENT_CLICKED, (void *)toggles[i].which);

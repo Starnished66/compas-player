@@ -164,6 +164,7 @@ const i18n_entry_t i18n_entries_vi[] = {
     {"Books", (const char * const[]){"Sách"}, 1},
     {"Books refreshed", (const char * const[]){"Sách được làm mới"}, 1},
     {"Brightness", (const char * const[]){"Độ sáng"}, 1},
+    {"Brightness slider", (const char * const[]){"Thanh trượt độ sáng"}, 1},
     {"Build", (const char * const[]){"Tạo"}, 1},
     {"Build it now? This may take a while.", (const char * const[]){"Tạo ngay? Việc này có thể mất một lúc."}, 1},
     {"Bundled games and their saves will be removed. Games in SD/Games are kept.", (const char * const[]){"Các trò chơi cài sẵn và dữ liệu lưu của chúng sẽ bị xóa. Trò chơi trong SD/Games vẫn được giữ."}, 1},

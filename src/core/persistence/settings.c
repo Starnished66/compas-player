@@ -163,6 +163,7 @@ static const pfield_t plain_fields[] = {
     PF("play_mode", PF_INT, play_mode),
     PF("swipe_up_home_enabled", PF_BOOL, swipe_up_home_enabled),
     PF("quick_drawer_volume_visible", PF_BOOL, quick_drawer_volume_visible),
+    PF("quick_drawer_brightness_visible", PF_BOOL, quick_drawer_brightness_visible),
     PF("quick_drawer_enabled", PF_BOOL, ui_customization.drawer_enabled),
     PF("quick_drawer_eq_visible", PF_BOOL, ui_customization.drawer_eq_visible),
     PF("startup_volume_fixed_enabled", PF_BOOL, startup_volume_fixed_enabled),
@@ -532,6 +533,7 @@ static void set_defaults(player_settings_t * out) {
     out->play_mode = 0; /* PLAY_MODE_SEQUENTIAL */
     out->swipe_up_home_enabled = true;
     out->quick_drawer_volume_visible = true;
+    out->quick_drawer_brightness_visible = true;
     ui_customization_defaults(&out->ui_customization);
     out->startup_volume_fixed_enabled = true; /* matches stock's own default */
     out->startup_volume_fixed_percent = 20;

@@ -164,6 +164,7 @@ const i18n_entry_t i18n_entries_fi[] = {
     {"Books", (const char * const[]){"Kirjat"}, 1},
     {"Books refreshed", (const char * const[]){"Kirjat päivitetty"}, 1},
     {"Brightness", (const char * const[]){"Kirkkaus"}, 1},
+    {"Brightness slider", (const char * const[]){"Kirkkauden liukusäädin"}, 1},
     {"Build", (const char * const[]){"Rakenna"}, 1},
     {"Build it now? This may take a while.", (const char * const[]){"Luodaanko nyt? Tämä voi kestää hetken."}, 1},
     {"Bundled games and their saves will be removed. Games in SD/Games are kept.", (const char * const[]){"Mukana tulleet pelit ja niiden tallennukset poistetaan. Kansion SD/Games pelit säilyvät."}, 1},

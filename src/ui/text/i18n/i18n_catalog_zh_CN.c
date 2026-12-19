@@ -164,6 +164,7 @@ const i18n_entry_t i18n_entries_zh_CN[] = {
     {"Books", (const char * const[]){"电子书"}, 1},
     {"Books refreshed", (const char * const[]){"电子书已刷新"}, 1},
     {"Brightness", (const char * const[]){"亮度"}, 1},
+    {"Brightness slider", (const char * const[]){"亮度滑块"}, 1},
     {"Build", (const char * const[]){"编译版本"}, 1},
     {"Build it now? This may take a while.", (const char * const[]){"现在建立？这可能需要一些时间。"}, 1},
     {"Bundled games and their saves will be removed. Games in SD/Games are kept.", (const char * const[]){"内置游戏及其存档将被移除，SD/Games 中的游戏会保留。"}, 1},

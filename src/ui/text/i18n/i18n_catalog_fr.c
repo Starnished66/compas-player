@@ -164,6 +164,7 @@ const i18n_entry_t i18n_entries_fr[] = {
     {"Books", (const char * const[]){"Livres"}, 1},
     {"Books refreshed", (const char * const[]){"Livres actualisés"}, 1},
     {"Brightness", (const char * const[]){"Luminosité"}, 1},
+    {"Brightness slider", (const char * const[]){"Curseur de luminosité"}, 1},
     {"Build", (const char * const[]){"Créer"}, 1},
     {"Build it now? This may take a while.", (const char * const[]){"Créer maintenant ? Cela peut prendre un moment."}, 1},
     {"Bundled games and their saves will be removed. Games in SD/Games are kept.", (const char * const[]){"Les jeux fournis et leurs sauvegardes seront supprimés. Les jeux dans SD/Games sont conservés."}, 1},

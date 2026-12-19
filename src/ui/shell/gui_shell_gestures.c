@@ -315,12 +315,12 @@ static void prefetch_press_targets(lv_point_t point) {
                                    gui_navigation_get_depth() > 1, home, drawer);
 }
 
-/* Whether `point` falls in a slider's click area (the V1 drawer also hides
- * its sliders while the expansion is dragged open). */
+/* Whether `point` falls in a visible slider's click area (the V1 drawer also
+ * hides its sliders while the expansion is dragged open). */
 static bool quick_drawer_slider_hit(lv_obj_t * track, lv_point_t point) {
+    if (lv_obj_has_flag(track, LV_OBJ_FLAG_HIDDEN)) return false;
 #if defined(BOARD_TEMPOTEC_V1)
-    if (quick_drawer_expansion_y > 0 ||
-        lv_obj_has_flag(track, LV_OBJ_FLAG_HIDDEN)) return false;
+    if (quick_drawer_expansion_y > 0) return false;
 #endif
     lv_area_t area;
     lv_obj_get_click_area(track, &area);

@@ -308,6 +308,7 @@ typedef struct {
      * degrees so the device can be used with the headphone jack on top. */
     bool screen_upside_down;
     bool quick_drawer_volume_visible;
+    bool quick_drawer_brightness_visible;
     ui_customization_t ui_customization;
 
     /* Charge-status LEDs (/sys/class/leds/{red,blue}, see led_control.h) --

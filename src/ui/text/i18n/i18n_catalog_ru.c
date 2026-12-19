@@ -164,6 +164,7 @@ const i18n_entry_t i18n_entries_ru[] = {
     {"Books", (const char * const[]){"Книги"}, 1},
     {"Books refreshed", (const char * const[]){"Книги обновлены"}, 1},
     {"Brightness", (const char * const[]){"Яркость"}, 1},
+    {"Brightness slider", (const char * const[]){"Ползунок яркости"}, 1},
     {"Build", (const char * const[]){"Пересобрать БД"}, 1},
     {"Build it now? This may take a while.", (const char * const[]){"Создать сейчас? Это может занять некоторое время."}, 1},
     {"Bundled games and their saves will be removed. Games in SD/Games are kept.", (const char * const[]){"Комплектные игры и их сохранения будут удалены. Игры в SD/Games останутся."}, 1},

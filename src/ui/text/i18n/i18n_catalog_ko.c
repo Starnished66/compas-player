@@ -164,6 +164,7 @@ const i18n_entry_t i18n_entries_ko[] = {
     {"Books", (const char * const[]){"도서"}, 1},
     {"Books refreshed", (const char * const[]){"도서를 새로 고쳤습니다"}, 1},
     {"Brightness", (const char * const[]){"밝기"}, 1},
+    {"Brightness slider", (const char * const[]){"밝기 슬라이더"}, 1},
     {"Build", (const char * const[]){"빌드"}, 1},
     {"Build it now? This may take a while.", (const char * const[]){"지금 빌드할까요? 시간이 걸릴 수 있습니다."}, 1},
     {"Bundled games and their saves will be removed. Games in SD/Games are kept.", (const char * const[]){"기본 제공 게임과 저장 데이터가 삭제됩니다. SD/Games의 게임은 유지됩니다."}, 1},

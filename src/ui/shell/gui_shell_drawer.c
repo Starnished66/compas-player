@@ -680,38 +680,31 @@ void poll_sleep_timer(void) {
         gui_sleep_timer_expired();
     }
 }
+static void quick_drawer_set_row_hidden(lv_obj_t * const * row, size_t count, bool hide) {
+    for (size_t i = 0; i < count; i++)
+        if (row[i]) lv_obj_set_flag(row[i], LV_OBJ_FLAG_HIDDEN, hide);
+}
 void gui_shell_refresh_quick_drawer_volume_visibility(void) {
 #if defined(BOARD_TEMPOTEC_V1)
     bool collapsed = quick_drawer_expansion_y == 0;
     lv_obj_t * brightness_row[] = { quick_drawer_brightness_container, quick_drawer_brightness_icon,
                                     quick_drawer_brightness_label, quick_drawer_brightness_track };
-    for (size_t i = 0; i < sizeof(brightness_row) / sizeof(brightness_row[0]); i++) {
-        if (!brightness_row[i]) continue;
-        lv_obj_set_flag(brightness_row[i], LV_OBJ_FLAG_HIDDEN, !collapsed);
-    }
+    bool brightness_hide = !collapsed;
 #else
-    {
-        lv_obj_t * brightness_row[] = { quick_drawer_brightness_track, quick_drawer_brightness_icon,
-                                        quick_drawer_brightness_label };
-        bool hide = quick_drawer_many_tiles && quick_drawer_expansion_y > 0;
-        for (size_t i = 0; i < sizeof(brightness_row) / sizeof(brightness_row[0]); i++)
-            if (brightness_row[i]) lv_obj_set_flag(brightness_row[i], LV_OBJ_FLAG_HIDDEN, hide);
-    }
+    lv_obj_t * brightness_row[] = { quick_drawer_brightness_track, quick_drawer_brightness_icon,
+                                    quick_drawer_brightness_label };
+    bool brightness_hide = quick_drawer_many_tiles && quick_drawer_expansion_y > 0;
 #endif
+    quick_drawer_set_row_hidden(brightness_row, sizeof(brightness_row) / sizeof(brightness_row[0]),
+                                brightness_hide || !current_settings.quick_drawer_brightness_visible);
     lv_obj_t * row[] = { quick_drawer_volume_container, quick_drawer_volume_icon, quick_drawer_volume_track,
                          quick_drawer_volume_label };
-    for (size_t i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
-        if (!row[i]) continue;
-        if (ui_customization_drawer_volume_visible() &&
-            (!quick_drawer_many_tiles || quick_drawer_expansion_y == 0)
+    bool volume_show = ui_customization_drawer_volume_visible() &&
+                       (!quick_drawer_many_tiles || quick_drawer_expansion_y == 0);
 #if defined(BOARD_TEMPOTEC_V1)
-            && quick_drawer_expansion_y == 0
+    volume_show = volume_show && quick_drawer_expansion_y == 0;
 #endif
-            )
-            lv_obj_remove_flag(row[i], LV_OBJ_FLAG_HIDDEN);
-        else
-            lv_obj_add_flag(row[i], LV_OBJ_FLAG_HIDDEN);
-    }
+    quick_drawer_set_row_hidden(row, sizeof(row) / sizeof(row[0]), !volume_show);
     if (quick_drawer_eq_button)
         lv_obj_set_flag(quick_drawer_eq_button, LV_OBJ_FLAG_HIDDEN,
             !ui_customization_effective().drawer_eq_visible ||
