@@ -58,6 +58,9 @@ typedef enum {
  * network thread only publishes the request and reads/writes its snapshot. */
 bool remote_control_consume_import_request(bool *out_start);
 void remote_control_set_import_state(remote_import_state_t state, const char *error);
+/* UI thread publishes the battery here; the HTTP thread only reads the snapshot.
+ * level < 0 means unknown (also the state before the first sample). */
+void remote_control_set_battery(int level, bool charging);
 void remote_control_get_import_state(remote_import_state_t *state, char *error, size_t error_size);
 
 typedef enum {

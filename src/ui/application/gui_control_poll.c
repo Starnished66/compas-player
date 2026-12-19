@@ -25,6 +25,7 @@
 #include "../plugins/emulators/gui_emulator_store.h"
 #include "../../hardware/indicators/led_control.h"
 #include "../../hardware/power/charge_limiter.h"
+#include "../../network/remote/control/remote_control.h"
 #include "../../core/system/lifecycle/idle_shutdown.h"
 #include <stdlib.h>
 #include <string.h>
@@ -243,7 +244,10 @@ static void poll_hardware_status(void) {
     led_control_poll(current_settings.led_indicator_enabled);
     PERF_MARK("led_status");
     plugin_manager_notify_volume_changed((int) (audio_get_volume() * 100.0f + 0.5f));
-    plugin_manager_poll_battery();
+    /* One battery reading per tick for plugins and for /api/status (the HTTP thread reads no hardware). */
+    battery_status_t battery = battery_read_status();
+    plugin_manager_poll_battery(&battery);
+    remote_control_set_battery(battery.level, battery.charging);
     PERF_MARK("plugin_battery");
     headphone_status_refresh_earpods_adc();
     PERF_MARK("hardware");

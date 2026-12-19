@@ -296,6 +296,7 @@ extern const luaL_Reg plugin_files_funcs[];
 /* plugin_playback_bindings.c */
 extern lua_State * mseb_owner;
 extern const char * const plugin_route_names[];
+plugin_battery_info_t plugin_battery_info_from(const battery_status_t * status);
 plugin_battery_info_t plugin_read_battery_info(void);
 void push_battery_info(lua_State * L, const plugin_battery_info_t * info);
 int current_volume_percent(void);

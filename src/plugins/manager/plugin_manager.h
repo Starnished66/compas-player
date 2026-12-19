@@ -3,6 +3,7 @@
 
 #include "plugin_api_version.h"
 #include "lua.h"
+#include "../../hardware/power/charge_limiter.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -448,7 +449,7 @@ void plugin_manager_notify_stopped(void);
 void plugin_manager_notify_screen_woke(void);
 void plugin_manager_notify_queue_exhausted(int direction);
 void plugin_manager_notify_volume_changed(int percent);
-void plugin_manager_poll_battery(void);
+void plugin_manager_poll_battery(const battery_status_t * status);
 /* True if a live (not aborted) plugin listens for "network_changed". */
 bool plugin_manager_has_network_subscribers(void);
 /* UI thread only. Records the shell's cached Wi-Fi state, backs

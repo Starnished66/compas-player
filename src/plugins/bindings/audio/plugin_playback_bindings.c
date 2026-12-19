@@ -466,19 +466,18 @@ static int l_plugin_get_playback_progress(lua_State * L) {
     return 1;
 }
 
-plugin_battery_info_t plugin_read_battery_info(void) {
+plugin_battery_info_t plugin_battery_info_from(const battery_status_t * status) {
     plugin_battery_info_t info;
-    int level = battery_get_display_percent(); /* same value the status bar shows */
-    if (level < 0) level = 0;
-    if (level > 100) level = 100;
-    battery_external_power_state_t power_state = battery_get_external_power_state();
-    bool power_disconnected = power_state == BATTERY_EXTERNAL_POWER_DISCONNECTED;
-    bool capped = charge_limiter_is_confirmed_off();
-    info.level = level;
-    info.external_power = power_state == BATTERY_EXTERNAL_POWER_CONNECTED;
-    info.full = !power_disconnected && (battery_is_full() || capped);
-    info.charging = !info.full && !power_disconnected && battery_is_charging();
+    info.level = status->level < 0 ? 0 : status->level > 100 ? 100 : status->level;
+    info.charging = status->charging;
+    info.full = status->full;
+    info.external_power = status->external_power;
     return info;
+}
+
+plugin_battery_info_t plugin_read_battery_info(void) {
+    battery_status_t status = battery_read_status();
+    return plugin_battery_info_from(&status);
 }
 
 void push_battery_info(lua_State * L, const plugin_battery_info_t * info) {

@@ -502,6 +502,17 @@ bool charge_limiter_is_confirmed_off(void) {
     return false;
 }
 
+battery_status_t battery_read_status(void) {
+    battery_status_t status;
+    battery_external_power_state_t power_state = battery_get_external_power_state();
+    bool power_disconnected = power_state == BATTERY_EXTERNAL_POWER_DISCONNECTED;
+    status.level = battery_get_display_percent(); /* same value the status bar shows */
+    status.external_power = power_state == BATTERY_EXTERNAL_POWER_CONNECTED;
+    status.full = !power_disconnected && (battery_is_full() || charge_limiter_is_confirmed_off());
+    status.charging = !status.full && !power_disconnected && battery_is_charging();
+    return status;
+}
+
 void safe_charging_poll(bool enabled, bool force) {
 #if !CHARGE_LIMITER_ACTIVE
     (void)enabled; (void)force;

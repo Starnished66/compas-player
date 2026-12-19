@@ -68,6 +68,18 @@ bool charge_limiter_is_holding(void);
  * confirmation is required (e.g. LED indicators). */
 bool charge_limiter_is_confirmed_off(void);
 
+/* One reading of what the battery is doing, shared by plugins and the remote status.
+ * level is the status-bar percentage (-1 when unknown, not clamped); full also counts a
+ * charge-limiter cap; charging is false when full or unplugged. */
+typedef struct {
+    int level;
+    bool charging;
+    bool full;
+    bool external_power;
+} battery_status_t;
+
+battery_status_t battery_read_status(void);
+
 /* Enforces the 500mA charge-current cap while enabled, on both the AXP2101
  * and the MP2731 (the AXP2101's cap has no effect on the R3Pro II, so the
  * MP2731 register is set to its closest equivalent, 480mA). The pre-cap

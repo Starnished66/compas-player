@@ -547,8 +547,8 @@ static bool battery_info_equal(const plugin_battery_info_t * a, const plugin_bat
            a->external_power == b->external_power;
 }
 
-void plugin_manager_poll_battery(void) {
-    plugin_battery_info_t current = plugin_read_battery_info();
+void plugin_manager_poll_battery(const battery_status_t * status) {
+    plugin_battery_info_t current = plugin_battery_info_from(status);
     if (!plugin_battery_snapshot_valid) {
         plugin_last_battery_info = current;
         plugin_battery_snapshot_valid = true;

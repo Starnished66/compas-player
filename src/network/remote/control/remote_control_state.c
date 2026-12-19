@@ -33,6 +33,8 @@ static int status_rating = 0;
 static bool status_accent_valid = false;
 static uint32_t status_accent_rgb = 0;
 static int status_library_sorting[3] = {0, 0, 0};
+static int status_battery_level = -1;
+static bool status_battery_charging = false;
 static bool request_has_library_sorting;
 static int request_sort_scope, request_sort_mode;
 static remote_collection_play_request_t request_collection;
@@ -71,6 +73,15 @@ void remote_control_set_import_state(remote_import_state_t state, const char *er
     pthread_mutex_lock(&status_mutex);
     remote_import_state = state;
     snprintf(remote_import_error, sizeof(remote_import_error), "%s", error ? error : "");
+    pthread_mutex_unlock(&status_mutex);
+}
+
+void remote_control_set_battery(int level, bool charging) {
+    /* The UI thread is the only writer, so it may compare without the lock. */
+    if (level == status_battery_level && charging == status_battery_charging) return;
+    pthread_mutex_lock(&status_mutex);
+    status_battery_level = level;
+    status_battery_charging = charging;
     pthread_mutex_unlock(&status_mutex);
 }
 
@@ -462,10 +473,12 @@ static void status_format(char * out, size_t out_size, const char * revision_jso
     char model_esc[128] = {0}, version_esc[128] = {0};
     char accent_color[12] = {0};
     char job_error[768] = {0};
+    char battery_json[12] = "null";
     const char * accent_json = "null";
     json_escape_append(model_esc, sizeof(model_esc), app_board_display_name());
     json_escape_append(version_esc, sizeof(version_esc), app_version_label());
     pthread_mutex_lock(&status_mutex);
+    if (status_battery_level >= 0) snprintf(battery_json, sizeof(battery_json), "%d", status_battery_level);
     json_escape_append(title_esc, sizeof(title_esc), status_title);
     json_escape_append(artist_esc, sizeof(artist_esc), status_artist);
     json_escape_append(album_esc, sizeof(album_esc), status_album);
@@ -482,6 +495,7 @@ static void status_format(char * out, size_t out_size, const char * revision_jso
              "\"bluetooth_audio_output\":%s,\"dac_mode\":\"%s\",\"bluetooth_dac_mode\":%s,\"favorite\":%s,\"rating\":%d,\"accent_color\":%s,"
              "\"device_model\":\"%s\",\"player_version\":\"%s\",\"settingsRevision\":%u,\"settingsEpoch\":%u,"
              "\"audio_underruns\":%u,\"audio_slowest_ms\":%u,"
+             "\"battery_percent\":%s,\"battery_charging\":%s,"
              "\"sort_modes\":[%d,%d,%d],\"collection_job\":{\"id\":%u,\"state\":\"%s\",\"error\":\"%s\"}}",
              status_playing ? "true" : "false", status_paused ? "true" : "false", title_esc, artist_esc, album_esc,
              status_position_seconds, status_duration_seconds, (double) status_volume, status_play_mode,
@@ -490,7 +504,8 @@ static void status_format(char * out, size_t out_size, const char * revision_jso
              status_dac_mode == REMOTE_DAC_USB ? "usb" : status_dac_mode == REMOTE_DAC_BLUETOOTH ? "bluetooth" : "none",
              status_dac_mode == REMOTE_DAC_BLUETOOTH ? "true" : "false", status_rating > 0 ? "true" : "false", status_rating, accent_json,
              model_esc, version_esc, settings_revision, settings_epoch,
-             audio_underruns, audio_slowest_ms, status_library_sorting[0], status_library_sorting[1], status_library_sorting[2],
+             audio_underruns, audio_slowest_ms, battery_json, status_battery_charging ? "true" : "false",
+             status_library_sorting[0], status_library_sorting[1], status_library_sorting[2],
              collection_job_id, collection_job_busy ? "pending" : collection_job_failed ? "error" : collection_job_id ? "done" : "idle", job_error);
     pthread_mutex_unlock(&status_mutex);
 }
