@@ -246,7 +246,7 @@ static int read_http_strings(lua_State *L, http_options_t *opts) {
 
     const char * body = lua_isnil(L, -1) ? NULL : luaL_checklstring(L, -1, &opts->body_size);
     if (opts->body_size > PLUGIN_ASYNC_HTTP_MAX_REQUEST) {
-        return luaL_error(L, "plugin.http_request: request body exceeds %u bytes", PLUGIN_ASYNC_HTTP_MAX_REQUEST);
+        return luaL_error(L, "plugin.http_request: request body exceeds %d bytes", (int) PLUGIN_ASYNC_HTTP_MAX_REQUEST);
     }
 
     opts->body_root = body ? lua_gettop(L) : 0;
@@ -328,8 +328,8 @@ static int read_http_scalar_options(lua_State *L, http_options_t *opts) {
     opts->requested_max = luaL_optinteger(L, -1, PLUGIN_ASYNC_HTTP_DEFAULT_MAX);
     lua_pop(L, 1);
     if (opts->requested_max < 1 || opts->requested_max > PLUGIN_ASYNC_HTTP_MAX_RESPONSE) {
-        return luaL_error(L, "plugin.http_request: max_response_bytes must be 1..%u",
-                          PLUGIN_ASYNC_HTTP_MAX_RESPONSE);
+        return luaL_error(L, "plugin.http_request: max_response_bytes must be 1..%d",
+                          (int) PLUGIN_ASYNC_HTTP_MAX_RESPONSE);
     }
 
     lua_getfield(L, 1, "connect_timeout_ms");

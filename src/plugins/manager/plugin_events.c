@@ -20,7 +20,7 @@ static lua_Number check_bounded_number(lua_State * L, int table_index, const cha
     lua_Number val = luaL_optnumber(L, -1, 0);
     lua_pop(L, 1);
     if (!(val >= 0) || !(val <= max_value)) {
-        luaL_error(L, "%s: %s must be a finite number between 0 and %.0f", fn_name, field, (double) max_value);
+        luaL_error(L, "%s: %s must be a finite number between 0 and %f", fn_name, field, max_value);
     }
     return val;
 }

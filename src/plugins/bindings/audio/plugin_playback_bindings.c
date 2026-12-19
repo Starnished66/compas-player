@@ -181,8 +181,8 @@ static int l_plugin_set_hw_volume_curve(lua_State * L) {
         lua_Integer v = lua_tointeger(L, -1);
         lua_pop(L, 1);
         if (v < 0 || v > 255)
-            return luaL_error(L, "plugin.set_hw_volume_curve: table[%d] (UI volume %d%%) is %lld, must be 0..255",
-                               i + 1, i, (long long) v);
+            return luaL_error(L, "plugin.set_hw_volume_curve: table[%d] (UI volume %d%%) is %I, must be 0..255",
+                               i + 1, i, (LUAI_UACINT) v);
         curve[i] = (uint8_t) v;
     }
     if (during_load) audio_stage_custom_hw_volume_curve(true, curve);

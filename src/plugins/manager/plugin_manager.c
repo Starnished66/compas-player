@@ -79,8 +79,8 @@ static int l_plugin_define(lua_State * L) {
     lua_getfield(L, 1, "id");
     const char * id = luaL_checkstring(L, -1);
     if (!plugin_id_charset_ok(id) || strlen(id) >= sizeof(inst->id)) {
-        return luaL_error(L, "plugin.define: id must be 1-%zu characters using letters, digits, '.', '_' or '-'",
-                          sizeof(inst->id) - 1);
+        return luaL_error(L, "plugin.define: id must be 1-%d characters using letters, digits, '.', '_' or '-'",
+                          (int) sizeof(inst->id) - 1);
     }
     if (gui_themes_is_legacy_theme_loader(id, inst->filename)) {
         return luaL_error(L, "plugin.define: plugin id '%s' is a legacy theme loader and cannot be registered", id);
@@ -107,8 +107,8 @@ static int l_plugin_define(lua_State * L) {
     lua_Integer api_min = luaL_optinteger(L, -1, 1);
     lua_pop(L, 1);
     if (api_min > PLUGIN_API_VERSION) {
-        return luaL_error(L, "plugin '%s' requires API %lld, player provides API %d", id,
-                          (long long) api_min, PLUGIN_API_VERSION);
+        return luaL_error(L, "plugin '%s' requires API %I, player provides API %d", id,
+                          (LUAI_UACINT) api_min, PLUGIN_API_VERSION);
     }
     inst->defined = true;
     return 0;

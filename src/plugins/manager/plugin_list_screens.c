@@ -157,8 +157,8 @@ static int l_plugin_show_list(lua_State * L) {
         if (!lua_isnil(L, -1)) {
             lua_Integer selected = luaL_checkinteger(L, -1);
             if (selected < 1 || selected > n)
-                return luaL_error(L, "plugin.show_list: selected index %lld is outside 1..%d",
-                                  (long long) selected, n);
+                return luaL_error(L, "plugin.show_list: selected index %I is outside 1..%d",
+                                  (LUAI_UACINT) selected, n);
             selected_index = (int) selected - 1;
         }
         lua_pop(L, 1);
@@ -762,8 +762,8 @@ static int l_plugin_show_order_editor(lua_State * L) {
         size_t key_len = 0;
         const char * key = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &key_len) : NULL;
         if (!key || key_len == 0 || key_len >= sizeof(key_bufs[i]) || memchr(key, '\0', key_len))
-            return luaL_error(L, "plugin.show_order_editor: item %d key must be 1 to %zu bytes",
-                              i + 1, sizeof(key_bufs[i]) - 1);
+            return luaL_error(L, "plugin.show_order_editor: item %d key must be 1 to %d bytes",
+                              i + 1, (int) sizeof(key_bufs[i]) - 1);
         memcpy(key_bufs[i], key, key_len);
         key_bufs[i][key_len] = '\0';
         lua_pop(L, 1);
@@ -775,8 +775,8 @@ static int l_plugin_show_order_editor(lua_State * L) {
         size_t label_len = 0;
         const char * label = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &label_len) : NULL;
         if (!label || label_len >= sizeof(label_bufs[i]) || memchr(label, '\0', label_len))
-            return luaL_error(L, "plugin.show_order_editor: item %d label must be at most %zu bytes",
-                              i + 1, sizeof(label_bufs[i]) - 1);
+            return luaL_error(L, "plugin.show_order_editor: item %d label must be at most %d bytes",
+                              i + 1, (int) sizeof(label_bufs[i]) - 1);
         memcpy(label_bufs[i], label, label_len);
         label_bufs[i][label_len] = '\0';
         lua_pop(L, 1);

@@ -253,8 +253,8 @@ static int l_plugin_register_home_tile(lua_State * L) {
 
     /* Validate ID format and maximum length before storage. */
     if (!plugin_id_charset_ok(id) || strlen(id) >= sizeof(plugin_home_tiles[0].id)) {
-        return luaL_error(L, "plugin.register_home_tile: id must be 1-%zu characters using letters, digits, '.', '_' or '-'",
-                           sizeof(plugin_home_tiles[0].id) - 1);
+        return luaL_error(L, "plugin.register_home_tile: id must be 1-%d characters using letters, digits, '.', '_' or '-'",
+                           (int) sizeof(plugin_home_tiles[0].id) - 1);
     }
     for (int k = 0; k < HOME_LAYOUT_TILE_COUNT; k++) {
         if (strcmp(id, home_layout_tile_keys[k]) == 0) {
@@ -361,8 +361,8 @@ static int l_plugin_register_quick_toggle(lua_State * L) {
     luaL_checktype(L, 3, LUA_TFUNCTION);
 
     if (!plugin_id_charset_ok(id) || strlen(id) >= sizeof(plugin_quick_toggles[0].id)) {
-        return luaL_error(L, "plugin.register_quick_toggle: id must be 1-%zu characters using letters, digits, '.', '_' or '-'",
-                          sizeof(plugin_quick_toggles[0].id) - 1);
+        return luaL_error(L, "plugin.register_quick_toggle: id must be 1-%d characters using letters, digits, '.', '_' or '-'",
+                          (int) sizeof(plugin_quick_toggles[0].id) - 1);
     }
     if (plugin_find_quick_toggle_by_id(id) >= 0) {
         return luaL_error(L, "plugin.register_quick_toggle: id '%s' is already registered", id);

@@ -397,7 +397,7 @@ void get_opt_bool_field(lua_State * L, int idx, const char * field, bool * out_h
 /* Validates that a 64-bit Lua integer fits within int32_t bounds before casting. */
 int32_t check_int32_field(lua_State * L, lua_Integer value, const char * fn_name, const char * field) {
     if (value < INT32_MIN || value > INT32_MAX) {
-        return (int32_t) luaL_error(L, "%s: %s (%lld) is out of range", fn_name, field, (long long) value);
+        return (int32_t) luaL_error(L, "%s: %s (%I) is out of range", fn_name, field, (LUAI_UACINT) value);
     }
     return (int32_t) value;
 }
@@ -462,8 +462,8 @@ static int l_plugin_set_home_layout(lua_State * L) {
      * truncating. */
     lua_Unsigned raw_n = lua_rawlen(L, 1);
     if (raw_n > (lua_Unsigned) HOME_LAYOUT_MAX_TILES) {
-        return luaL_error(L, "plugin.set_home_layout: tiles has %lld entries, more than the %d-tile limit",
-                           (long long) raw_n, HOME_LAYOUT_MAX_TILES);
+        return luaL_error(L, "plugin.set_home_layout: tiles has %I entries, more than the %d-tile limit",
+                           (LUAI_UACINT) raw_n, HOME_LAYOUT_MAX_TILES);
     }
     int n = (int) raw_n;
     for (int i = 0; i < n; i++) {
@@ -596,8 +596,8 @@ static int l_plugin_set_home_layout(lua_State * L) {
             }
             lua_Unsigned order_n = lua_rawlen(L, -1);
             if (order_n > (lua_Unsigned) HOME_LAYOUT_MAX_TILES) {
-                return luaL_error(L, "plugin.set_home_layout: options.order has %lld entries, more than the %d-tile limit",
-                                   (long long) order_n, HOME_LAYOUT_MAX_TILES);
+                return luaL_error(L, "plugin.set_home_layout: options.order has %I entries, more than the %d-tile limit",
+                                   (LUAI_UACINT) order_n, HOME_LAYOUT_MAX_TILES);
             }
             int order_idx = lua_gettop(L); /* the order table itself, still on the stack */
             int order_n_int = (int) order_n;
@@ -738,8 +738,8 @@ static int l_plugin_show_menu(lua_State * L) {
         if (!lua_isnil(L, -1)) {
             lua_Integer selected = luaL_checkinteger(L, -1);
             if (selected < 1 || selected > n)
-                return luaL_error(L, "plugin.show_menu: selected index %lld is outside 1..%d",
-                                  (long long) selected, n);
+                return luaL_error(L, "plugin.show_menu: selected index %I is outside 1..%d",
+                                  (LUAI_UACINT) selected, n);
             selected_index = (int) selected - 1;
         }
         lua_pop(L, 1);
