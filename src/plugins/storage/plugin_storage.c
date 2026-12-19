@@ -408,6 +408,14 @@ static bool kv_get(const char * plugin_id, const char * kind, const char * key, 
     return ok;
 }
 
+static bool kv_exists(const char * plugin_id, const char * kind, const char * key) {
+    char path[PATH_MAX];
+    if (!id_ok(plugin_id) || !key_ok(key)) return false;
+    if (!entry_path(path, sizeof(path), plugin_id, kind, key)) return false;
+    /* Only a missing file is missing; any other error may hide a value. */
+    return access(path, F_OK) == 0 || (errno != ENOENT && errno != ENOTDIR);
+}
+
 static bool kv_set(const char * plugin_id, const char * kind, const char * key, const char * value, size_t value_len) {
     if (!id_ok(plugin_id) || !key_ok(key) || !value) return false;
     if (value_len > PLUGIN_STORAGE_VALUE_MAX) return false;
@@ -495,6 +503,10 @@ bool plugin_storage_get(const char * plugin_id, const char * key, char ** out_va
     return kv_get(plugin_id, "storage", key, out_value, out_len);
 }
 
+bool plugin_storage_exists(const char * plugin_id, const char * key) {
+    return kv_exists(plugin_id, "storage", key);
+}
+
 bool plugin_storage_set(const char * plugin_id, const char * key, const char * value, size_t value_len) {
     return kv_set(plugin_id, "storage", key, value, value_len);
 }
@@ -563,10 +575,7 @@ bool plugin_secrets_set(const char * plugin_id, const char * key, const char * v
 }
 
 bool plugin_secrets_exists(const char * plugin_id, const char * key) {
-    char path[PATH_MAX];
-    if (!id_ok(plugin_id) || !key_ok(key)) return false;
-    if (!entry_path(path, sizeof(path), plugin_id, "secrets", key)) return false;
-    return access(path, F_OK) == 0;
+    return kv_exists(plugin_id, "secrets", key);
 }
 
 bool plugin_secrets_delete(const char * plugin_id, const char * key) {

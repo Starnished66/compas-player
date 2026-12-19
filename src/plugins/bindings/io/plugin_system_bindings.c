@@ -326,12 +326,13 @@ static int l_plugin_storage_get(lua_State * L) {
         bytes_ctx ctx = { value, value_len };
         return plugin_lua_push_then_cleanup(L, bytes_push_lua, &ctx, 1, bytes_free_cleanup, value);
     }
-    if (lua_gettop(L) >= 2) {
-        lua_pushvalue(L, 2);
-        return 1;
-    }
-    lua_pushnil(L);
-    return 1;
+    if (lua_gettop(L) >= 2) lua_pushvalue(L, 2);
+    else lua_pushnil(L);
+    /* A value that is there but could not be read is not a missing one:
+     * say so, so the plugin does not write the default over it. */
+    if (!plugin_storage_exists(id, key)) return 1;
+    lua_pushstring(L, "plugin.storage.get: read failed");
+    return 2;
 }
 
 static int l_plugin_storage_set(lua_State * L) {
