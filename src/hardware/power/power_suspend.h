@@ -41,4 +41,7 @@ bool power_suspend_bt_restore_pending(void);
 /* True once, when a resumed Wi-Fi radio is waiting to be turned back on. */
 bool power_suspend_take_wifi_restore(void);
 
+/* True from queueing a Wi-Fi restore after a suspend until the shell takes it. */
+bool power_suspend_wifi_restore_outstanding(void);
+
 #endif /* POWER_SUSPEND_H */

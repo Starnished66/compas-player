@@ -60,6 +60,8 @@ void gui_reset_interactive_timeout_baseline(void) {
 
 static bool radios_suspended = false;
 static bool wifi_was_on_before_suspend = false;
+/* True from the 'suspending' plugin event until power_suspend_now() returns. */
+static bool system_suspending = false;
 static bool bt_was_on_before_suspend = false;
 
 /* Tracks whether audio was playing as of the last tick the screen was off,
@@ -1144,9 +1146,11 @@ static void idle_suspend(void) {
     }
     uint32_t chain_s = sleep_chain_elapsed_s();
     wake_unconfirmed = false;
+    system_suspending = true;
     plugin_manager_notify_suspending();
     led_control_suspend();
     power_suspend_result_t result = power_suspend_now(IDLE_SLEEP_POWER_OFF_S - chain_s);
+    system_suspending = false;
     gui_shell_bt_dac_resumed();
     led_control_resume(current_settings.led_indicator_enabled);
 
@@ -1313,6 +1317,17 @@ screen_poll_result_t poll_screen_power(void) {
     poll_screen_transition_work(screen_on_now, screen_just_woke, screen_just_slept);
 
     return (screen_poll_result_t){screen_on_now, screen_just_woke};
+}
+
+bool gui_power_plugin_set_wifi(bool enabled) {
+    if (!gui_shell_wifi_ui_ready() || system_suspending || radios_suspended ||
+        power_suspend_wifi_restore_outstanding()) return false;
+    if (gui_shell_wifi_effective_enabled() == enabled) {
+        gui_shell_wifi_remember_target(enabled);
+        return true;
+    }
+    if (gui_shell_wifi_busy()) return false;
+    return gui_shell_wifi_set_enabled(enabled);
 }
 
 void gui_screen_power_init(void) {

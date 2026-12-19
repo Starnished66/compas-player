@@ -19,6 +19,18 @@ bool gui_shell_wifi_effective_enabled(void);
 /* Ensure the existing asynchronous Wi-Fi toggle worker is headed to enabled.
  * Idempotent while already enabled or while an enable is in flight. */
 bool gui_shell_wifi_ensure_enabled(void);
+/* Drive the same worker toward a fixed state (what a quick-drawer tap does).
+ * Returns true when accepted, including when already in that state. */
+bool gui_shell_wifi_set_enabled(bool enabled);
+/* Pieces of the plugin gate (gui_power_plugin_set_wifi). ui_ready is false
+ * before the shell is built and after its teardown. */
+bool gui_shell_wifi_ui_ready(void);
+bool gui_shell_wifi_busy(void);
+void gui_shell_wifi_remember_target(bool enabled);
+/* plugin.set_wifi_enabled(): refuses while the shell is not built, around a
+ * system suspend (until its Wi-Fi restore is taken), while radios are
+ * idle-suspended, or while a toggle is settling and the request differs. */
+bool gui_power_plugin_set_wifi(bool enabled);
 void gui_shell_bt_request_power(bool powered);
 bool gui_shell_wifi_enabled_and_settled(void);
 /* Cached connection state from the shell's existing Wi-Fi status worker.

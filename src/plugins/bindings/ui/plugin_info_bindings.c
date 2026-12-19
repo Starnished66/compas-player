@@ -50,7 +50,7 @@ static const char * const plugin_capabilities[] = {
     "ui.settings_list_10_sliders", "ui.button_lock", "playback.lyrics_refresh",
     "audio.loop", "ui.breeze_stream_icons", "ui.list_hold", "ui.menu", "ui.text_view_style", "ui.text_view_replace",
     "apps.list", "apps.launch",
-    "network.status", "i18n.tr"
+    "network.status", "network.wifi_control", "i18n.tr"
 };
 
 int l_plugin_has_capability(lua_State * L) {

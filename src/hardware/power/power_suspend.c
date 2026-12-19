@@ -114,6 +114,9 @@ static void log_suspend_diagnostics(uint32_t slept_ms, bool suspend_write_ok, in
 /* Wi-Fi comes back through the shell's toggle worker (gui_shell_poll picks
  * this up), so a tap during the restore cannot start a second wifi_on.sh. */
 static atomic_bool wifi_restore_pending;
+/* From the moment a Wi-Fi restore is queued until the shell takes it (or the
+ * recovery gives up), so callers can tell the radio is not theirs to drive. */
+static atomic_bool wifi_restore_outstanding;
 /* Set when a Bluetooth restore is queued, cleared once it has finished. The shell cannot see
  * this detached work, so its own Bluetooth restore waits on it. */
 static atomic_bool bt_restore_pending;
@@ -137,7 +140,13 @@ static bool axp2101_wake_is_armed(void) {
 }
 
 bool power_suspend_take_wifi_restore(void) {
-    return atomic_exchange(&wifi_restore_pending, false);
+    bool taken = atomic_exchange(&wifi_restore_pending, false);
+    if (taken) atomic_store(&wifi_restore_outstanding, false);
+    return taken;
+}
+
+bool power_suspend_wifi_restore_outstanding(void) {
+    return atomic_load(&wifi_restore_outstanding);
 }
 
 bool power_suspend_bt_restore_pending(void) {
@@ -178,6 +187,7 @@ static int experimental_radio_action(const char * action, int timeout_ms) {
 
 static void queue_radio_restore(bool wifi_was_on, bool bt_was_on) {
     if (!bt_was_on && !wifi_was_on) return;
+    if (wifi_was_on) atomic_store(&wifi_restore_outstanding, true);
     if (bt_was_on) atomic_store(&bt_restore_pending, true);
     uintptr_t flags = (wifi_was_on ? 1u : 0u) | (bt_was_on ? 2u : 0u);
     pthread_t restore_thread;
@@ -204,11 +214,13 @@ static void * radio_recovery_thread_func(void * arg) {
         }
     }
     SUSPEND_LOG("radio recovery failed: suspend gate remains closed");
+    atomic_store(&wifi_restore_outstanding, false);
     atomic_store(&bt_restore_pending, false); /* nothing will restore it: do not hold the shell */
     return NULL;
 }
 
 static void queue_radio_recovery(bool wifi_was_on, bool bt_was_on, bool end_only) {
+    if (wifi_was_on) atomic_store(&wifi_restore_outstanding, true);
     if (bt_was_on) atomic_store(&bt_restore_pending, true);
     uintptr_t flags = (wifi_was_on ? 1u : 0u) | (bt_was_on ? 2u : 0u) | (end_only ? 4u : 0u);
     pthread_t thread;
@@ -216,6 +228,7 @@ static void queue_radio_recovery(bool wifi_was_on, bool bt_was_on, bool end_only
         pthread_detach(thread);
     else {
         SUSPEND_LOG("radio recovery unavailable: suspend gate remains closed");
+        atomic_store(&wifi_restore_outstanding, false);
         atomic_store(&bt_restore_pending, false);
     }
 }

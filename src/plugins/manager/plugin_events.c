@@ -584,6 +584,12 @@ int l_plugin_network_status(lua_State * L) {
     return 1;
 }
 
+int l_plugin_set_wifi_enabled(lua_State * L) {
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    lua_pushboolean(L, gui_power_plugin_set_wifi(lua_toboolean(L, 1)));
+    return 1;
+}
+
 bool plugin_manager_has_network_subscribers(void) {
     for (int i = 0; i < plugin_event_subscriber_count[PLUGIN_EVENT_NETWORK_CHANGED]; i++) {
         plugin_instance_t * inst = plugin_instance_for_state(
@@ -647,6 +653,7 @@ void plugin_manager_interval_fired(int slot) {
 
 const luaL_Reg plugin_events_funcs[] = {
     { "network_status",            l_plugin_network_status },
+    { "set_wifi_enabled",          l_plugin_set_wifi_enabled },
     { "play_remote",               l_plugin_play_remote },
     { "queue_remote_list",         l_plugin_queue_remote_list },
     { "provide_remote_stream",     l_plugin_provide_remote_stream },

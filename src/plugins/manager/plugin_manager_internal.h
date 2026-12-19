@@ -349,6 +349,7 @@ extern plugin_interval_t plugin_intervals[PLUGIN_MAX_INTERVALS];
 void discard_failed_plugin_events(lua_State * L, bool aborted);
 void discard_failed_plugin_intervals(lua_State * L, bool aborted);
 int l_plugin_network_status(lua_State * L);
+int l_plugin_set_wifi_enabled(lua_State * L);
 extern const luaL_Reg plugin_events_funcs[];
 
 /* plugin_layout.c */

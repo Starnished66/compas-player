@@ -249,62 +249,34 @@ static void wifi_toggle_apply_optimistic_ui(bool will_be_enabled) {
     if (gui_navigation_is_top(gui_network_get_wifi_screen()))
         gui_network_show_wifi_toggle_pending(will_be_enabled);
 }
-static void wifi_remember_user_target(bool enabled) {
+void gui_shell_wifi_remember_target(bool enabled) {
     if (current_settings.wifi_last_on == enabled) return;
     current_settings.wifi_last_on = enabled;
     settings_save_async(&current_settings);
 }
 
-void quick_drawer_wifi_event_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if (quick_drawer_wifi_long_press_fired) { /* see quick_drawer_wifi_long_press_cb()'s own comment */
-        quick_drawer_wifi_long_press_fired = false;
-        return;
-    }
+/* One path for a user tap, a plugin and the Wi-Fi setup screen: drive the
+ * radio toward a fixed target. Returns false only if the worker could not start. */
+bool gui_shell_wifi_set_enabled(bool enabled) {
+    gui_shell_wifi_remember_target(enabled);
     if (wifi_toggle_active) {
         /* Queue rather than drop: the in-flight attempt owns the radio until
-         * it settles, but the user's newest intent still has to survive.
+         * it settles, but the newest intent still has to survive.
          * poll_wifi_toggle() launches this once the current attempt lands,
          * and only if it actually disagrees with the settled state. */
-        wifi_toggle_queued_target = !gui_shell_wifi_effective_enabled();
-        wifi_remember_user_target(wifi_toggle_queued_target);
+        if (gui_shell_wifi_effective_enabled() == enabled) return true;
+        wifi_toggle_queued_target = enabled;
         wifi_toggle_queued = true;
-        wifi_toggle_apply_optimistic_ui(wifi_toggle_queued_target);
-        return;
-    }
-    bool wifi_will_be_enabled = !wifi_control_is_enabled();
-    wifi_remember_user_target(wifi_will_be_enabled);
-    wifi_toggle_active = true;
-    wifi_toggle_is_radio_suspend = false; /* a real user tap, not the idle radio-suspend cycle */
-    atomic_store_explicit(&wifi_toggle_done_flag, false, memory_order_relaxed);
-    wifi_toggle_target_enabled = wifi_will_be_enabled;
-
-    wifi_toggle_apply_optimistic_ui(wifi_will_be_enabled);
-
-    if (pthread_create(&wifi_toggle_thread, NULL, wifi_toggle_thread_func, NULL) != 0) {
-        wifi_toggle_active = false;
-        refresh_wifi_icon();
-        start_bt_dac_startup_reapply_if_needed();
-        gui_network_wifi_toggle_completed(wifi_control_is_enabled());
-    }
-}
-bool gui_shell_wifi_ensure_enabled(void) {
-    wifi_remember_user_target(true);
-    if (wifi_toggle_active) {
-        if (wifi_toggle_queued && wifi_toggle_queued_target) return true;
-        if (!wifi_toggle_queued && wifi_toggle_target_enabled) return true;
-        wifi_toggle_queued_target = true;
-        wifi_toggle_queued = true;
-        wifi_toggle_apply_optimistic_ui(true);
+        wifi_toggle_apply_optimistic_ui(enabled);
         return true;
     }
 
-    if (wifi_control_is_enabled()) return true;
+    if (wifi_control_is_enabled() == enabled) return true;
     wifi_toggle_active = true;
-    wifi_toggle_is_radio_suspend = false;
+    wifi_toggle_is_radio_suspend = false; /* a real request, not the idle radio-suspend cycle */
     atomic_store_explicit(&wifi_toggle_done_flag, false, memory_order_relaxed);
-    wifi_toggle_target_enabled = true;
-    wifi_toggle_apply_optimistic_ui(true);
+    wifi_toggle_target_enabled = enabled;
+    wifi_toggle_apply_optimistic_ui(enabled);
     if (pthread_create(&wifi_toggle_thread, NULL, wifi_toggle_thread_func, NULL) != 0) {
         wifi_toggle_active = false;
         refresh_wifi_icon();
@@ -313,6 +285,23 @@ bool gui_shell_wifi_ensure_enabled(void) {
         return false;
     }
     return true;
+}
+void quick_drawer_wifi_event_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (quick_drawer_wifi_long_press_fired) { /* see quick_drawer_wifi_long_press_cb()'s own comment */
+        quick_drawer_wifi_long_press_fired = false;
+        return;
+    }
+    gui_shell_wifi_set_enabled(!gui_shell_wifi_effective_enabled());
+}
+bool gui_shell_wifi_ensure_enabled(void) {
+    return gui_shell_wifi_set_enabled(true);
+}
+bool gui_shell_wifi_ui_ready(void) {
+    return wifi_icon != NULL;
+}
+bool gui_shell_wifi_busy(void) {
+    return wifi_toggle_active || wifi_toggle_queued;
 }
 bool gui_shell_wifi_enabled_and_settled(void) {
     return !wifi_toggle_active && !wifi_toggle_queued && wifi_control_is_enabled();
