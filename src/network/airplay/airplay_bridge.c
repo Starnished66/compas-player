@@ -1,6 +1,7 @@
 #include "airplay_bridge.h"
 #include "airplay_metadata.h"
 #include "../../audio/engine/audio.h"
+#include "../../audio/engine/audio_dsp.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -172,6 +173,11 @@ static void run_session(uint8_t * buf, size_t buf_bytes, uint64_t * total_bytes_
             size_t total = leftover_len + (size_t) n;
             size_t frame_count = total / FRAME_BYTES;
             size_t used_bytes = frame_count * FRAME_BYTES;
+
+            /* AirPlay PCM reaches USB unscaled; follow the player volume like
+             * local playback does. Whole frames only, never the leftover. */
+            if (audio_output_is_usb_active())
+                apply_gain((int16_t *) buf, frame_count * BRIDGE_CHANNELS, audio_get_usb_gain());
 
             /* Ignore write failure: no per-frame recovery here, same as
              * usb_dac_bridge.c -- audio_output_ensure() at the top of the
