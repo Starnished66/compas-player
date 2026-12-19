@@ -1334,8 +1334,15 @@ static int32_t plugin_settings_row_extras(lv_obj_t * row_obj, lv_obj_t * label,
         lv_obj_set_style_text_font(value, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
         lv_label_set_text(value, st->value);
         lv_obj_update_layout(value);
+        /* A long value gives up its end, never the label's room. */
+        if (lv_obj_get_width(value) > label_width / 2) {
+            lv_label_set_long_mode(value, LV_LABEL_LONG_DOT);
+            lv_obj_set_size(value, LV_MAX(label_width / 2, 0),
+                            lv_font_get_line_height(lv_obj_get_style_text_font(value, LV_PART_MAIN)));
+            lv_obj_update_layout(value);
+        }
         value_x = left + label_width - lv_obj_get_width(value);
-        label_width -= lv_obj_get_width(value) + BOARD_SCALE_PX(12);
+        label_width = LV_MAX(label_width - lv_obj_get_width(value) - BOARD_SCALE_PX(12), 0);
     }
     int32_t text_y = 0;
     if (st->bar >= 0) {
