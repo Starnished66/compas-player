@@ -1248,12 +1248,18 @@ static void plugin_settings_slider_event_cb(lv_event_t * e) {
     int slot = unpack_plugin_settings_slot(packed);
     int row = unpack_plugin_settings_row(packed);
 
+    bool fader = plugin_settings_list_faders_enabled[slot];
+
     if (code == LV_EVENT_VALUE_CHANGED) {
-        lv_obj_t * value_label = lv_obj_get_child(slider, 1); /* see add_pill_slider_row()'s own child-index comment */
+        /* A fader has no caption, so its value label is child 0 (build_fill_slider()).
+         * For the list slider see add_pill_slider_row()'s own child-index comment. */
+        lv_obj_t * value_label = lv_obj_get_child(slider, fader ? 0 : 1);
         char buf[16];
         snprintf(buf, sizeof(buf), "%d", (int) value);
         lv_label_set_text(value_label, buf);
     } else if (code == LV_EVENT_RELEASED) {
+        /* A drag that scrolled the fader bank still releases on the slider. */
+        if (fader && plugin_settings_list_row_state[slot][row].slider_value == (int) value) return;
         plugin_settings_list_row_state[slot][row].slider_value = (int) value;
         plugin_manager_settings_list_slid(slot, row, (int) value);
     }
@@ -1312,35 +1318,11 @@ static bool build_plugin_settings_dashboard(int slot) {
             &plugin_settings_list_dashboard_options[slot], &callbacks);
 }
 
-/* A fader has no caption inside the slider, so its value label is child 0
- * (build_fill_slider()). Otherwise the same contract as the list slider:
- * the label follows the drag, Lua hears once on release. */
-static void plugin_settings_fader_event_cb(lv_event_t * e) {
-    lv_event_code_t code = lv_event_get_code(e);
-    lv_obj_t * slider = lv_event_get_target(e);
-    int32_t value = lv_slider_get_value(slider);
-    void * packed = lv_event_get_user_data(e);
-    int slot = unpack_plugin_settings_slot(packed);
-    int row = unpack_plugin_settings_row(packed);
-
-    if (code == LV_EVENT_VALUE_CHANGED) {
-        lv_obj_t * value_label = lv_obj_get_child(slider, 0);
-        if (value_label) {
-            char buf[16];
-            snprintf(buf, sizeof(buf), "%d", (int) value);
-            lv_label_set_text(value_label, buf);
-        }
-    } else if (code == LV_EVENT_RELEASED) {
-        plugin_settings_list_row_state[slot][row].slider_value = (int) value;
-        plugin_manager_settings_list_slid(slot, row, (int) value);
-    }
-}
-
 /* layout = "faders": every slider row becomes a vertical fill slider, side
  * by side in one bank, with its label underneath. */
 #define PLUGIN_FADER_BANK_HEIGHT BOARD_SCALE_PY(360)
 #define PLUGIN_FADER_GAP BOARD_SCALE_PX(4)
-#define PLUGIN_FADER_MIN_WIDTH 30 /* px, about 5 mm on the smallest panel */
+#define PLUGIN_FADER_MIN_WIDTH BOARD_SCALE_PX(30)
 
 static void build_plugin_settings_fader_bank(int slot) {
     int sliders = 0;
@@ -1392,6 +1374,11 @@ static void build_plugin_settings_fader_bank(int slot) {
         if (col_w < need) col_w = need;
     }
     int32_t fader_h = PLUGIN_FADER_BANK_HEIGHT - caption_h - BOARD_SCALE_PY(6);
+    /* build_fill_slider() and LVGL pick the orientation from width < height,
+     * so a few faders on a wide bank must not take all the width. */
+    int32_t max_w = LV_MIN(LV_MAX(fader_h / 3, need), fader_h - 1);
+    bool capped = !scrolls && col_w > max_w;
+    if (capped) col_w = max_w;
 
     lv_obj_t * bank = lv_obj_create(plugin_settings_list_lists[slot]);
     plugin_settings_fader_banks[slot] = bank;
@@ -1411,8 +1398,10 @@ static void build_plugin_settings_fader_bank(int slot) {
         lv_obj_set_scrollbar_mode(bank, LV_SCROLLBAR_MODE_OFF);
         lv_obj_remove_flag(bank, LV_OBJ_FLAG_SCROLL_ELASTIC);
         lv_obj_add_flag(bank, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_update_layout(bank);
-        lv_obj_scroll_to_x(bank, plugin_settings_fader_scroll_x[slot], LV_ANIM_OFF);
+    } else if (capped) {
+        lv_obj_set_flex_align(bank, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_column(bank, col_w / 2, 0);
+        lv_obj_remove_flag(bank, LV_OBJ_FLAG_SCROLLABLE);
     } else {
         lv_obj_set_flex_align(bank, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
         lv_obj_remove_flag(bank, LV_OBJ_FLAG_SCROLLABLE);
@@ -1429,17 +1418,14 @@ static void build_plugin_settings_fader_bank(int slot) {
         lv_obj_set_style_pad_row(column, BOARD_SCALE_PY(6), 0);
         lv_obj_remove_flag(column, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
-        int min = st->slider_min, max = st->slider_max > st->slider_min ? st->slider_max : st->slider_min + 1;
+        int min = LV_MIN(st->slider_min, INT_MAX - 1);
+        int max = st->slider_max > min ? st->slider_max : min + 1;
         fill_slider_t fill = build_fill_slider(column, &(fill_slider_cfg_t) {
             .width = col_w, .height = fader_h, .radius = col_w / 2,
             .min = min, .max = max, .value = st->slider_value, .value_format = "%d",
-            .symmetrical = min < 0 && max > 0, .event_cb = plugin_settings_fader_event_cb,
+            .symmetrical = min < 0 && max > 0, .event_cb = plugin_settings_slider_event_cb,
             .user_data = pack_plugin_settings_slot_row(slot, row),
         });
-        /* build_fill_slider() made it a swipe dead zone; track it like the
-         * list slider cards so the next populate unregisters it. */
-        if (plugin_settings_list_slider_card_count[slot] < PLUGIN_SETTINGS_LIST_MAX_SLIDERS)
-            plugin_settings_list_slider_cards[slot][plugin_settings_list_slider_card_count[slot]++] = fill.slider;
         /* The list theme draws rows flat on the page, so the track needs
          * its own faint fill to read as a fader at all. */
         lv_obj_set_style_bg_color(fill.slider, lv_obj_get_style_text_color(fill.label, LV_PART_MAIN), LV_PART_MAIN);
@@ -1453,6 +1439,13 @@ static void build_plugin_settings_fader_bank(int slot) {
         lv_obj_set_width(caption, LV_SIZE_CONTENT);
         lv_obj_add_flag(column, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
         lv_obj_remove_flag(caption, LV_OBJ_FLAG_CLICKABLE);
+    }
+
+    if (scrolls) {
+        /* Scrolling is clamped to the content, so only now can it go back
+         * to where the last build left it. */
+        lv_obj_update_layout(bank);
+        lv_obj_scroll_to_x(bank, plugin_settings_fader_scroll_x[slot], LV_ANIM_OFF);
     }
 }
 
@@ -1753,6 +1746,9 @@ void gui_plugins_init(void) {
         memset(plugin_settings_row_objects[i], 0, sizeof(plugin_settings_row_objects[i]));
         plugin_settings_list_dashboard_enabled[i] = false;
         memset(&plugin_settings_list_dashboard_options[i], 0, sizeof(plugin_settings_list_dashboard_options[i]));
+        plugin_settings_list_faders_enabled[i] = false;
+        plugin_settings_fader_banks[i] = NULL;
+        plugin_settings_fader_scroll_x[i] = 0;
     }
 }
 
@@ -1791,6 +1787,9 @@ void gui_plugins_teardown(void) {
         memset(plugin_settings_row_objects[i], 0, sizeof(plugin_settings_row_objects[i]));
         plugin_settings_list_dashboard_enabled[i] = false;
         memset(&plugin_settings_list_dashboard_options[i], 0, sizeof(plugin_settings_list_dashboard_options[i]));
+        plugin_settings_list_faders_enabled[i] = false;
+        plugin_settings_fader_banks[i] = NULL;
+        plugin_settings_fader_scroll_x[i] = 0;
     }
 }
 
