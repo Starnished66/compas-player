@@ -2,6 +2,7 @@
  * (with bounded close+reopen retries) on the target. */
 #include "audio_internal.h"
 #include "audio_helpers.h"
+#include "audio_dsp.h"
 #include "../../ui/text/i18n/i18n.h"
 #include "../demux/mp4/mp4_demux.h"
 #include "../demux/ape/ape_demux.h"
@@ -114,18 +115,7 @@ void audio_output_drain_pending(void) {}
 bool ensure_device_format(unsigned int channels, unsigned int sample_rate, bool want_s24) {
     /* Decoder-fed local playback requests standard battery-tuned local buffer. */
     atomic_store_explicit(&local_output_active, true, memory_order_release);
-    bool ok = audio_output_ensure(channels, sample_rate, false, want_s24);
-    if (ok) {
-        /* Reapply volume if USB output state changed so digital volume taper
-         * is correctly activated or deactivated. */
-        static bool last_gain_for_usb = false;
-        bool now_usb = audio_output_is_usb_active();
-        if (now_usb != last_gain_for_usb) {
-            audio_set_volume(audio_get_volume());
-            last_gain_for_usb = now_usb;
-        }
-    }
-    return ok;
+    return audio_output_ensure(channels, sample_rate, false, want_s24);
 }
 
 bool ensure_device(unsigned int channels, unsigned int sample_rate) {
@@ -192,7 +182,20 @@ write_result_t ensure_device_with_retry(unsigned int channels,
     return WRITE_RESULT_FAILED;
 }
 
-write_result_t write_device_with_retry_ex(const int16_t * buf, uint64_t frames,
+/* The buffer carries `carried` (the caller's gain); if the output now open
+ * wants less (a reopen moved to USB), scale the rest down. Returns the gain
+ * the buffer carries afterwards. */
+static float rescale_for_output(void * buf, bool s32, size_t samples, float carried) {
+    float g = audio_volume_sync_output();
+    if (carried > 0.0f && g < carried) {
+        if (s32) apply_gain_s32((int32_t *) buf, samples, g / carried);
+        else apply_gain((int16_t *) buf, samples, g / carried);
+        return g;
+    }
+    return carried;
+}
+
+write_result_t write_device_with_retry_ex(int16_t * buf, uint64_t frames, float scaled_gain,
                                                 unsigned int channels,
                                                 unsigned int sample_rate,
                                                 const char * path,
@@ -201,9 +204,11 @@ write_result_t write_device_with_retry_ex(const int16_t * buf, uint64_t frames,
     uint64_t delivered = 0;
     if (out_delivered_frames) *out_delivered_frames = 0;
 
+    float carried = scaled_gain;
     write_result_t ensured = ensure_device_with_retry(channels, sample_rate, false, false,
                                                       path, allow_during_stop_restart);
     if (ensured != WRITE_RESULT_OK) return ensured;
+    carried = rescale_for_output(buf, false, (size_t) (frames * channels), carried);
 
     for (int attempt = 0; attempt <= OUTPUT_WRITE_RETRIES; attempt++) {
         bool abort = write_abort_pending(allow_during_stop_restart);
@@ -227,6 +232,8 @@ write_result_t write_device_with_retry_ex(const int16_t * buf, uint64_t frames,
             }
             DBG_LOG("audio: output reopened for retry %d (%s)\n",
                     attempt, safe_path_tail(path));
+            carried = rescale_for_output(buf + (size_t) (delivered * channels), false,
+                                         (size_t) ((frames - delivered) * channels), carried);
         }
 
         const int16_t * cur_buf = buf + (size_t) (delivered * channels);
@@ -253,7 +260,7 @@ write_result_t write_device_with_retry_ex(const int16_t * buf, uint64_t frames,
  * caller). Used only if the device turns out not to actually be S24_LE
  * when it's time to write -- see the ground-truth check inside the loop.
  */
-write_result_t write_device_with_retry_s32_ex(const int32_t * buf, uint64_t frames,
+write_result_t write_device_with_retry_s32_ex(int32_t * buf, uint64_t frames, float scaled_gain,
                                                     unsigned int channels,
                                                     unsigned int sample_rate,
                                                     const char * path,
@@ -264,9 +271,11 @@ write_result_t write_device_with_retry_s32_ex(const int32_t * buf, uint64_t fram
     uint64_t delivered = 0;
     if (out_delivered_frames) *out_delivered_frames = 0;
 
+    float carried = scaled_gain;
     write_result_t ensured = ensure_device_with_retry(channels, sample_rate, true, dop,
                                                       path, allow_during_stop_restart);
     if (ensured != WRITE_RESULT_OK) return ensured;
+    if (!dop) carried = rescale_for_output(buf, true, (size_t) (frames * channels), carried);
 
     for (int attempt = 0; attempt <= OUTPUT_WRITE_RETRIES; attempt++) {
         bool abort = write_abort_pending(allow_during_stop_restart);
@@ -291,6 +300,8 @@ write_result_t write_device_with_retry_s32_ex(const int32_t * buf, uint64_t fram
             }
             DBG_LOG("audio: output reopened (s32) for retry %d (%s)\n",
                     attempt, safe_path_tail(path));
+            if (!dop) carried = rescale_for_output(buf + (size_t) (delivered * channels), true,
+                                                   (size_t) ((frames - delivered) * channels), carried);
         }
 
         const int32_t * cur_buf = buf + (size_t) (delivered * channels);

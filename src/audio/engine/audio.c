@@ -338,7 +338,7 @@ static uint64_t write_transition_fade(decoder_t * dec, uint64_t fade_frames,
         apply_gain_s32(buf_s32, (size_t) r.frames * dec->channels, volume);
         apply_ramp_s32(buf_s32, r.frames, dec->channels, 1.0f, 0.0f);
         uint64_t delivered = 0;
-        write_device_transition_ramp_s32(buf_s32, r.frames, dec->channels,
+        write_device_transition_ramp_s32(buf_s32, r.frames, volume, dec->channels,
                                          dec->sample_rate, path, buf_s16, &delivered);
         return delivered;
     }
@@ -350,7 +350,7 @@ static uint64_t write_transition_fade(decoder_t * dec, uint64_t fade_frames,
     apply_gain(buf_s16, (size_t) r.frames * dec->channels, volume);
     apply_ramp(buf_s16, r.frames, dec->channels, 1.0f, 0.0f);
     uint64_t delivered = 0;
-    write_device_transition_ramp(buf_s16, r.frames, dec->channels,
+    write_device_transition_ramp(buf_s16, r.frames, volume, dec->channels,
                                  dec->sample_rate, path, &delivered);
     return delivered;
 }
@@ -462,11 +462,10 @@ static void run_loop_clip_locked(bool from_pause, unsigned tempo_seen) {
             pos += n;
             if (pos == loop_clip->frames) pos = 0;
         }
-        float gain = volume_gain;
         pthread_mutex_unlock(&audio_mutex);
 
-        apply_gain(chunk, (size_t) frames * channels, gain);
         if (!device_ready) device_ready = ensure_device(channels, rate);
+        apply_gain(chunk, (size_t) frames * channels, audio_volume_sync_output());
         if (!device_ready || !loop_clip_write(chunk, frames, channels)) {
             /* Another producer owns the output, or it failed: retry later. */
             close_device();
@@ -1568,6 +1567,8 @@ static pb_step_t chunk_check_output_route(playback_session_t * s, chunk_cmd_t * 
             current_format_info.dsd_native = decoder_is_dop(&s->cur_dec) && audio_output_is_dop_active();
         }
         pthread_mutex_unlock(&audio_mutex);
+        /* The snapshot predates a possible reopen (e.g. after a pause): use the gain of the output now open. */
+        c->vol = audio_volume_sync_output();
     }
     return PB_PROCEED;
 }
@@ -1766,7 +1767,7 @@ static pb_step_t chunk_tempo(playback_session_t * s, chunk_cmd_t * c) {
         }
         uint64_t delivered = output_frames;
 #ifndef HOST_BUILD
-        write_result_t result = write_device_with_retry(s->buf_cur, output_frames,
+        write_result_t result = write_device_with_retry(s->buf_cur, output_frames, c->vol,
             s->cur_dec.channels, s->cur_dec.sample_rate, s->cur_path_local, &delivered);
 #else
         write_device(s->buf_cur, output_frames, s->cur_dec.channels);
@@ -2093,7 +2094,7 @@ static pb_step_t crossfade_chunk_wide(playback_session_t * s, const chunk_cmd_t 
             }
 
             uint64_t delivered = 0;
-            write_result_t wr = write_device_with_retry_s32(buf_cur_s32, n_cur, channels,
+            write_result_t wr = write_device_with_retry_s32(buf_cur_s32, n_cur, c->vol, channels,
                                                              s->cur_dec.sample_rate, s->cur_path_local,
                                                              s->buf_cur, &delivered);
             s->cur_frames_played_local += delivered;
@@ -2131,7 +2132,7 @@ static pb_step_t crossfade_chunk_wide(playback_session_t * s, const chunk_cmd_t 
         }
 
         uint64_t delivered = 0;
-        write_result_t wr = write_device_with_retry_s32(buf_out_s32, n_cur, channels,
+        write_result_t wr = write_device_with_retry_s32(buf_out_s32, n_cur, c->vol, channels,
                                                          s->cur_dec.sample_rate, s->cur_path_local,
                                                          s->buf_out, &delivered);
         s->cur_frames_played_local += delivered;
@@ -2199,7 +2200,7 @@ static pb_step_t crossfade_chunk_s16(playback_session_t * s, const chunk_cmd_t *
 
 #ifndef HOST_BUILD
             uint64_t delivered = 0;
-            write_result_t wr = write_device_with_retry(s->buf_cur, n_cur, channels,
+            write_result_t wr = write_device_with_retry(s->buf_cur, n_cur, c->vol, channels,
                                                          s->cur_dec.sample_rate, s->cur_path_local,
                                                          &delivered);
             s->cur_frames_played_local += delivered;
@@ -2244,7 +2245,7 @@ static pb_step_t crossfade_chunk_s16(playback_session_t * s, const chunk_cmd_t *
 
 #ifndef HOST_BUILD
         uint64_t delivered = 0;
-        write_result_t wr = write_device_with_retry(s->buf_out, n_cur, channels,
+        write_result_t wr = write_device_with_retry(s->buf_out, n_cur, c->vol, channels,
                                                      s->cur_dec.sample_rate, s->cur_path_local,
                                                      &delivered);
         s->cur_frames_played_local += delivered;
@@ -2417,7 +2418,7 @@ static pb_step_t plain_chunk_wide(playback_session_t * s, const chunk_cmd_t * c,
     write_result_t wr = dop_chunk
         ? write_device_with_retry_dop(buf_cur_s32, n_cur, s->cur_dec.channels, s->cur_dec.sample_rate,
                                       s->cur_path_local, &delivered)
-        : write_device_with_retry_s32(buf_cur_s32, n_cur, s->cur_dec.channels,
+        : write_device_with_retry_s32(buf_cur_s32, n_cur, c->vol, s->cur_dec.channels,
                                       s->cur_dec.sample_rate, s->cur_path_local,
                                       s->buf_cur, &delivered);
     s->cur_frames_played_local += delivered;
@@ -2568,7 +2569,7 @@ static pb_step_t plain_chunk_s16(playback_session_t * s, const chunk_cmd_t * c) 
 
 #ifndef HOST_BUILD
     uint64_t delivered = 0;
-    write_result_t wr = write_device_with_retry(s->buf_cur, n_cur, s->cur_dec.channels,
+    write_result_t wr = write_device_with_retry(s->buf_cur, n_cur, c->vol, s->cur_dec.channels,
                                                  s->cur_dec.sample_rate, s->cur_path_local,
                                                  &delivered);
     s->cur_frames_played_local += delivered;

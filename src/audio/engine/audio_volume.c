@@ -157,16 +157,41 @@ float audio_get_usb_gain(void) {
     pthread_mutex_unlock(&audio_mutex);
     return gain;
 }
+
+/* Which output volume_gain was last computed for. */
+static bool volume_gain_for_usb;
+
+/* Caller must hold audio_mutex. */
+static void audio_update_volume_gain_locked(void) {
+    bool usb = audio_output_is_usb_active();
+    volume_gain_for_usb = usb;
+    volume_gain = (volume <= 0.0f) ? 0.0f : (usb ? usb_digital_gain(volume) : 1.0f);
+}
+
+float audio_volume_sync_output(void) {
+    /* The output can change (or close and reopen, e.g. across a pause) after the gain was computed. */
+    pthread_mutex_lock(&audio_mutex);
+    if (audio_output_is_usb_active() != volume_gain_for_usb) audio_update_volume_gain_locked();
+    float gain = volume_gain;
+    pthread_mutex_unlock(&audio_mutex);
+    return gain;
+}
+#else
+float audio_volume_sync_output(void) {
+    pthread_mutex_lock(&audio_mutex);
+    float gain = volume_gain;
+    pthread_mutex_unlock(&audio_mutex);
+    return gain;
+}
 #endif
 
 static void audio_apply_volume_locked(float new_volume) {
     volume = new_volume;
+#ifdef HOST_BUILD
     volume_gain = (new_volume <= 0.0f) ? 0.0f : 1.0f;
-#ifndef HOST_BUILD
+#else
     request_hw_volume(new_volume);
-    if (audio_output_is_usb_active()) {
-        volume_gain = usb_digital_gain(new_volume);
-    }
+    audio_update_volume_gain_locked();
 #endif
 }
 

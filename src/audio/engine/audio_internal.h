@@ -282,59 +282,59 @@ bool ensure_device_dop(unsigned int channels, unsigned int sample_rate);
 write_result_t ensure_device_with_retry(unsigned int channels, unsigned int sample_rate,
                                         bool want_s24, bool dop, const char * path,
                                         bool allow_during_stop_restart);
-write_result_t write_device_with_retry_ex(const int16_t * buf, uint64_t frames,
+write_result_t write_device_with_retry_ex(int16_t * buf, uint64_t frames, float scaled_gain,
                                           unsigned int channels, unsigned int sample_rate,
                                           const char * path, uint64_t * out_delivered_frames,
                                           bool allow_during_stop_restart);
-write_result_t write_device_with_retry_s32_ex(const int32_t * buf, uint64_t frames,
+write_result_t write_device_with_retry_s32_ex(int32_t * buf, uint64_t frames, float scaled_gain,
                                               unsigned int channels, unsigned int sample_rate,
                                               const char * path, int16_t * fallback_buf,
                                               uint64_t * out_delivered_frames,
                                               bool allow_during_stop_restart, bool dop);
 
-static inline write_result_t write_device_with_retry(const int16_t * buf, uint64_t frames,
+static inline write_result_t write_device_with_retry(int16_t * buf, uint64_t frames, float scaled_gain,
                                                      unsigned int channels,
                                                      unsigned int sample_rate,
                                                      const char * path,
                                                      uint64_t * out_delivered_frames) {
-    return write_device_with_retry_ex(buf, frames, channels, sample_rate, path, out_delivered_frames, false);
+    return write_device_with_retry_ex(buf, frames, scaled_gain, channels, sample_rate, path, out_delivered_frames, false);
 }
 
-static inline write_result_t write_device_transition_ramp(const int16_t * buf, uint64_t frames,
+static inline write_result_t write_device_transition_ramp(int16_t * buf, uint64_t frames, float scaled_gain,
                                                           unsigned int channels,
                                                           unsigned int sample_rate,
                                                           const char * path,
                                                           uint64_t * out_delivered_frames) {
-    return write_device_with_retry_ex(buf, frames, channels, sample_rate, path, out_delivered_frames, true);
+    return write_device_with_retry_ex(buf, frames, scaled_gain, channels, sample_rate, path, out_delivered_frames, true);
 }
 
-static inline write_result_t write_device_with_retry_s32(const int32_t * buf, uint64_t frames,
+static inline write_result_t write_device_with_retry_s32(int32_t * buf, uint64_t frames, float scaled_gain,
                                                          unsigned int channels,
                                                          unsigned int sample_rate,
                                                          const char * path,
                                                          int16_t * fallback_buf,
                                                          uint64_t * out_delivered_frames) {
-    return write_device_with_retry_s32_ex(buf, frames, channels, sample_rate, path, fallback_buf, out_delivered_frames,
+    return write_device_with_retry_s32_ex(buf, frames, scaled_gain, channels, sample_rate, path, fallback_buf, out_delivered_frames,
                                           false, false);
 }
 
 /* DoP frames straight to the DAC; see decoder_is_dop(). */
-static inline write_result_t write_device_with_retry_dop(const int32_t * buf, uint64_t frames,
+static inline write_result_t write_device_with_retry_dop(int32_t * buf, uint64_t frames,
                                                          unsigned int channels,
                                                          unsigned int sample_rate,
                                                          const char * path,
                                                          uint64_t * out_delivered_frames) {
-    return write_device_with_retry_s32_ex(buf, frames, channels, sample_rate, path, NULL, out_delivered_frames,
+    return write_device_with_retry_s32_ex(buf, frames, 1.0f, channels, sample_rate, path, NULL, out_delivered_frames,
                                           false, true);
 }
 
-static inline write_result_t write_device_transition_ramp_s32(const int32_t * buf, uint64_t frames,
+static inline write_result_t write_device_transition_ramp_s32(int32_t * buf, uint64_t frames, float scaled_gain,
                                                               unsigned int channels,
                                                               unsigned int sample_rate,
                                                               const char * path,
                                                               int16_t * fallback_buf,
                                                               uint64_t * out_delivered_frames) {
-    return write_device_with_retry_s32_ex(buf, frames, channels, sample_rate, path,
+    return write_device_with_retry_s32_ex(buf, frames, scaled_gain, channels, sample_rate, path,
                                           fallback_buf, out_delivered_frames, true, false);
 }
 

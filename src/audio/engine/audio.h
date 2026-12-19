@@ -327,6 +327,9 @@ float audio_get_volume(void);
 /* Linear PCM gain the player applies for USB output at the current volume
  * (volume cap included, 0 when muted). Target builds only. */
 float audio_get_usb_gain(void);
+/* Recomputes the digital gain if the output changed since it was computed;
+ * returns the gain for the output now open. */
+float audio_volume_sync_output(void);
 
 /* Clamp a requested integer percentage to the active application cap. */
 int audio_clamp_volume_percent(int percent);
