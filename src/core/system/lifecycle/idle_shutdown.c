@@ -85,6 +85,7 @@ static struct {
     pthread_t thread;
     atomic_bool done, cancelled, committed;
     bool running, notified, settings_started;
+    bool car_mode; /* as saved with the settings, read on the UI thread */
     int action;
     uint64_t started;
     char error[128];
@@ -112,7 +113,7 @@ static void shutdown_terminal(int action) {
     resume_crash_guard_clear(); /* a deliberate power-off is not a crash */
     layout_crash_guard_clean_exit();
     bt_control_debug_capture_release(true);
-    bool car_mode = current_settings.car_mode_enabled;
+    bool car_mode = shutdown_work.car_mode;
     if (charge_boot_request_shutdown(car_mode)) {
         /* The loader owns the final poweroff or charging restart. */
         if (parent_is_bootloader()) _exit(0);
@@ -124,8 +125,10 @@ static void shutdown_terminal(int action) {
         /* Firmware v1.6.5's loader clears the running mark when the player
          * exits, which sends the next cable start to the charging screen.
          * Power off here instead, keeping the mark. */
+        sd_close_own_files();
         sd_release(NULL);
         (void)reboot(RB_POWER_OFF);
+        _exit(1); /* its SD files are closed under it: it cannot go on */
     }
 #endif
     sync();
@@ -166,6 +169,7 @@ static void shutdown_poll(lv_timer_t *timer) {
         show_error_toast(TR("Could not save changes"));
     }
     if (!shutdown_work.running && !shutdown_work.notified && gui_player_queue_flush()) {
+        shutdown_work.car_mode = current_settings.car_mode_enabled;
         shutdown_work.settings_started = settings_shutdown_start();
         if (!shutdown_work.settings_started) {
             atomic_store(&shutdown_work.done, true);
