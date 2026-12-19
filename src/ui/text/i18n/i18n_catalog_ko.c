@@ -674,6 +674,7 @@ const i18n_entry_t i18n_entries_ko[] = {
     {"Low (96 kbps)", (const char * const[]){"낮음 (96 kbps)"}, 1},
     {"Lyrics", (const char * const[]){"가사"}, 1},
     {"Lyrics Text Size", (const char * const[]){"가사 글꼴 크기"}, 1},
+    {"Lyrics follow album art", (const char * const[]){"가사도 앨범 아트에 맞추기"}, 1},
     {"Lyrics text size", (const char * const[]){"가사 글꼴 크기"}, 1},
     {"MAC address: %s", (const char * const[]){"MAC 주소: %s"}, 1},
     {"MSEB", (const char * const[]){"MSEB"}, 1},

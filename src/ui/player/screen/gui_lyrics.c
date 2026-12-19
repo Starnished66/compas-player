@@ -54,7 +54,6 @@ typedef struct {
 extern lv_font_t app_font_lyrics;
 extern void enable_gesture_bubble_recursive(lv_obj_t * parent);
 extern lv_obj_t * add_pill_row_base(lv_obj_t * parent, const char * text);
-extern lv_color_t accent_lv_color(void);
 extern void show_error_toast(const char * msg);
 extern void gui_navigation_invalidate_font_snapshots(void);
 
@@ -710,7 +709,7 @@ static void lyrics_update_window(int active_index) {
             int32_t row_x = lv_obj_get_x(lyrics_rows[0]);
             lv_obj_set_pos(lyrics_active_marker, row_x - BOARD_SCALE_PX(10), lyrics_line_y(active_index));
             lv_obj_set_size(lyrics_active_marker, BOARD_SCALE_PX(3), lyrics_line_height(active_index));
-            lv_obj_set_style_bg_color(lyrics_active_marker, accent_lv_color(), 0);
+            lv_obj_set_style_bg_color(lyrics_active_marker, gui_theme_lyrics_accent(), 0);
             lv_obj_remove_flag(lyrics_active_marker, LV_OBJ_FLAG_HIDDEN);
         } else lv_obj_add_flag(lyrics_active_marker, LV_OBJ_FLAG_HIDDEN);
     }
@@ -729,7 +728,7 @@ static void lyrics_update_window(int active_index) {
             lv_obj_set_style_text_line_space(row, lyrics_line_line_space(index), 0);
             lv_label_set_text(row, current_lyrics_doc.lines[index].text);
         }
-        lv_color_t active = lyrics_embedded && lyrics_look.has_active ? lyrics_look.active : accent_lv_color();
+        lv_color_t active = lyrics_embedded && lyrics_look.has_active ? lyrics_look.active : gui_theme_lyrics_accent();
         lv_color_t normal = lyrics_embedded && lyrics_look.has_normal ? lyrics_look.normal : lv_color_make(150, 150, 150);
         lv_obj_set_style_text_color(row, index == active_index ? active : normal, 0);
     }

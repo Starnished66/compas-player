@@ -674,6 +674,7 @@ const i18n_entry_t i18n_entries_fi[] = {
     {"Low (96 kbps)", (const char * const[]){"Matala (96 kbps)"}, 1},
     {"Lyrics", (const char * const[]){"Sanoitukset"}, 1},
     {"Lyrics Text Size", (const char * const[]){"Sanoitusten tekstikoko"}, 1},
+    {"Lyrics follow album art", (const char * const[]){"Sanoitukset seuraavat kansikuvaa"}, 1},
     {"Lyrics text size", (const char * const[]){"Sanoitusten tekstikoko"}, 1},
     {"MAC address: %s", (const char * const[]){"MAC-osoite: %s"}, 1},
     {"MSEB", (const char * const[]){"MSEB"}, 1},

@@ -674,6 +674,7 @@ const i18n_entry_t i18n_entries_uk[] = {
     {"Low (96 kbps)", (const char * const[]){"Низька (96 кбіт/с)"}, 1},
     {"Lyrics", (const char * const[]){"Тексти пісень"}, 1},
     {"Lyrics Text Size", (const char * const[]){"Розмір тексту пісень"}, 1},
+    {"Lyrics follow album art", (const char * const[]){"Текст пісні відповідає обкладинці"}, 1},
     {"Lyrics text size", (const char * const[]){"Розмір тексту пісень"}, 1},
     {"MAC address: %s", (const char * const[]){"MAC-адреса: %s"}, 1},
     {"MSEB", (const char * const[]){"MSEB"}, 1},

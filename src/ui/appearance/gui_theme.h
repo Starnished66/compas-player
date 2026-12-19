@@ -70,6 +70,9 @@ const lv_font_t * gui_theme_font(gui_font_role_t role);
 /* The accent in use: the saved pick, or the playing cover's color while
  * "Match album art" is on and a cover is showing. */
 lv_color_t accent_lv_color(void);
+/* The accent for highlighted lyrics: accent_lv_color(), or the saved pick
+ * when "Lyrics follow album art" is off. */
+lv_color_t gui_theme_lyrics_accent(void);
 uint32_t gui_theme_accent_rgb(void);
 /* Scales a UI animation duration by the user's Animation Speed setting.
  * Never returns 0 for a nonzero base, so lv_anim always completes. */

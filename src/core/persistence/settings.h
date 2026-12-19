@@ -116,6 +116,7 @@ typedef struct {
 
     uint32_t accent_color;     /* packed 0xRRGGBB, applied to sliders/switches app-wide */
     bool accent_dynamic;       /* "Match album art": the playing cover's color replaces accent_color while shown */
+    bool lyrics_accent_dynamic; /* lyrics highlight uses the album-art accent while "Match album art" is on */
     uint32_t accent_dynamic_color; /* Last effective album-art accent, separate from the manual pick. */
     bool accent_dynamic_color_valid; /* Allows black (#000000) and distinguishes old settings without a cache. */
     bool startup_splash_tint;  /* Tint the built-in startup splash with the accent color. */

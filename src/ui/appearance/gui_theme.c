@@ -83,6 +83,11 @@ lv_color_t accent_lv_color(void) {
     return lv_color_hex(accent_rgb);
 }
 
+lv_color_t gui_theme_lyrics_accent(void) {
+    return current_settings.lyrics_accent_dynamic ? accent_lv_color()
+                                                  : lv_color_hex(current_settings.accent_color & 0xFFFFFF);
+}
+
 uint32_t gui_theme_accent_rgb(void) {
     return accent_rgb;
 }

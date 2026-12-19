@@ -674,6 +674,7 @@ const i18n_entry_t i18n_entries_pt_PT[] = {
     {"Low (96 kbps)", (const char * const[]){"Baixa (96 kbps)"}, 1},
     {"Lyrics", (const char * const[]){"Letras"}, 1},
     {"Lyrics Text Size", (const char * const[]){"Tamanho do texto das letras"}, 1},
+    {"Lyrics follow album art", (const char * const[]){"Letras acompanham a capa"}, 1},
     {"Lyrics text size", (const char * const[]){"Tamanho do texto das letras"}, 1},
     {"MAC address: %s", (const char * const[]){"Endereço MAC: %s"}, 1},
     {"MSEB", (const char * const[]){"MSEB"}, 1},

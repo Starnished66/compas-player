@@ -674,6 +674,7 @@ const i18n_entry_t i18n_entries_zh_CN[] = {
     {"Low (96 kbps)", (const char * const[]){"低（96 kbps）"}, 1},
     {"Lyrics", (const char * const[]){"歌词"}, 1},
     {"Lyrics Text Size", (const char * const[]){"歌词字号"}, 1},
+    {"Lyrics follow album art", (const char * const[]){"歌词跟随专辑封面"}, 1},
     {"Lyrics text size", (const char * const[]){"歌词字号"}, 1},
     {"MAC address: %s", (const char * const[]){"MAC 地址：%s"}, 1},
     {"MSEB", (const char * const[]){"MSEB"}, 1},

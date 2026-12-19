@@ -674,6 +674,7 @@ const i18n_entry_t i18n_entries_vi[] = {
     {"Low (96 kbps)", (const char * const[]){"Thấp (96 kbps)"}, 1},
     {"Lyrics", (const char * const[]){"Lời bài hát"}, 1},
     {"Lyrics Text Size", (const char * const[]){"Kích thước văn bản lời bài hát"}, 1},
+    {"Lyrics follow album art", (const char * const[]){"Lời bài hát theo ảnh bìa album"}, 1},
     {"Lyrics text size", (const char * const[]){"Kích thước văn bản lời bài hát"}, 1},
     {"MAC address: %s", (const char * const[]){"Địa chỉ MAC: %s"}, 1},
     {"MSEB", (const char * const[]){"MSEB"}, 1},

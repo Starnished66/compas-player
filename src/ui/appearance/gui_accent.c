@@ -50,6 +50,12 @@ static void accent_dynamic_event_cb(lv_event_t * e) {
     gui_theme_set_accent_dynamic(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+static void accent_lyrics_dynamic_event_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
+    current_settings.lyrics_accent_dynamic = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    settings_save_async(&current_settings);
+}
+
 static void accent_startup_tint_event_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
     current_settings.startup_splash_tint = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
@@ -61,70 +67,48 @@ static void accent_titlebar_tint_event_cb(lv_event_t * e) {
     gui_theme_set_titlebar_tint(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+/* One switch card: title, optional hint, and the switch (returned). */
+static lv_obj_t * add_accent_switch_card(lv_obj_t * body, int32_t card_w, const char * title, const char * hint,
+                                         lv_event_cb_t cb, bool checked) {
+    lv_obj_t * card = gui_card_create(body, card_w);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(card, BOARD_SCALE_PX(12), 0);
+    lv_obj_t * text = gui_plain_obj_create(card);
+    lv_obj_set_flex_grow(text, 1);
+    lv_obj_set_height(text, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(text, BOARD_SCALE_PX(4), 0);
+    lv_obj_t * title_label = gui_card_text(text, title, GUI_FONT_ROLE_ROW, false);
+    lv_obj_set_width(title_label, lv_pct(100));
+    lv_label_set_long_mode(title_label, LV_LABEL_LONG_WRAP);
+    if (hint) {
+        lv_obj_t * hint_label = gui_card_text(text, hint, GUI_FONT_ROLE_SUBTEXT, true);
+        lv_obj_set_width(hint_label, lv_pct(100));
+        lv_label_set_long_mode(hint_label, LV_LABEL_LONG_WRAP);
+    }
+    lv_obj_t * sw = lv_switch_create(card);
+    lv_obj_add_style(sw, gui_theme_accent_style(), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(sw, cb, LV_EVENT_VALUE_CHANGED, NULL);
+    if (checked) lv_obj_add_state(sw, LV_STATE_CHECKED);
+    return sw;
+}
+
 /* Accent switches follow the color picker on the same page. */
 static void add_accent_options(lv_obj_t * body, int32_t card_w) {
-    /* Match album art */
-    lv_obj_t * dyn = gui_card_create(body, card_w);
-    lv_obj_set_flex_flow(dyn, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(dyn, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(dyn, BOARD_SCALE_PX(12), 0);
-    lv_obj_t * dyn_text = gui_plain_obj_create(dyn);
-    lv_obj_set_flex_grow(dyn_text, 1);
-    lv_obj_set_height(dyn_text, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(dyn_text, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(dyn_text, BOARD_SCALE_PX(4), 0);
-    gui_card_text(dyn_text, TR("Match album art"), GUI_FONT_ROLE_ROW, false);
-    lv_obj_t * dyn_hint = gui_card_text(dyn_text, TR("Takes its color from the cover of the playing track"),
-                                      GUI_FONT_ROLE_SUBTEXT, true);
-    lv_obj_set_width(dyn_hint, lv_pct(100));
-    lv_label_set_long_mode(dyn_hint, LV_LABEL_LONG_WRAP);
-    accent_dynamic_switch = lv_switch_create(dyn);
-    lv_obj_add_style(accent_dynamic_switch, gui_theme_accent_style(), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_add_event_cb(accent_dynamic_switch, accent_dynamic_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
-
+    accent_dynamic_switch = add_accent_switch_card(body, card_w, TR("Match album art"),
+        TR("Takes its color from the cover of the playing track"), accent_dynamic_event_cb, false);
+    add_accent_switch_card(body, card_w, TR("Lyrics follow album art"), NULL,
+        accent_lyrics_dynamic_event_cb, current_settings.lyrics_accent_dynamic);
     /* Built-in splash tint is an independent choice from album-art matching.
      * Custom startup images keep their original colors. */
-    lv_obj_t * splash_tint = gui_card_create(body, card_w);
-    lv_obj_set_flex_flow(splash_tint, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(splash_tint, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(splash_tint, BOARD_SCALE_PX(12), 0);
-    lv_obj_t * splash_tint_text = gui_plain_obj_create(splash_tint);
-    lv_obj_set_flex_grow(splash_tint_text, 1);
-    lv_obj_set_height(splash_tint_text, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(splash_tint_text, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(splash_tint_text, BOARD_SCALE_PX(4), 0);
-    gui_card_text(splash_tint_text, TR("Tint startup image"), GUI_FONT_ROLE_ROW, false);
-    lv_obj_t * splash_tint_hint = gui_card_text(splash_tint_text,
-        TR("Uses the accent color for the default splash."), GUI_FONT_ROLE_SUBTEXT, true);
-    lv_obj_set_width(splash_tint_hint, lv_pct(100));
-    lv_label_set_long_mode(splash_tint_hint, LV_LABEL_LONG_WRAP);
-    lv_obj_t * startup_tint_switch = lv_switch_create(splash_tint);
-    lv_obj_add_style(startup_tint_switch, gui_theme_accent_style(), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_add_event_cb(startup_tint_switch, accent_startup_tint_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    if (current_settings.startup_splash_tint)
-        lv_obj_add_state(startup_tint_switch, LV_STATE_CHECKED);
-
+    add_accent_switch_card(body, card_w, TR("Tint startup image"),
+        TR("Uses the accent color for the default splash."), accent_startup_tint_event_cb,
+        current_settings.startup_splash_tint);
     /* Breeze title-bar icons follow the text color unless tinted here. */
-    lv_obj_t * titlebar_tint = gui_card_create(body, card_w);
-    lv_obj_set_flex_flow(titlebar_tint, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(titlebar_tint, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(titlebar_tint, BOARD_SCALE_PX(12), 0);
-    lv_obj_t * titlebar_tint_text = gui_plain_obj_create(titlebar_tint);
-    lv_obj_set_flex_grow(titlebar_tint_text, 1);
-    lv_obj_set_height(titlebar_tint_text, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(titlebar_tint_text, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(titlebar_tint_text, BOARD_SCALE_PX(4), 0);
-    gui_card_text(titlebar_tint_text, TR("Tint title bar icons"), GUI_FONT_ROLE_ROW, false);
-    lv_obj_t * titlebar_tint_hint = gui_card_text(titlebar_tint_text,
-        TR("Uses the accent color for the icons next to screen titles."), GUI_FONT_ROLE_SUBTEXT, true);
-    lv_obj_set_width(titlebar_tint_hint, lv_pct(100));
-    lv_label_set_long_mode(titlebar_tint_hint, LV_LABEL_LONG_WRAP);
-    lv_obj_t * titlebar_tint_switch = lv_switch_create(titlebar_tint);
-    lv_obj_add_style(titlebar_tint_switch, gui_theme_accent_style(), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_add_event_cb(titlebar_tint_switch, accent_titlebar_tint_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    if (current_settings.titlebar_icon_tint)
-        lv_obj_add_state(titlebar_tint_switch, LV_STATE_CHECKED);
-
+    add_accent_switch_card(body, card_w, TR("Tint title bar icons"),
+        TR("Uses the accent color for the icons next to screen titles."), accent_titlebar_tint_event_cb,
+        current_settings.titlebar_icon_tint);
 }
 
 static lv_obj_t * build_accent_color_screen(void) {

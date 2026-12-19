@@ -106,6 +106,7 @@ static const pfield_t plain_fields[] = {
     PF("volume_lock_screen_off", PF_BOOL, volume_lock_screen_off),
     PF("hw_seek_step_seconds", PF_INT, hw_seek_step_seconds),
     PF("accent_dynamic", PF_BOOL, accent_dynamic),
+    PF("lyrics_accent_dynamic", PF_BOOL, lyrics_accent_dynamic),
     PF("startup_splash_tint", PF_BOOL, startup_splash_tint),
     PF("titlebar_icon_tint", PF_BOOL, titlebar_icon_tint),
     PF("crossfade", PF_BOOL, crossfade_enabled),
@@ -440,6 +441,7 @@ static void set_defaults(player_settings_t * out) {
     out->hw_seek_step_seconds = 3;
     out->accent_color = DEFAULT_ACCENT_COLOR;
     out->accent_dynamic = false;
+    out->lyrics_accent_dynamic = true;
     out->accent_dynamic_color = 0;
     out->accent_dynamic_color_valid = false;
     out->startup_splash_tint = false;
