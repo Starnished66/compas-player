@@ -1400,7 +1400,9 @@ static void build_plugin_settings_fader_bank(int slot) {
         lv_obj_add_flag(bank, LV_OBJ_FLAG_SCROLLABLE);
     } else if (capped) {
         lv_obj_set_flex_align(bank, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-        lv_obj_set_style_pad_column(bank, col_w / 2, 0);
+        int32_t spacing = col_w / 2;
+        if (sliders > 1) spacing = LV_MIN(spacing, (inner_w - sliders * col_w) / (sliders - 1));
+        lv_obj_set_style_pad_column(bank, spacing, 0);
         lv_obj_remove_flag(bank, LV_OBJ_FLAG_SCROLLABLE);
     } else {
         lv_obj_set_flex_align(bank, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
@@ -1426,6 +1428,7 @@ static void build_plugin_settings_fader_bank(int slot) {
             .symmetrical = min < 0 && max > 0, .event_cb = plugin_settings_slider_event_cb,
             .user_data = pack_plugin_settings_slot_row(slot, row),
         });
+        st->slider_value = lv_slider_get_value(fill.slider); /* clamped to the range */
         /* The list theme draws rows flat on the page, so the track needs
          * its own faint fill to read as a fader at all. */
         lv_obj_set_style_bg_color(fill.slider, lv_obj_get_style_text_color(fill.label, LV_PART_MAIN), LV_PART_MAIN);
