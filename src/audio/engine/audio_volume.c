@@ -117,14 +117,15 @@ static uint8_t staged_hw_curve[HW_VOLUME_CURVE_LEN];
  * Shared helper for volume calculation. Caller must hold audio_mutex. */
 #ifndef HOST_BUILD /* only the hardware volume path uses it */
 static int compute_hw_raw(float vol) {
+    /* 0% always mutes, whatever a plugin curve says: DoP skips the digital gain. */
+    if (vol <= 0.0f) return HW_VOLUME_MAX_RAW;
     if (custom_hw_curve_active) {
-        /* Use plugin curve index 0 for mute when vol <= 0.0f. */
-        int idx = (vol <= 0.0f) ? 0 : (int) lround((double) vol * 100.0);
-        if (idx < 0) idx = 0;
+        int idx = (int) lround((double) vol * 100.0);
+        if (idx < 1) idx = 1; /* index 0 is only for exact 0, which mutes above */
         if (idx > 100) idx = 100;
         return custom_hw_curve[idx];
     }
-    return (vol <= 0.0f) ? HW_VOLUME_MAX_RAW : volume_db_to_hw_raw(calibrated_taper_db((double) vol));
+    return volume_db_to_hw_raw(calibrated_taper_db((double) vol));
 }
 
 static void request_hw_volume(float vol) {
