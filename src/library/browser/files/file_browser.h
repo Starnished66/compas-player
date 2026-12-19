@@ -48,8 +48,8 @@ typedef void (*file_browser_pick_file_cb_t)(const char * path);
 /* Called when selection mode starts or ends or the selection changes. */
 typedef void (*file_browser_selection_cb_t)(file_browser_t * browser);
 /* Called on a long press of a folder or playable audio file. The path is
- * valid only for the duration of the callback. When on_selection is also
- * set, selection mode keeps precedence (File Manager behavior). */
+ * valid only for the duration of the callback. When not already selecting,
+ * on_long_press takes precedence over starting selection mode. */
 typedef void (*file_browser_long_press_cb_t)(const char * path, bool is_dir);
 
 typedef struct {
@@ -58,8 +58,9 @@ typedef struct {
     file_browser_index_select_cb_t on_index_select; /* NULL: playable taps go to on_select */
     file_browser_open_cb_t on_open_other;           /* non-NULL lists every file */
     file_browser_pick_file_cb_t on_pick_file;       /* non-NULL selects any file as a raw path */
-    file_browser_selection_cb_t on_selection;       /* non-NULL: long press selects */
-    file_browser_long_press_cb_t on_long_press;    /* folders/playable files; ignored with on_selection */
+    file_browser_selection_cb_t on_selection;       /* non-NULL: enables selection mode; long press selects when on_long_press is NULL */
+    file_browser_long_press_cb_t on_long_press;    /* folders/playable files; takes precedence over long-press selection */
+    bool select_songs_only;                         /* selection mode only allows playable audio rows */
     void (*on_new_folder)(void);                     /* optional empty-folder action */
     bool storage_roots;                             /* top level lists the SD card and USB drives while a drive is mounted */
     void (*on_storage_list)(bool showing);          /* optional: the storage list appeared or went away */

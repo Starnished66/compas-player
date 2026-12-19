@@ -222,6 +222,8 @@ void compact_list_refetch(lv_obj_t * list);
  * compact_list_refetch() then. UI thread only. */
 /* UI thread only. Copies a displayed page identity without fetching the provider. */
 bool compact_list_copy_cached_row(lv_obj_t *list, int index, compact_list_page_row_t *out);
+/* UI thread only. The aux_key of a displayed row, without copying the row. */
+bool compact_list_cached_aux_key(lv_obj_t *list, int index, uint64_t *out);
 bool compact_list_rederive_cached(lv_obj_t * list, bool (*fn)(int index, compact_list_page_row_t * row, void * ctx),
                                   void * ctx);
 /* Main loop, after a worker published: make every list's finished page fetch due now. */

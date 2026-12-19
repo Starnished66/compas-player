@@ -1373,14 +1373,26 @@ static unsigned listed_count(const file_browser_t * fb) {
 }
 
 static bool is_selected(const file_browser_t * fb, unsigned ordinal) {
-    return fb->selected && (fb->selected[ordinal / 8] >> (ordinal % 8)) & 1u;
+    return fb->selected && ordinal < listed_count(fb) &&
+           ((fb->selected[ordinal / 8] >> (ordinal % 8)) & 1u);
 }
 
 static void set_selected(file_browser_t * fb, unsigned ordinal, bool on) {
-    if (!fb->selected || is_selected(fb, ordinal) == on) return;
+    if (!fb->selected || ordinal >= listed_count(fb) || is_selected(fb, ordinal) == on) return;
     fb->selected[ordinal / 8] ^= (uint8_t) (1u << (ordinal % 8));
     if (on) fb->selected_count++;
     else fb->selected_count--;
+}
+
+static bool selection_available(const file_browser_t * fb) {
+    if (!fb || !fb->selected || !fb->current_index || fb->roots_view) return false;
+    return fb->callbacks.select_songs_only
+        ? fb->current_index->playable_count > 0
+        : fb->current_index->count > 0;
+}
+
+static bool entry_selectable(const file_browser_t * fb, const dir_entry_t * entry) {
+    return !fb->callbacks.select_songs_only || index_row_playable(entry);
 }
 
 static void enter_child_directory(file_browser_t *fb, const char *path) {
@@ -1411,6 +1423,7 @@ static void entry_click(file_browser_t *fb, int index) {
     if (!index_entry_at(fb->current_index, (unsigned)index, &clicked)) return;
 
     if (fb->selecting) {
+        if (!entry_selectable(fb, &clicked)) return;
         set_selected(fb, (unsigned) index, !is_selected(fb, (unsigned) index));
         compact_list_refresh_item(fb->list, index);
         notify_selection(fb);
@@ -1453,29 +1466,29 @@ static void entry_click(file_browser_t *fb, int index) {
     }
 }
 
-/* A long press either starts selection mode or opens the caller's playback
- * actions. Selection mode retains precedence for More > File Manager. */
+/* A long press opens the caller's action menu when configured; otherwise it
+ * starts selection mode (used by More > File Manager). */
 static void entry_long_press(file_browser_t *fb, int index) {
-    if (fb->selecting || fb->roots_view) return;
+    if (fb->selecting || fb->roots_view || index < 0) return;
     unsigned ordinal = (unsigned)index;
-    if (fb->callbacks.on_selection) {
-        if (!fb->selected) return;
-        set_selected(fb, ordinal, true);
-        fb->selecting = true;
-        /* Consume the release that follows the selection-mode transition. */
+    dir_entry_t entry;
+    if (!index_entry_at(fb->current_index, ordinal, &entry)) return;
+    if (fb->callbacks.on_long_press) {
+        if (!entry.is_dir && !index_row_playable(&entry)) return;
+        char path[PATH_MAX];
+        if (!join_child_path(path, sizeof(path), fb->current_dir, entry.name)) return;
         lv_indev_wait_release(lv_indev_active());
-        find_clear_mark(fb);
-        notify_selection(fb);
+        fb->callbacks.on_long_press(path, entry.is_dir);
         return;
     }
-    if (!fb->callbacks.on_long_press) return;
-    dir_entry_t entry;
-    if (!index_entry_at(fb->current_index, ordinal, &entry) ||
-        (!entry.is_dir && !index_row_playable(&entry))) return;
-    char path[PATH_MAX];
-    if (!join_child_path(path, sizeof(path), fb->current_dir, entry.name)) return;
+    if (!fb->callbacks.on_selection) return;
+    if (!selection_available(fb) || !entry_selectable(fb, &entry)) return;
+    set_selected(fb, ordinal, true);
+    fb->selecting = true;
+    /* Consume the release that follows the selection-mode transition. */
     lv_indev_wait_release(lv_indev_active());
-    fb->callbacks.on_long_press(path, entry.is_dir);
+    find_clear_mark(fb);
+    notify_selection(fb);
 }
 
 /* A single touch-list row, shared geometry/style with every other row list
@@ -1688,7 +1701,12 @@ static int fetch_entries(void *ctx, int offset, int count, compact_list_page_row
 
 static int selection_state(int index, void *ctx) {
     file_browser_t *fb = ctx;
-    return fb->selecting ? (int)is_selected(fb, (unsigned)index) : -1;
+    if (!fb->selecting || index < 0) return -1;
+    if (fb->callbacks.select_songs_only) {
+        uint64_t kind;
+        if (!compact_list_cached_aux_key(fb->list, index, &kind) || kind != 4) return -1;
+    }
+    return (int)is_selected(fb, (unsigned)index);
 }
 
 #ifndef FILE_BROWSER_NO_ROW_ICONS
@@ -2029,11 +2047,12 @@ bool file_browser_shows_hidden(const file_browser_t * fb) {
 }
 
 bool file_browser_is_selecting(const file_browser_t * fb) {
-    return fb->selecting;
+    return fb && fb->selecting;
 }
 
 void file_browser_set_selecting(file_browser_t * fb, bool selecting) {
-    if (!fb->selected) selecting = false;
+    if (!fb) return;
+    if (selecting && !selection_available(fb)) selecting = false;
     if (!selecting && fb->selected) {
         memset(fb->selected, 0, ((size_t) listed_count(fb) + 7) / 8);
         fb->selected_count = 0;
@@ -2045,21 +2064,36 @@ void file_browser_set_selecting(file_browser_t * fb, bool selecting) {
 }
 
 void file_browser_select_all(file_browser_t * fb) {
-    if (!fb->selected) return;
-    for (unsigned i = 0; i < listed_count(fb); i++) set_selected(fb, i, true);
+    if (!selection_available(fb)) return;
+    unsigned count = listed_count(fb);
+    if (fb->callbacks.select_songs_only) {
+        unsigned start = fb->current_index->directory_count;
+        /* Directories sit first in the index; if all remaining entries are playable, skip disk reads. */
+        if (fb->current_index->playable_count == count - start) {
+            for (unsigned i = start; i < count; i++) set_selected(fb, i, true);
+        } else {
+            for (unsigned i = start; i < count; i++) {
+                dir_entry_t entry;
+                if (index_entry_at(fb->current_index, i, &entry) && index_row_playable(&entry))
+                    set_selected(fb, i, true);
+            }
+        }
+    } else {
+        for (unsigned i = 0; i < count; i++) set_selected(fb, i, true);
+    }
     fb->selecting = true;
     find_clear_mark(fb);
     notify_selection(fb);
 }
 
 unsigned file_browser_selected_count(const file_browser_t * fb) {
-    return fb->selected_count;
+    return fb ? fb->selected_count : 0;
 }
 
 bool file_browser_selected_paths(const file_browser_t * fb, char *** out_paths, int * out_count) {
     *out_paths = NULL;
     *out_count = 0;
-    if (!fb->selected_count) return false;
+    if (!fb || !fb->selected_count) return false;
     char ** paths = calloc(fb->selected_count, sizeof(*paths));
     if (!paths) return false;
     int count = 0;

@@ -265,6 +265,7 @@ static file_browser_t * music_files_browser = NULL;
 static lv_obj_t * files_title_label = NULL;
 static lv_obj_t * files_options_btn = NULL;
 static lv_obj_t * files_sort_btn = NULL;
+static gui_popup_t files_menu_popup;
 static bool files_search_registered; /* the Search binding outlives the screen; trust it only once re-registered */
 
 lv_obj_t * all_songs_screen = NULL;
@@ -326,9 +327,119 @@ static void file_browser_long_press(const char * path, bool is_dir) {
     gui_folder_actions_open_menu(menu_path);
 }
 
+enum files_menu_action {
+    FILES_MENU_ADD_TO_PLAYLIST,
+    FILES_MENU_SELECT_ALL,
+    FILES_MENU_DONE,
+    FILES_MENU_CANCEL,
+};
+
+static void files_update_title(void) {
+    if (!files_title_label) return;
+    if (!music_files_browser || !file_browser_is_selecting(music_files_browser)) {
+        lv_label_set_text(files_title_label, TR("Files"));
+    } else {
+        int count = (int)file_browser_selected_count(music_files_browser);
+        lv_label_set_text_fmt(files_title_label, TR_N("%d selected", "%d selected", count), count);
+    }
+    screen_title_fit(files_title_label);
+}
+
+static void files_selection_changed_cb(file_browser_t * fb) {
+    (void)fb;
+    if (!music_files_browser || !file_browser_is_selecting(music_files_browser))
+        gui_popup_hide(&files_menu_popup);
+    files_update_title();
+}
+
+static void files_start_selection(void) {
+    if (!music_files_browser || file_browser_at_storage_list(music_files_browser)) return;
+    file_browser_set_selecting(music_files_browser, true);
+    if (!file_browser_is_selecting(music_files_browser))
+        show_info_toast(TR("No playable files here"));
+}
+
+static void files_menu_backdrop_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    gui_popup_hide(&files_menu_popup);
+}
+
+static void files_menu_row_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    enum files_menu_action action = (enum files_menu_action)(intptr_t)lv_event_get_user_data(e);
+    gui_popup_hide(&files_menu_popup);
+    if (!music_files_browser) return;
+    switch (action) {
+        case FILES_MENU_ADD_TO_PLAYLIST: {
+            char ** paths = NULL;
+            int count = 0;
+            if (!file_browser_selected_paths(music_files_browser, &paths, &count)) return;
+            gui_playlists_open_for_paths((const char *const *)paths, count);
+            gui_playlist_paths_free(paths, count);
+            /* The selection stays for another try when the picker did not open. */
+            if (!gui_navigation_is_top(files_screen)) file_browser_set_selecting(music_files_browser, false);
+            break;
+        }
+        case FILES_MENU_SELECT_ALL:
+            file_browser_select_all(music_files_browser);
+            break;
+        case FILES_MENU_DONE:
+            file_browser_set_selecting(music_files_browser, false);
+            break;
+        case FILES_MENU_CANCEL:
+            break;
+    }
+}
+
+static void files_open_selection_menu(void) {
+    menu_popup_row_t rows[4];
+    int count = 0;
+    bool has_selected = file_browser_selected_count(music_files_browser) > 0;
+    if (has_selected) {
+        rows[count++] = (menu_popup_row_t){
+            .label = TR("Add to playlist"),
+            .cb = files_menu_row_cb,
+            .user_data = (void *)(intptr_t)FILES_MENU_ADD_TO_PLAYLIST,
+        };
+    }
+    rows[count++] = (menu_popup_row_t){
+        .label = TR("Select all"),
+        .cb = files_menu_row_cb,
+        .user_data = (void *)(intptr_t)FILES_MENU_SELECT_ALL,
+        .group_start = has_selected,
+    };
+    rows[count++] = (menu_popup_row_t){
+        .label = TR("Done"),
+        .cb = files_menu_row_cb,
+        .user_data = (void *)(intptr_t)FILES_MENU_DONE,
+    };
+    rows[count++] = (menu_popup_row_t){
+        .label = TR("Cancel"),
+        .cb = files_menu_row_cb,
+        .user_data = (void *)(intptr_t)FILES_MENU_CANCEL,
+        .cancel = true,
+        .group_start = true,
+    };
+    gui_popup_teardown(&files_menu_popup);
+    files_menu_popup.popup = build_menu_popup(rows, count, files_menu_backdrop_cb,
+                                              &files_menu_popup.backdrop);
+    gui_popup_show(&files_menu_popup);
+}
+
 static void files_current_folder_options_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED || !music_files_browser) return;
-    file_browser_long_press(file_browser_current_dir(music_files_browser), true);
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED || !music_files_browser ||
+        file_browser_at_storage_list(music_files_browser)) return;
+    if (file_browser_is_selecting(music_files_browser)) {
+        files_open_selection_menu();
+        return;
+    }
+    gui_folder_actions_open_menu_with_select(file_browser_current_dir(music_files_browser),
+                                             files_start_selection);
+}
+
+static void files_screen_unloaded_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) == LV_EVENT_SCREEN_UNLOADED)
+        gui_popup_hide(&files_menu_popup);
 }
 
 static void files_screen_delete_cb(lv_event_t * e) {
@@ -360,6 +471,7 @@ void on_cue_file_selected(const char * cue_path);
 /* Sorting and folder options mean nothing on the list of storages: they
  * hide, Search moves to the right edge and the title takes the room. */
 static void files_storage_list_cb(bool showing) {
+    if (showing) gui_popup_hide(&files_menu_popup);
     lv_obj_t * buttons[] = { files_options_btn, files_sort_btn };
     for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++) {
         if (!buttons[i]) continue;
@@ -386,6 +498,7 @@ static lv_obj_t * build_files_screen(void) {
     lv_obj_t * scr = lv_obj_create(NULL);
     lv_obj_add_style(scr, &style_theme_screen_bg, 0);
     lv_obj_add_event_cb(scr, files_screen_delete_cb, LV_EVENT_DELETE, NULL);
+    lv_obj_add_event_cb(scr, files_screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);
     lv_obj_add_event_cb(scr, gui_folder_actions_menu_screen_unloaded_cb,
                         LV_EVENT_SCREEN_UNLOADED, NULL);
 
@@ -405,7 +518,9 @@ static lv_obj_t * build_files_screen(void) {
         .on_select = on_file_browser_selected,
         .on_cue_select = on_cue_file_selected,
         .on_index_select = on_file_browser_index_selected,
+        .on_selection = files_selection_changed_cb,
         .on_long_press = file_browser_long_press,
+        .select_songs_only = true,
         .storage_roots = true,
         .on_storage_list = files_storage_list_cb,
     };
@@ -1585,6 +1700,7 @@ void gui_library_teardown(void) {
     library_az_index_reset_bindings();
     library_prompt_requeue_visible();
     gui_popup_teardown(&library_update_prompt_popup);
+    gui_popup_teardown(&files_menu_popup);
     gui_folder_actions_teardown();
     gui_playlist_target_clear_folder();
     gui_playlists_reset_name_target_mode();

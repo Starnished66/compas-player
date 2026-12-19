@@ -1730,11 +1730,25 @@ void compact_list_refetch(lv_obj_t * list) {
     compact_list_update_window(list, data);
 }
 
+static const compact_list_page_row_t * cached_row_at(const compact_list_virtual_data_t * data, int index) {
+    int at = index - data->cache_start;
+    if (!data->fetch_page || at < 0 || at >= data->cache_count) return NULL;
+    return &data->cache_rows[at];
+}
+
 bool compact_list_copy_cached_row(lv_obj_t *list, int index, compact_list_page_row_t *out) {
     COMPACT_LIST_DATA_OR_RETURN("copy_cached_row", false);
-    int at = index - data->cache_start;
-    if (!out || !data->fetch_page || at < 0 || at >= data->cache_count) return false;
-    *out = data->cache_rows[at];
+    const compact_list_page_row_t * row = cached_row_at(data, index);
+    if (!out || !row) return false;
+    *out = *row;
+    return true;
+}
+
+bool compact_list_cached_aux_key(lv_obj_t *list, int index, uint64_t *out) {
+    COMPACT_LIST_DATA_OR_RETURN("cached_aux_key", false);
+    const compact_list_page_row_t * row = cached_row_at(data, index);
+    if (!out || !row) return false;
+    *out = row->aux_key;
     return true;
 }
 
