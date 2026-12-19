@@ -44,7 +44,9 @@ static bool check_due(void) {
     if (!checked_since_boot) return true;
     int64_t now = clock_now();
     int64_t last = current_settings.update_check_last;
-    if (now < CLOCK_PLAUSIBLE_EPOCH || last > now) return true;
+    /* Without a real clock, the check at start is the only one. */
+    if (now < CLOCK_PLAUSIBLE_EPOCH) return false;
+    if (last > now) return true;
     return now - last >= CHECK_INTERVAL_SECONDS;
 }
 
