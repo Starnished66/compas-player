@@ -543,6 +543,12 @@ bool metadata_db_delete_target_path(const char *path) {
     return deleted;
 }
 
+void metadata_db_mark_seen(const char * path) {
+    METADATA_UPDATE_GUARD;
+    METADATA_DB_GUARD;
+    if (metadata_db_db_ready) (void) tagcache_mark_seen(path);
+}
+
 bool metadata_db_get(const char * path, int64_t mtime, int64_t size, cached_tags_t * out) {
     METADATA_UPDATE_GUARD;
     METADATA_DB_GUARD;

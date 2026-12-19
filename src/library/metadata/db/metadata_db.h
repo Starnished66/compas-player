@@ -126,6 +126,8 @@ bool metadata_db_get(const char * path, int64_t mtime, int64_t size, cached_tags
 /* Returns false only when the row existed and its stored tags came out
  * identical (tag strings are stored in their interned spelling). */
 bool metadata_db_put(const char * path, int64_t mtime, int64_t size, const cached_tags_t * tags);
+/* During an update: the file was read and its stored tags still match. */
+void metadata_db_mark_seen(const char * path);
 
 /* Ends a successful scan pass: removes unseen rows whose file is confirmed
  * missing or excluded (database.ignore, a symlink below the music root on

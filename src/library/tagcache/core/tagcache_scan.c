@@ -415,18 +415,32 @@ static bool path_is_wav(const char *path) {
     return ext && (!strcasecmp(ext, ".wav") || !strcasecmp(ext, ".rf64"));
 }
 
+/* Records that the running scan found this row's file. */
+static bool scan_mark_seen(int32_t slot, struct index_entry *idx) {
+    if (scan_selected) {
+        idx->flag |= FLAG_SEEN;
+        return scan_write_index(slot, idx);
+    }
+    if (scan_lazy_active) scan_seen_set(slot);
+    return true;
+}
+
+bool tagcache_mark_seen(const char *path) {
+    if (!db_open || !path) return false;
+    SCAN_SCOPE;
+    int32_t slot = find_path(path);
+    struct index_entry idx;
+    if (slot < 0 || !reader_index(slot, &idx) || (idx.flag & FLAG_DELETED)) return false;
+    return scan_mark_seen(slot, &idx);
+}
+
 bool tagcache_lookup(const char *path, int32_t mtime, int32_t size, tagcache_song_t *out) {
     if (!db_open || !path) return false;
     SCAN_SCOPE;
     int32_t slot = find_path(path);
     struct index_entry idx;
     if (slot < 0 || !reader_index(slot, &idx) || (idx.flag & FLAG_DELETED)) return false;
-    if (scan_selected) {
-        idx.flag |= FLAG_SEEN;
-        if (!scan_write_index(slot, &idx)) return false;
-    } else if (scan_lazy_active) {
-        scan_seen_set(slot);
-    }
+    if (!scan_mark_seen(slot, &idx)) return false;
     if (idx.tag_seek[tag_mtime] != mtime || idx.tag_seek[tag_lastoffset] != size) return false;
     if (path_is_wav(path) && !(idx.flag & FLAG_WAV_ID3_TAGS)) return false;
     if (!(idx.flag & FLAG_ORIGINAL_YEAR_TAGS)) return false;

@@ -124,6 +124,8 @@ bool tagcache_delete_target_path(const char * path);
 /* Marks path seen for this pass. Returns true and fills *out when a live
  * row exists whose stored mtime and size both match. */
 bool tagcache_lookup(const char * path, int32_t mtime, int32_t size, tagcache_song_t * out);
+/* During a scan: the row's file was read and its tags kept as they are. */
+bool tagcache_mark_seen(const char * path);
 void tagcache_upsert_year_changed(const char * path, int32_t mtime, int32_t size, const char * title,
                                   const char * artist, const char * album, const char * album_artist,
                                   const char * genre, int32_t track_number, int32_t disc_number,

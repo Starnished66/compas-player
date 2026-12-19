@@ -406,6 +406,7 @@ static scan_song_result_t scan_song_stat_into_db(const char * path, const char *
      * written but reported unchanged by tagcache, so it cannot force a commit. */
     bool exact_match = force_metadata && had_previous && library_scan_tags_equal(&previous.tags, &fresh);
     bool stored_changed = !exact_match && metadata_db_put(db_path, mtime, size, &fresh);
+    if (exact_match) metadata_db_mark_seen(db_path);
     if (force_metadata) {
         if (out_changed) *out_changed = had_previous && stored_changed;
         if (out_inserted) *out_inserted = !had_previous;
