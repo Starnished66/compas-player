@@ -398,6 +398,10 @@ static bool end_update_rewrite_index(void (*unlock)(void), void (*lock)(void)) {
             if (!reader_index(slot, &idx)) return false;
             if (gone) idx.flag |= FLAG_DELETED;
         }
+        /* The format upgrade could not read these songs: they keep their old
+         * tags until a later update can, which their unknown date forces
+         * (FAT and exFAT dates start in 1980, so no file has date 0). */
+        if (tag_upgrade_complete && !(idx.flag & (FLAG_DELETED | FLAG_SEEN))) idx.tag_seek[tag_mtime] = 0;
         idx.flag &= ~FLAG_SEEN;
         if (!(idx.flag & FLAG_DELETED)) live_count++;
         if (!scan_write_index(slot, &idx)) return false;
