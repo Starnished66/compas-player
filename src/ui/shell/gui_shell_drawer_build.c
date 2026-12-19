@@ -556,6 +556,7 @@ static void quick_drawer_build_volume_row(void) {
     quick_drawer_refresh_output_state();
     lv_slider_set_value(quick_drawer_volume_track, gui_player_get_volume_percent(), LV_ANIM_OFF);
     lv_label_set_text_fmt(quick_drawer_volume_label, "%d", gui_player_get_volume_percent());
+    quick_drawer_sync_volume_disabled(false);
     gui_shell_refresh_quick_drawer_volume_visibility();
 }
 

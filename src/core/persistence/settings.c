@@ -93,6 +93,7 @@ static const pfield_t plain_fields[] = {
     PF("artist_albums_sort_reverse", PF_BOOL, artist_albums_sort_reverse),
     PF("album_artist_albums_sort_reverse", PF_BOOL, album_artist_albums_sort_reverse),
     PF("mono_audio", PF_BOOL, mono_audio),
+    PF("channel_balance", PF_INT, channel_balance),
     PF("setup_complete", PF_BOOL, setup_complete),
     PF("setup_intro_played", PF_BOOL, setup_intro_played),
     PF("setup_step", PF_INT, setup_step),
@@ -167,6 +168,7 @@ static const pfield_t plain_fields[] = {
     PF("startup_volume_fixed_enabled", PF_BOOL, startup_volume_fixed_enabled),
     PF("startup_volume_fixed_percent", PF_INT, startup_volume_fixed_percent),
     PF("max_volume_percent", PF_INT, max_volume_percent),
+    PF("line_out", PF_BOOL, line_out),
     PF("dsd_gain_db", PF_INT, dsd_gain_db),
     PF("sleep_timer_minutes", PF_INT, sleep_timer_minutes),
     PF("timezone", PF_STR, timezone),
@@ -415,6 +417,7 @@ static void set_defaults(player_settings_t * out) {
     out->native_mseb[0] = 0;
     out->native_soundstage[0] = 0;
     out->mono_audio = false;
+    out->channel_balance = 0;
     out->native_play_through_folders = false;
     out->native_play_through_albums = false;
     out->setup_complete = false;
@@ -534,6 +537,7 @@ static void set_defaults(player_settings_t * out) {
     out->startup_volume_fixed_percent = 20;
     out->car_mode_volume_percent = 80;
     out->max_volume_percent = 100;
+    out->line_out = false;
     out->sleep_timer_minutes = 15;
     out->timezone[0] = '\0';
     out->hostname[0] = '\0'; /* empty -- stock's own /usr/resource/hostname stays in effect */
@@ -907,6 +911,8 @@ bool settings_load(player_settings_t * out) {
     if (out->hw_seek_step_seconds < 1 || out->hw_seek_step_seconds > 30) out->hw_seek_step_seconds = 3;
     if (out->dsd_gain_db < 0 || out->dsd_gain_db > 6) out->dsd_gain_db = 0;
     if (out->max_volume_percent < 1 || out->max_volume_percent > 100) out->max_volume_percent = 100;
+    if (out->channel_balance < -100) out->channel_balance = -100;
+    if (out->channel_balance > 100) out->channel_balance = 100;
     if (out->brightness_percent < 0 || out->brightness_percent > 100) out->brightness_percent = 80;
     if (out->resume_mode < 0 || out->resume_mode > 2) out->resume_mode = 0;
     if (out->play_pause_button_mode < 0 || out->play_pause_button_mode > 2) out->play_pause_button_mode = 0;

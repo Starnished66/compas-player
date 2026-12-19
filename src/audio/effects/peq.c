@@ -52,6 +52,9 @@ static double preamp_db = 0.0;
 static _Atomic float stereo_width_target = 1.0f;
 static float stereo_width_current = 1.0f;
 #define STEREO_WIDTH_RAMP_SEC 0.020f
+static _Atomic float balance_target = 0.0f;
+static float balance_current = 0.0f;
+#define BALANCE_RAMP_SEC 0.020f
 /* Crossfeed target is shared with the UI. Mix and low-pass memory stay on
  * the audio thread: writers never touch them. */
 static _Atomic float crossfeed_target = 0.0f;
@@ -338,6 +341,17 @@ bool peq_get_mono(void) {
 
 void peq_set_mono(bool enabled) {
     atomic_store_explicit(&mono_enabled, enabled, memory_order_relaxed);
+}
+
+double peq_get_balance(void) {
+    return atomic_load_explicit(&balance_target, memory_order_relaxed);
+}
+
+void peq_set_balance(double balance) {
+    if (!isfinite(balance)) balance = 0.0;
+    if (balance < -1.0) balance = -1.0;
+    if (balance > 1.0) balance = 1.0;
+    atomic_store_explicit(&balance_target, (float) balance, memory_order_relaxed);
 }
 
 static float effective_width(bool eq_off) {
@@ -725,6 +739,47 @@ __attribute__((noinline)) static void stereo_width_chunk(float * f, size_t frame
     }
 }
 
+/* Attenuates the opposite channel off center; never boosts either channel. */
+static void balance_gains(float balance, float * left, float * right) {
+    *left = balance > 0.0f ? 1.0f - balance : 1.0f;
+    *right = balance < 0.0f ? 1.0f + balance : 1.0f;
+}
+
+static void balance_frame(float * samples, float target, float step,
+                          float * left, float * right) {
+    if (balance_current != target) {
+        if (balance_current < target)
+            balance_current = fminf(target, balance_current + step);
+        else
+            balance_current = fmaxf(target, balance_current - step);
+        balance_gains(balance_current, left, right);
+    }
+    if (balance_current == 0.0f) return;
+    samples[0] *= *left;
+    samples[1] *= *right;
+}
+
+/* balance_frame over a stereo chunk. Frames still ramping run one by one; once
+ * settled, both gains stay constant across the rest of the chunk. */
+__attribute__((noinline)) static void balance_chunk(float * f, size_t frames, float target,
+                                                    float step, float * left, float * right) {
+    size_t i = 0;
+    for (; i < frames && balance_current != target; i++)
+        balance_frame(f + i * 2, target, step, left, right);
+    if (balance_current == 0.0f) return;
+    const float gl = *left, gr = *right;
+    for (; i + 2 <= frames; i += 2) {
+        f[i * 2] *= gl;
+        f[i * 2 + 1] *= gr;
+        f[i * 2 + 2] *= gl;
+        f[i * 2 + 3] *= gr;
+    }
+    if (i < frames) {
+        f[i * 2] *= gl;
+        f[i * 2 + 1] *= gr;
+    }
+}
+
 const peq_band_t * peq_get_band(int index) {
     if (index < 0 || index >= PEQ_NUM_BANDS) return NULL;
     return &bands[index];
@@ -823,28 +878,33 @@ CONVERT_GROUP(s32_to_float, int32_t, float, , (float))
 ROUND_GROUP(float_to_s16, int16_t)
 ROUND_GROUP(float_to_s32, int32_t)
 
-/* Per-block settings for EQ, crossfeed and final width. */
+/* Per-block settings for EQ, crossfeed, final width and balance. */
 typedef struct {
     int channels;
-    bool eq_off, cross_active, width_active;
+    bool eq_off, cross_active, width_active, balance_active;
     float preamp, cross_target, cross_step, width, width_step, width_direct, width_cross;
+    float balance, balance_step, balance_left, balance_right;
     float ceiling;
 } chain_t;
 
 static void chain_begin(chain_t * c, int channels, bool eq_off, bool cross_active,
-                        bool width_active, float width, float cross_target, unsigned int sample_rate,
-                        float ceiling) {
+                        bool width_active, float width, bool balance_active, float balance,
+                        float cross_target, unsigned int sample_rate, float ceiling) {
     unsigned int rate_for_ramp = sample_rate ? sample_rate : 48000;
     c->channels = channels;
     c->eq_off = eq_off;
     c->cross_active = cross_active;
     c->width_active = width_active;
+    c->balance_active = balance_active;
     c->preamp = eq_off ? 1.0f : cached_preamp_linear;
     c->cross_target = cross_target;
     c->width = width;
+    c->balance = balance;
     c->ceiling = ceiling;
     stereo_width_coeffs(stereo_width_current, &c->width_direct, &c->width_cross);
+    balance_gains(balance_current, &c->balance_left, &c->balance_right);
     c->width_step = 2.0f / (STEREO_WIDTH_RAMP_SEC * (float) rate_for_ramp);
+    c->balance_step = 2.0f / (BALANCE_RAMP_SEC * (float) rate_for_ramp);
     c->cross_step = 1.0f / ((float) PEQ_CROSSFEED_RAMP_SEC * (float) rate_for_ramp);
     if (cross_active) {
         crossfeed_update_alpha(sample_rate);
@@ -1005,6 +1065,8 @@ static void process_chunks(void * buf, bool s32, size_t frames, chain_t * c, boo
         /* Fold after spatial effects so both output channels stay equal. */
         if (c->width_active)
             stereo_width_chunk(f, n, c->width, c->width_step, &c->width_direct, &c->width_cross);
+        if (c->balance_active)
+            balance_chunk(f, n, c->balance, c->balance_step, &c->balance_left, &c->balance_right);
         if (stage && !stage_changed && limiter_gain == 1.0f) {
             chunk_out(buf, s32, off * ch, n * ch, f);
             continue;
@@ -1017,8 +1079,8 @@ static void process_chunks(void * buf, bool s32, size_t frames, chain_t * c, boo
 
 /* What a block needs, decided before any sample is touched. */
 typedef struct {
-    bool eq_off, cross_active, width_active, use_chain, stage;
-    float cross_target, width;
+    bool eq_off, cross_active, width_active, balance_active, use_chain, stage;
+    float cross_target, width, balance;
 } plan_t;
 
 /* Fills the plan and settles the idle state. Returns false when the block
@@ -1030,6 +1092,8 @@ static bool plan_block(plan_t * p, size_t frame_count, int channels, unsigned in
     p->eq_off = mseb_active || atomic_load_explicit(&bypass, memory_order_relaxed);
     p->width = effective_width(p->eq_off);
     p->width_active = channels == 2 && (p->width != 1.0f || stereo_width_current != 1.0f);
+    p->balance = (float) peq_get_balance();
+    p->balance_active = channels == 2 && (p->balance != 0.0f || balance_current != 0.0f);
     p->cross_target = (float) peq_get_crossfeed();
     p->cross_active = channels == 2 && (p->cross_target != 0.0f || crossfeed_mix != 0.0f);
     if (!p->cross_active) {
@@ -1041,7 +1105,7 @@ static bool plan_block(plan_t * p, size_t frame_count, int channels, unsigned in
         if (!p->eq_off && live.bands[i].enabled) { any_enabled = true; break; }
     }
     p->use_chain = any_enabled || (!p->eq_off && live.preamp_db != 0.0) || p->width_active ||
-                   p->cross_active;
+                   p->balance_active || p->cross_active;
     if (!p->use_chain && !p->stage) {
         limiter_gain = 1.0f;
         return false;
@@ -1073,7 +1137,8 @@ static void process_block(void * buf, bool s32, size_t frame_count, int channels
 
     chain_t chain;
     chain_begin(&chain, channels, plan.eq_off, plan.cross_active, plan.width_active,
-                plan.width, plan.cross_target, sample_rate, s32 ? LIMITER_CEILING_S32 : LIMITER_CEILING);
+                plan.width, plan.balance_active, plan.balance, plan.cross_target, sample_rate,
+                s32 ? LIMITER_CEILING_S32 : LIMITER_CEILING);
     process_chunks(buf, s32, frame_count, &chain, plan.use_chain, plan.stage);
 }
 

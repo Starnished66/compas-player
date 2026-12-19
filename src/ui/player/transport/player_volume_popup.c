@@ -170,6 +170,7 @@ void player_volume_popup_init(void) {
     });
     volume_popup_track = ui.slider;
     lv_obj_set_ext_click_area(volume_popup_track, VOLUME_CLICK_EXT);
+    gui_line_out_sync_volume_slider(volume_popup_track, false);
     volume_popup_value_label = ui.label;
     volume_popup_speaker_icon = ui.icon;
     lv_obj_align(volume_popup_track, LV_ALIGN_TOP_MID, 0, VOLUME_CLICK_EXT);
@@ -201,6 +202,7 @@ void player_volume_popup_init(void) {
 void show_volume_popup(int32_t percent) {
     percent = audio_clamp_volume_percent(percent);
     if (!volume_popup || !volume_popup_track) return;
+    gui_line_out_sync_volume_slider(volume_popup_track, false);
     /* A BT/remote/hw-button echo writing the slider under a live finger
      * snaps the knob back to the last applied value, then the next indev
      * sample jumps it forward again. */
@@ -260,6 +262,11 @@ void player_volume_popup_refresh_assets(void) {
                          ? asset_decoded_image_source(&volume_popup_speaker_image) : NULL;
     if (volume_popup_speaker_icon)
         lv_image_set_src(volume_popup_speaker_icon, speaker ? speaker : asset_path("volume/vol.png"));
+}
+
+void player_volume_popup_sync_line_out(void) {
+    /* An ended press reaches the track callback as PRESS_LOST, which restarts the auto-hide. */
+    gui_line_out_sync_volume_slider(volume_popup_track, true);
 }
 
 void player_volume_popup_cancel_pending(void) {

@@ -44,6 +44,12 @@ void peq_set_preamp_db(double db);
 bool peq_get_mono(void);
 void peq_set_mono(bool enabled);
 
+/* Channel balance: -1 (full left) through 0 (center) to 1 (full right).
+ * Independent of PEQ profiles, MSEB, mono, and bypass; attenuates the opposite
+ * channel on stereo PCM buffers. Mono buffers and native DSD/DoP skip it. */
+double peq_get_balance(void);
+void peq_set_balance(double balance);
+
 /* Stereo width: 0 folds stereo to mono, 1 is neutral, 2 widens.
  * Smoothed in the PCM thread; mono input is unaffected. Widening applies
  * headroom compensation and reduces center level. Saved with PEQ profiles,

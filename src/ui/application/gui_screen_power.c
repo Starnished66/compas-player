@@ -639,6 +639,10 @@ static void physical_button_power_menu(void) {
 }
 
 static void physical_button_volume_step(button_mapping_action_t action, unsigned count) {
+    if (gui_line_out_holds_volume()) {
+        show_info_toast(TR("Line out is on"));
+        return;
+    }
     int delta = (int)count * (action == BUTTON_MAPPING_ACTION_VOLUME_UP ? 1 : -1);
     /* Bluetooth accessories can change the effective audio volume
      * before the next UI reconciliation tick. Step from the audio

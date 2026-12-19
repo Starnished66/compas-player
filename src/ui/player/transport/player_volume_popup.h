@@ -18,6 +18,8 @@ void show_volume_popup(int32_t percent);
 void player_volume_popup_teardown(void);
 void player_volume_popup_refresh_assets(void);
 void player_volume_popup_cancel_pending(void);
+/* Greys the slider while line out holds the volume and ends a press on it. */
+void player_volume_popup_sync_line_out(void);
 bool player_volume_popup_is_dragged(void);
 
 #endif /* PLAYER_VOLUME_POPUP_H */

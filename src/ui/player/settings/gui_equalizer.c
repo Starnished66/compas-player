@@ -11,6 +11,7 @@
 #include "../../assets/assets.h"
 #include "../../../audio/effects/peq.h"
 #include "../../../audio/effects/mseb.h"
+#include "../../../core/persistence/native_audio_settings.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,11 +30,14 @@
 static lv_event_cb_t eq_profiles_download_cb;
 static bool (*eq_profiles_download_available)(void);
 static lv_obj_t * settings_crossfeed_screen;
+static lv_obj_t * settings_balance_screen;
+static fill_slider_t eq_balance_ui;
 
 static lv_obj_t * build_eq_screen(void);
 static lv_obj_t * build_eq_band_options_screen(void);
 static lv_obj_t * build_eq_profiles_screen(void);
 static lv_obj_t * build_crossfeed_screen(void);
+static lv_obj_t * build_balance_screen(void);
 static void build_eq_profile_delete_popup(void);
 static void build_eq_save_choice_popup(void);
 
@@ -93,6 +97,7 @@ void gui_settings_refresh_font_geometry(void) {
     if (eq_screen) lv_obj_update_layout(eq_screen);
     if (eq_band_options_screen) lv_obj_update_layout(eq_band_options_screen);
     if (settings_crossfeed_screen) lv_obj_update_layout(settings_crossfeed_screen);
+    if (settings_balance_screen) lv_obj_update_layout(settings_balance_screen);
     if (eq_title_label) lv_obj_set_style_text_font(eq_title_label, gui_theme_font(GUI_FONT_ROLE_ROW), 0);
 }
 
@@ -154,6 +159,12 @@ typedef enum {
 static void eq_format_crossfeed(char * out, size_t out_size, double strength) {
     if (strength <= 0.0) snprintf(out, out_size, "%s", TR("Off"));
     else snprintf(out, out_size, "%d%%", (int) lround(strength * 100.0));
+}
+
+void gui_equalizer_format_balance(char * buf, size_t size, int balance) {
+    if (balance < 0) snprintf(buf, size, TR("L %d"), -balance);
+    else if (balance > 0) snprintf(buf, size, TR("R %d"), balance);
+    else snprintf(buf, size, "%s", TR("Center"));
 }
 
 static void eq_numeric_entry_done_cb(const char * text, void * user_data) {
@@ -265,6 +276,11 @@ static void crossfeed_screen_loaded_cb(lv_event_t * e) {
     if (lv_event_get_code(e) == LV_EVENT_SCREEN_LOADED) refresh_all_eq_widgets();
 }
 
+static void balance_screen_loaded_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) == LV_EVENT_SCREEN_LOADED)
+        fill_slider_set_value(&eq_balance_ui, current_settings.channel_balance);
+}
+
 void gui_equalizer_eq_row_event_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     nav_push(eq_screen);
@@ -273,6 +289,11 @@ void gui_equalizer_eq_row_event_cb(lv_event_t * e) {
 void gui_equalizer_crossfeed_row_event_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     if (settings_crossfeed_screen) nav_push(settings_crossfeed_screen);
+}
+
+void gui_equalizer_balance_row_event_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if (settings_balance_screen) nav_push(settings_balance_screen);
 }
 
 /* MSEB owns tone shaping while it is on, so the audio path skips the PEQ.
@@ -386,6 +407,17 @@ static void eq_crossfeed_slider_event_cb(lv_event_t * e) {
         lv_label_set_text(eq_crossfeed_value_label, formatted);
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         peq_save();
+    }
+}
+
+static void eq_balance_slider_event_cb(lv_event_t * e) {
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_VALUE_CHANGED) {
+        int value = (int) lv_slider_get_value(lv_event_get_target(e));
+        native_audio_set_balance(value);
+        fill_slider_set_value(&eq_balance_ui, value);
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        settings_save_async(&current_settings);
     }
 }
 
@@ -1107,6 +1139,23 @@ static lv_obj_t * build_crossfeed_screen(void) {
     return scr;
 }
 
+static lv_obj_t * build_balance_screen(void) {
+    lv_obj_t * scr = lv_obj_create(NULL);
+    lv_obj_add_style(scr, &style_theme_screen_bg, 0);
+    build_screen_header(scr, TR("Balance"), generic_back_cb, NULL, NULL);
+    lv_obj_t * content = build_settings_body(scr);
+    eq_balance_ui = build_fill_slider(content, &(fill_slider_cfg_t) {
+        .width = ui_list_row_width(), .height = FILL_SLIDER_HEIGHT, .radius = FILL_SLIDER_RADIUS,
+        .min = -100, .max = 100, .value = current_settings.channel_balance,
+        .caption = TR("Balance"), .symmetrical = true,
+        .fmt = gui_equalizer_format_balance,
+        .event_cb = eq_balance_slider_event_cb,
+    });
+    lv_obj_add_event_cb(scr, balance_screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
+    finalize_screen_navigation(scr);
+    return scr;
+}
+
 /* Use the same logarithmic mapping as the response samples. Drawing before
  * the chart keeps the neutral reference visible without hiding a flat EQ. */
 static void eq_graph_grid_draw_cb(lv_event_t * e) {
@@ -1428,6 +1477,7 @@ void gui_equalizer_build_screens(lv_event_cb_t profiles_download_cb,
     eq_screen = build_eq_screen();
     eq_band_options_screen = build_eq_band_options_screen();
     settings_crossfeed_screen = build_crossfeed_screen();
+    settings_balance_screen = build_balance_screen();
     eq_profiles_screen = build_eq_profiles_screen();
 }
 
@@ -1445,6 +1495,8 @@ void gui_equalizer_teardown_screens(void) {
     if (eq_screen) { lv_obj_delete(eq_screen); eq_screen = NULL; }
     if (eq_band_options_screen) { lv_obj_delete(eq_band_options_screen); eq_band_options_screen = NULL; }
     if (settings_crossfeed_screen) { lv_obj_delete(settings_crossfeed_screen); settings_crossfeed_screen = NULL; }
+    if (settings_balance_screen) { lv_obj_delete(settings_balance_screen); settings_balance_screen = NULL; }
+    eq_balance_ui = (fill_slider_t) { 0 };
     eq_bypass_switch = eq_band_enabled_switch = NULL;
     eq_preamp_slider = eq_preamp_value_label = NULL;
     eq_crossfeed_slider = eq_crossfeed_value_label = NULL;

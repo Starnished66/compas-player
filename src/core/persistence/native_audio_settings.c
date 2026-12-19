@@ -264,10 +264,18 @@ void native_audio_set_mono(bool enabled) {
     peq_set_mono(enabled);
 }
 
+void native_audio_set_balance(int balance) {
+    if (balance < -100) balance = -100;
+    if (balance > 100) balance = 100;
+    current_settings.channel_balance = balance;
+    peq_set_balance((double) balance / 100.0);
+}
+
 void native_audio_restore(void) {
     native_audio_restore_mseb();
     native_audio_restore_soundstage();
     native_audio_set_mono(current_settings.mono_audio);
+    native_audio_set_balance(current_settings.channel_balance);
 }
 
 static bool restore_manual_backup(void) {

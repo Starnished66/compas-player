@@ -1,7 +1,8 @@
 #include "gui_shell_internal.h"
 #include "../../network/wifi/wifi_dhcp.h"
-#ifndef HOST_BUILD
 #include "../../audio/output/audio_output.h"
+#include "../player/transport/player_volume_popup.h"
+#ifndef HOST_BUILD
 #include "../../hardware/power/power_suspend.h"
 #endif
 
@@ -361,17 +362,54 @@ lv_style_t * gui_shell_slider_glyph_style(void) {
     return &shell_drawer_slider_glyph_style;
 }
 
-const char * gui_shell_output_icon_src(const char * wired_src) {
+/* Effective output: USB when active, else the active route, else the requested one. */
+static audio_output_route_t shell_effective_route(void) {
 #ifdef HOST_BUILD
-    bool bluetooth_route = gui_shell_is_bt_audio_connected();
-    bool usb_route = false;
+    return gui_shell_is_bt_audio_connected() ? AUDIO_OUTPUT_ROUTE_BLUETOOTH : AUDIO_OUTPUT_ROUTE_WIRED;
 #else
-    bool usb_route = audio_output_is_usb_active();
+    if (audio_output_is_usb_active()) return AUDIO_OUTPUT_ROUTE_USB;
     audio_output_info_t info;
     audio_output_get_info(&info);
-    audio_output_route_t route = info.active ? info.route : info.requested_route;
-    bool bluetooth_route = !usb_route && route == AUDIO_OUTPUT_ROUTE_BLUETOOTH;
+    return info.active ? info.route : info.requested_route;
 #endif
-    if (usb_route) return topbar_icon("usb");
-    return bluetooth_route ? topbar_icon("bluetooth") : wired_src;
+}
+
+const char * gui_shell_output_icon_src(const char * wired_src) {
+    audio_output_route_t route = shell_effective_route();
+#ifndef HOST_BUILD
+    /* A requested-but-inactive USB output keeps the previous icon. */
+    if (route == AUDIO_OUTPUT_ROUTE_USB && audio_output_is_usb_active()) return topbar_icon("usb");
+#endif
+    return route == AUDIO_OUTPUT_ROUTE_BLUETOOTH ? topbar_icon("bluetooth") : wired_src;
+}
+
+bool gui_line_out_holds_volume(void) {
+    return current_settings.line_out && shell_effective_route() == AUDIO_OUTPUT_ROUTE_WIRED;
+}
+
+/* Ends a press on a volume slider. LVGL sends no RELEASED after a reset, and
+ * the slider clears its dragging flag only on RELEASED or PRESS_LOST, so send
+ * PRESS_LOST; the owner's handler finishes the drag like a release. */
+static void end_volume_press(lv_obj_t * slider) {
+    lv_indev_reset(NULL, slider);
+    lv_obj_remove_state(slider, LV_STATE_PRESSED);
+    lv_obj_send_event(slider, LV_EVENT_PRESS_LOST, NULL);
+}
+
+bool gui_line_out_sync_volume_slider(lv_obj_t * slider, bool end_press) {
+    if (!slider) return false;
+    bool held = gui_line_out_holds_volume();
+    if (lv_obj_has_state(slider, LV_STATE_PRESSED) || lv_slider_is_dragged(slider)) {
+        /* Never disable a slider under a finger: LVGL would drop its release. */
+        if (!end_press) return false;
+        if (held) end_volume_press(slider);
+    }
+    if (held == lv_obj_has_state(slider, LV_STATE_DISABLED)) return false;
+    fill_slider_set_greyed(slider, held);
+    return true;
+}
+
+void gui_line_out_sync_sliders(void) {
+    player_volume_popup_sync_line_out();
+    quick_drawer_sync_volume_disabled(true);
 }

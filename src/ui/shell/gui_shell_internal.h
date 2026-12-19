@@ -365,6 +365,7 @@ void quick_drawer_reset_expansion(void);
 void quick_drawer_expansion_handle_cb(lv_event_t * e);
 void quick_drawer_volume_event_cb(lv_event_t * e);
 void quick_drawer_refresh_volume(void);
+void quick_drawer_sync_volume_disabled(bool end_press);
 void quick_drawer_set_toggle_state_text(int index, bool enabled, const char * text);
 void quick_drawer_set_toggle_state(int index, bool enabled);
 void quick_drawer_fit_cover(void);

@@ -168,6 +168,10 @@ lv_obj_t * quick_drawer_rc_icon = NULL;
 lv_obj_t * quick_drawer_car_mode_icon = NULL;
 lv_obj_t * quick_drawer_plugin_icon[PLUGIN_QUICK_TOGGLE_CAPACITY];
 int quick_drawer_plugin_toggle_count = 0;
+void quick_drawer_sync_volume_disabled(bool end_press) {
+    if (gui_line_out_sync_volume_slider(quick_drawer_volume_track, end_press))
+        quick_drawer_mark_snapshot_dirty();
+}
 void quick_drawer_volume_event_cb(lv_event_t * e) {
     if (!ui_customization_drawer_volume_visible()) return;
     lv_event_code_t code = lv_event_get_code(e);
@@ -205,6 +209,7 @@ void quick_drawer_volume_event_cb(lv_event_t * e) {
     }
 }
 void quick_drawer_refresh_volume(void) {
+    quick_drawer_sync_volume_disabled(false);
     if (!quick_drawer_volume_track || quick_drawer_volume_hv.drag_active) return;
     int percent = (int) gui_player_get_volume_percent();
     lv_slider_set_value(quick_drawer_volume_track, percent, LV_ANIM_OFF);

@@ -75,6 +75,17 @@ lv_style_t * gui_shell_drawer_row_style(void);
 lv_style_t * gui_shell_slider_glyph_style(void);
 /* Bluetooth icon when audio goes to Bluetooth, otherwise wired_src. */
 const char * gui_shell_output_icon_src(const char * wired_src);
+/* True when line out is enabled and the active (or requested) route is local wired output. */
+bool gui_line_out_holds_volume(void);
+/* Greys or restores a volume slider to match the line-out hold. A slider under a
+ * finger is left alone unless end_press is set; then, when held, the press is
+ * ended first so its normal release handler applies and saves the last value.
+ * Only the route poll and the line-out toggle pass end_press, never a volume
+ * write, so a release never lands in the middle of another write. True when the
+ * greyed state changed. Not for event callbacks. */
+bool gui_line_out_sync_volume_slider(lv_obj_t * slider, bool end_press);
+/* Re-syncs the volume popup and the Quick Drawer slider after the hold changed. */
+void gui_line_out_sync_sliders(void);
 /* Status-bar icon path for name in the active icon set. */
 const char * topbar_icon(const char * name);
 /* Frees the drawer's cached full-screen frames; quick_drawer_mark_snapshot_dirty()

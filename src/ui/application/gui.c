@@ -340,6 +340,7 @@ static void apply_boot_audio_and_power(void) {
      * RELEASED case during the session), so turning startup_volume_fixed_enabled
      * back off later resumes from wherever the slider was really last left,
      * not from stale fixed-mode state. */
+    audio_set_line_out(current_settings.line_out);
     audio_set_max_volume_percent(current_settings.max_volume_percent);
     if (current_settings.car_mode_enabled) {
         audio_set_volume((float) current_settings.car_mode_volume_percent / 100.0f);

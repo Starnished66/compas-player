@@ -17,6 +17,8 @@
 static lv_obj_t * startup_volume_screen;
 static setting_slider_t startup_volume_ui;
 static setting_slider_t max_volume_ui;
+static lv_obj_t * line_out_switch;
+static gui_popup_t line_out_confirm_popup;
 static setting_slider_t car_mode_volume_ui;
 static lv_obj_t * car_mode_screen;
 static lv_obj_t * car_mode_autoresume_switch;
@@ -78,11 +80,40 @@ static void max_volume_slider_event_cb(lv_event_t * e) {
     }
 }
 
+static void line_out_apply(bool enabled) {
+    current_settings.line_out = enabled;
+    audio_set_line_out(enabled);
+    settings_save_async(&current_settings);
+    if (line_out_switch) lv_obj_set_state(line_out_switch, LV_STATE_CHECKED, enabled);
+    gui_line_out_sync_sliders();
+    refresh_volume_topbar(gui_player_get_volume_percent());
+}
+
+static void line_out_confirm_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    line_out_apply(true);
+    gui_popup_hide(&line_out_confirm_popup);
+}
+
+static void line_out_switch_event_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
+    lv_obj_t * sw = lv_event_get_target(e);
+    if (lv_obj_has_state(sw, LV_STATE_CHECKED)) {
+        lv_obj_clear_state(sw, LV_STATE_CHECKED);
+        gui_popup_confirm(&line_out_confirm_popup, TR("Turn on line out?"),
+            TR("Line out plays at full volume. Unplug your headphones before turning it on."),
+            TR("Turn on"), line_out_confirm_cb);
+        return;
+    }
+    line_out_apply(false);
+}
+
 /* Startup volume and the live maximum share one page; 100% means uncapped. */
 static void volume_screen_loaded_cb(lv_event_t *e) {
     (void)e;
     setting_slider_sync(&startup_volume_ui, current_settings.startup_volume_fixed_enabled, current_settings.startup_volume_fixed_percent);
     setting_slider_set_index(&max_volume_ui, current_settings.max_volume_percent);
+    if (line_out_switch) lv_obj_set_state(line_out_switch, LV_STATE_CHECKED, current_settings.line_out);
 }
 
 static lv_obj_t * build_volume_screen(void) {
@@ -107,6 +138,10 @@ static lv_obj_t * build_volume_screen(void) {
         .index = current_settings.max_volume_percent,
         .fmt = format_percent, .slider_cb = max_volume_slider_event_cb,
     });
+    add_section_header(content, TR("Line out"));
+    build_setting_toggle_card(content, TR("Line out"),
+        TR("Holds the headphone output at full level for an amplifier or powered speakers. The volume buttons don't change it. Stays on until turned off, even after a restart or switching back from Bluetooth or USB."),
+        current_settings.line_out, line_out_switch_event_cb, &line_out_switch);
     finalize_screen_navigation(scr);
     return scr;
 }
@@ -227,9 +262,11 @@ void gui_volume_settings_build_car_mode_screen(void) {
 }
 
 void gui_volume_settings_teardown_startup_max_screens(void) {
+    gui_popup_teardown(&line_out_confirm_popup);
     if (startup_volume_screen) { lv_obj_delete(startup_volume_screen); startup_volume_screen = NULL; }
     startup_volume_ui = (setting_slider_t) { 0 };
     max_volume_ui = (setting_slider_t) { 0 };
+    line_out_switch = NULL;
 }
 
 void gui_volume_settings_teardown_car_mode_screen(void) {

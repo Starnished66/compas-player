@@ -64,7 +64,7 @@ static lv_obj_t * music_playback_screen;
 static lv_obj_t * music_audio_screen;
 static lv_obj_t * advanced_sound_screen;
 static lv_obj_t * buttons_screen;
-static lv_obj_t * audio_summaries[7];
+static lv_obj_t * audio_summaries[8];
 static const char * dac_filter_summary(void);
 
 static void refresh_audio_summaries(lv_event_t * e) {
@@ -76,6 +76,11 @@ static void refresh_audio_summaries(lv_event_t * e) {
     if (audio_summaries[2]) lv_label_set_text(audio_summaries[2], mseb.config.enabled ? TR("On") : TR("Off"));
     if (audio_summaries[3]) lv_label_set_text(audio_summaries[3], stage.enabled ? TR("On") : TR("Off"));
     if (audio_summaries[4]) lv_label_set_text(audio_summaries[4], peq_get_crossfeed() > 0 ? TR("On") : TR("Off"));
+    if (audio_summaries[7]) {
+        char buf[32];
+        gui_equalizer_format_balance(buf, sizeof(buf), current_settings.channel_balance);
+        lv_label_set_text(audio_summaries[7], buf);
+    }
     static const char * const rg[] = { N_("Off"), N_("Per track"), N_("Per album") };
     int mode = current_settings.replaygain_mode;
     if (audio_summaries[5]) lv_label_set_text(audio_summaries[5], TR(rg[mode >= 0 && mode <= 2 ? mode : 0]));
@@ -495,6 +500,8 @@ static lv_obj_t * build_advanced_sound_screen(void) {
     if (stage) audio_summaries[3] = add_pill_summary_label(stage);
     row = add_pill_chevron_row(list, TR("Crossfeed"), gui_equalizer_crossfeed_row_event_cb);
     audio_summaries[4] = add_pill_summary_label(row);
+    row = add_pill_chevron_row(list, TR("Balance"), gui_equalizer_balance_row_event_cb);
+    audio_summaries[7] = add_pill_summary_label(row);
     row = add_pill_chevron_row(list, TR("ReplayGain"), replaygain_mode_settings_row_cb);
     audio_summaries[5] = add_pill_summary_label(row);
     row = add_pill_chevron_row(list, TR("USB output"), usb_dsd_settings_row_cb);

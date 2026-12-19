@@ -400,6 +400,10 @@ static void poll_output_connection(void) {
      * so playback can resume when an output is reconnected. */
     if (was_connected && !output_connected) pause_for_missing_output();
 
+    /* A route switch can start or end the line-out hold on the volume sliders; the
+     * sync is idempotent and touches no style when the states already match. */
+    gui_line_out_sync_sliders();
+
     /* Synchronize balanced output routing for hardware supporting balanced jacks. */
     audio_output_sync_balanced_output();
 }

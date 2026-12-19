@@ -38,6 +38,8 @@ const setting_desc_t settings_reg_audio[] = {
     { .key = "max_volume_percent", .group = "sound", .label = N_("Max volume"), .type = SET_INT,
       FIELD(max_volume_percent), .min = 1, .max = 100, .unit = "%", .apply = SET_APPLY_LIVE,
       .flags = SET_F_CONFIRM },
+    BOOL_ENTRY("line_out", "sound", N_("Line out"), line_out, SET_APPLY_LIVE,
+               .flags = SET_F_READONLY, .reason = "device_only"),
     BOOL_ENTRY("startup_volume_fixed_enabled", "sound", "Startup volume", startup_volume_fixed_enabled,
                SET_APPLY_NEXT_BOOT),
     { .key = "startup_volume_fixed_percent", .group = "sound", .label = N_("Startup volume"), .type = SET_INT,

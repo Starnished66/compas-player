@@ -103,6 +103,7 @@ void audio_set_headphone_level(bool low) {
  * and audio_commit_hw_volume_curve(). */
 static bool custom_hw_curve_active = false;
 static uint8_t custom_hw_curve[HW_VOLUME_CURVE_LEN];
+static bool line_out_enabled = false;
 
 /* STAGED state scratch space used during plugin (re)load transactions,
  * committed to LIVE state via audio_commit_hw_volume_curve(). */
@@ -129,7 +130,7 @@ static int compute_hw_raw(float vol) {
 }
 
 static void request_hw_volume(float vol) {
-    int raw = compute_hw_raw(vol);
+    int raw = (line_out_enabled && vol > 0.0f) ? 0 : compute_hw_raw(vol);
     audio_output_request_hw_volume_raw(raw, raw);
 }
 #endif
@@ -241,6 +242,17 @@ void audio_set_max_volume_percent(int percent) {
      * continue through their generation check and are clipped to this cap. */
     float cap = (float) percent / 100.0f;
     if (volume > cap) audio_apply_volume_locked(cap);
+    pthread_mutex_unlock(&audio_mutex);
+}
+
+void audio_set_line_out(bool enabled) {
+    pthread_mutex_lock(&audio_mutex);
+    if (line_out_enabled != enabled) {
+        line_out_enabled = enabled;
+#ifndef HOST_BUILD
+        request_hw_volume(volume);
+#endif
+    }
     pthread_mutex_unlock(&audio_mutex);
 }
 

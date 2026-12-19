@@ -17,5 +17,7 @@ void gui_equalizer_update_summary(lv_obj_t * label);
 void gui_equalizer_accent_changed(void);
 void gui_equalizer_eq_row_event_cb(lv_event_t * e);
 void gui_equalizer_crossfeed_row_event_cb(lv_event_t * e);
+void gui_equalizer_balance_row_event_cb(lv_event_t * e);
+void gui_equalizer_format_balance(char * buf, size_t size, int balance);
 
 #endif

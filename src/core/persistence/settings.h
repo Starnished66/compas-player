@@ -83,6 +83,7 @@ typedef struct {
     char native_mseb[1024];
     char native_soundstage[1024];
     bool mono_audio;             /* Fold stereo to mono across all PCM playback. */
+    int channel_balance;         /* -100..100, 0 = center; negative attenuates right, positive attenuates left. */
     float volume;              /* 0.0 - 1.0 */
     char last_track[512];      /* absolute path, empty if none */
     struct { char path[512]; int scroll; } book_positions[16];
@@ -450,6 +451,8 @@ typedef struct {
     /* Users chosen hard ceiling on the volume. 100 (the default) means no
      * limit. */
     int max_volume_percent;
+    /* Hold the internal headphone codec at its loudest step while volume > 0. */
+    bool line_out;
 
     /* Duration the quick-drawer sleep icon arms next time it's tapped --
      * see gui.c's quick_drawer_sleep_event_cb()/poll_sleep_timer(). Always

@@ -334,6 +334,11 @@ int audio_clamp_volume_percent(int percent);
  * Lowering it immediately clamps current volume; raising it does not restore it. */
 void audio_set_max_volume_percent(int percent);
 
+/* Hold the internal headphone codec hardware volume at its loudest step (raw 0)
+ * while volume > 0; 0% still mutes. USB and Bluetooth outputs are unaffected.
+ * Turning it off restores hardware attenuation for the current volume and curve. */
+void audio_set_line_out(bool enabled);
+
 /* Shared with plugin_playback_bindings.c's own array-length validation for
  * plugin.set_hw_volume_curve() -- defined once here, rather than as a
  * separate local #define in each .c file, so the two can't drift apart. */
