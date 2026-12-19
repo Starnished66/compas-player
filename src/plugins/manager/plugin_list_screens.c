@@ -553,6 +553,12 @@ static int l_plugin_show_settings_list(lua_State * L) {
      * raises) and only become registry refs once every row has validated. */
     lua_newtable(L);
     const int callbacks = lua_gettop(L);
+    /* Held before the rows: their fields can run plugin code that changes options.tabs. */
+    if (status.tab_count > 0) lua_getfield(L, 3, "tabs");
+    else lua_pushnil(L);
+    const int tabs = lua_gettop(L);
+    if (status.tab_count > 0 && !lua_istable(L, tabs))
+        return luaL_error(L, "plugin.show_settings_list: options.tabs changed while reading the status");
     for (int i = 0; i < n; i++) {
         lua_rawgeti(L, 2, i + 1); /* row table -> stack top */
         if (!lua_istable(L, -1)) {
@@ -673,11 +679,10 @@ static int l_plugin_show_settings_list(lua_State * L) {
         lua_pop(L, 1); /* row table */
     }
     for (int i = 0; i < status.tab_count; i++) {
-        lua_getfield(L, 3, "tabs");
-        lua_rawgeti(L, -1, i + 1);
+        lua_rawgeti(L, tabs, i + 1);
         lua_getfield(L, -1, "on_select");
         lua_rawseti(L, callbacks, count + i + 1);
-        lua_pop(L, 2);
+        lua_pop(L, 1);
         status.tabs[i].row = count + i;
     }
     int ref_count = count + status.tab_count;
