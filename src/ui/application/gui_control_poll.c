@@ -170,10 +170,8 @@ static void consume_playback_events(void) {
         gui_player_handle_playback_error_ex(playback_err, playback_err_gen);
     } else if (audio_consume_track_advanced()) {
         gui_player_handle_auto_advance();
-        pause_next_track_without_output();
     } else if (audio_consume_track_finished()) {
         gui_player_handle_track_finished();
-        pause_next_track_without_output();
     }
 }
 
@@ -543,6 +541,7 @@ static void update_timer_cb(lv_timer_t * timer) {
 }
 
 void gui_control_poll_start_timers(void) {
+    gui_player_set_next_track_hook(pause_next_track_without_output);
     lv_timer_create(update_timer_cb, 500, NULL);
     remote_track_stream_set_request_notify(ui_wake_notify);
     player_ui_timer_period_ms = backlight_screen_is_on() ? 50 : 500;

@@ -456,6 +456,16 @@ static bool transport_skip_manual(int direction) {
     return true;
 }
 
+static void (*next_track_hook)(void);
+
+void gui_player_set_next_track_hook(void (*hook)(void)) {
+    next_track_hook = hook;
+}
+
+void gui_player_run_next_track_hook(void) {
+    if (next_track_hook) next_track_hook();
+}
+
 void gui_player_handle_auto_advance(void) {
     if (player_queue_model_current() < 0) return;
     reset_decoder_failure_tracking();
@@ -464,6 +474,7 @@ void gui_player_handle_auto_advance(void) {
         commit_auto_advance();
         on_track_auto_advanced(advanced_index);
     }
+    gui_player_run_next_track_hook();
 }
 
 void gui_player_handle_track_finished(void) {
@@ -482,6 +493,7 @@ void gui_player_handle_track_finished(void) {
         if (duration > 0.0) player_progress_display_set_deferred(0.0, duration);
         else player_progress_display_reset();
     }
+    gui_player_run_next_track_hook();
 }
 
 static void stop_after_playback_failure(const char * error_text) {
@@ -576,5 +588,6 @@ void gui_player_handle_playback_error_ex(audio_error_t err, uint64_t err_generat
         snprintf(failure_message, sizeof(failure_message), TR("Skipped: %s"), error_text);
         show_error_toast(failure_message);
         play_track_at_from_internal(target_index, 0.0, false, false);
+        gui_player_run_next_track_hook();
     }
 }

@@ -3,6 +3,7 @@
 #include "../application/gui.h"
 #include "../plugins/gui_plugin_library.h"
 #include "../library/browse/gui_library_internal.h"
+#include "../player/screen/gui_player.h"
 #include "../widgets/builders/screen_builders.h"
 #include "../text/i18n/i18n.h"
 #include "../../audio/engine/audio.h"
@@ -315,7 +316,10 @@ static void continuation_tick(lv_timer_t * timer) {
         stopped_polls = 0;
         return;
     }
-    if (++stopped_polls >= 2) continue_now();
+    if (++stopped_polls >= 2) {
+        continue_now();
+        gui_player_run_next_track_hook();
+    }
 }
 
 static void rearm(void) {

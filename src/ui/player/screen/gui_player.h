@@ -240,6 +240,9 @@ int gui_player_get_now_playing_track_number(void);
 
 void gui_player_handle_auto_advance(void);
 void gui_player_handle_track_finished(void);
+/* Called after every natural move to the next song, whichever path saw it. */
+void gui_player_set_next_track_hook(void (*hook)(void));
+void gui_player_run_next_track_hook(void);
 void gui_player_handle_playback_error_ex(audio_error_t err, uint64_t err_generation);
 void gui_player_poll_confirmed_playback(void);
 /* Reconcile current/next waveform jobs independently of display refresh. */
