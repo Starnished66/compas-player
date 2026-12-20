@@ -22,6 +22,7 @@
 
 #include "../../../audio/engine/audio_helpers.h"
 #include "gui_player.h"
+#include "../../../core/persistence/native_audio_settings.h"
 #include "../../application/gui.h"
 #include "../../appearance/gui_theme.h"
 #include "../../shell/gui_notifications.h"
@@ -1872,8 +1873,13 @@ void gui_player_remember_volume_percent(int32_t percent) {
 
 void gui_player_set_car_mode_enabled(bool enabled) {
     if (current_settings.car_mode_enabled != enabled) {
-        if (enabled) current_settings.volume = audio_get_volume();
+        if (enabled) {
+            current_settings.volume = audio_get_volume();
+            current_settings.car_mode_saved_gain_mode = native_audio_gain_mode() == 1;
+        }
         current_settings.car_mode_enabled = enabled;
+        native_audio_apply_gain_mode(enabled ? current_settings.car_mode_gain_mode
+                                             : current_settings.car_mode_saved_gain_mode);
         float volume = enabled ? (float) current_settings.car_mode_volume_percent / 100.0f
                                : current_settings.volume;
         int32_t percent = audio_clamp_volume_percent((int32_t) (volume * 100.0f + 0.5f));

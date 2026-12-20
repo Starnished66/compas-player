@@ -26,7 +26,7 @@ static unsigned mseb_shape;
 static bool mseb_legacy;
 static int selected_preset, pending_action;
 static bool selected_damaged, pending_enable_mseb;
-static lv_obj_t * gain_switches[2]; /* Sound and Car mode; cleared on deletion. */
+static lv_obj_t * sound_gain_switch, * car_gain_switch; /* cleared on deletion */
 static const char * const tone_labels[] = {
     N_("Overall temperature"), N_("Bass extension"), N_("Bass texture"), N_("Note thickness"),
     N_("Vocals"), N_("Female overtones"), N_("Sibilance LF"), N_("Sibilance HF"),
@@ -96,17 +96,18 @@ static setting_slider_t slider(lv_obj_t * list, const char * label, int min, int
     return ui;
 }
 
+static void set_gain_switch(lv_obj_t * sw, int high) {
+    if (sw) lv_obj_set_state(sw, LV_STATE_CHECKED, high == 1);
+}
+
 void gui_native_audio_refresh_gain(void) {
-    for (int i = 0; i < 2; ++i)
-        if (gain_switches[i]) {
-            if (native_audio_gain_mode() == 1) lv_obj_add_state(gain_switches[i], LV_STATE_CHECKED);
-            else lv_obj_remove_state(gain_switches[i], LV_STATE_CHECKED);
-        }
+    set_gain_switch(sound_gain_switch, native_audio_gain_mode());
+    set_gain_switch(car_gain_switch, current_settings.car_mode_gain_mode);
 }
 
 static void gain_switch_deleted(lv_event_t * e) {
-    for (int i = 0; i < 2; ++i)
-        if (gain_switches[i] == lv_event_get_target(e)) gain_switches[i] = NULL;
+    lv_obj_t ** slot = lv_event_get_user_data(e);
+    if (*slot == lv_event_get_target(e)) *slot = NULL;
 }
 
 static void gain_clicked(lv_event_t * e) {
@@ -115,15 +116,28 @@ static void gain_clicked(lv_event_t * e) {
     gui_shell_refresh_quick_drawer_expansion_toggles();
 }
 
-lv_obj_t * gui_native_audio_add_gain_row(lv_obj_t * list) {
-    lv_obj_t * row = add_pill_letter_toggle_row(list, TR("Gain"),
-                                               native_audio_gain_mode() == 1, "LH", gain_clicked);
+static void car_gain_clicked(lv_event_t * e) {
+    if (!clicked(e)) return;
+    native_audio_set_car_gain_mode(current_settings.car_mode_gain_mode != 1);
+    gui_native_audio_refresh_gain();
+    gui_shell_refresh_quick_drawer_expansion_toggles();
+}
+
+static lv_obj_t * add_gain_row(lv_obj_t * list, lv_obj_t ** slot, int high, lv_event_cb_t cb) {
+    lv_obj_t * row = add_pill_letter_toggle_row(list, TR("Gain"), high == 1, "LH", cb);
     lv_obj_t * sw = lv_obj_get_child(row, -1);
-    lv_obj_add_event_cb(sw, gain_switch_deleted, LV_EVENT_DELETE, NULL);
-    for (int i = 0; i < 2; ++i) {
-        if (!gain_switches[i]) { gain_switches[i] = sw; break; }
-    }
+    lv_obj_add_event_cb(sw, gain_switch_deleted, LV_EVENT_DELETE, slot);
+    *slot = sw;
     return sw;
+}
+
+lv_obj_t * gui_native_audio_add_gain_row(lv_obj_t * list) {
+    return add_gain_row(list, &sound_gain_switch, native_audio_gain_mode(), gain_clicked);
+}
+
+/* Edits the Car mode gain; applies live only while Car mode is on. */
+lv_obj_t * gui_native_audio_add_car_gain_row(lv_obj_t * list) {
+    return add_gain_row(list, &car_gain_switch, current_settings.car_mode_gain_mode, car_gain_clicked);
 }
 
 static void mseb_failure(bool enabling) {

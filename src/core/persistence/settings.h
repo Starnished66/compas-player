@@ -80,6 +80,8 @@ typedef struct {
     bool native_play_through_albums;
     bool native_audio_migrated;
     int native_gain_mode; /* -1 until explicitly chosen; 0 Low, 1 High. */
+    int car_mode_gain_mode;       /* Gain used while Car mode is on; 0 Low, 1 High. */
+    int car_mode_saved_gain_mode; /* Normal gain, kept while Car mode is on. */
     char native_mseb[1024];
     char native_soundstage[1024];
     bool mono_audio;             /* Fold stereo to mono across all PCM playback. */

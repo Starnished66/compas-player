@@ -86,6 +86,8 @@ static const pfield_t plain_fields[] = {
     PF("native_play_through_albums", PF_BOOL, native_play_through_albums),
     PF("native_audio_migrated", PF_BOOL, native_audio_migrated),
     PF("native_gain_mode", PF_INT, native_gain_mode),
+    PF("car_mode_gain_mode", PF_INT, car_mode_gain_mode),
+    PF("car_mode_saved_gain_mode", PF_INT, car_mode_saved_gain_mode),
     PF("native_mseb", PF_STR, native_mseb),
     PF("native_soundstage", PF_STR, native_soundstage),
     PF("file_sort_reverse", PF_BOOL, file_sort_reverse),
@@ -413,9 +415,19 @@ static void set_resume_defaults(player_settings_t *out) {
     out->last_source_name[0] = '\0';
 }
 
+/* Missing Car mode gains follow the current gain so an update changes nothing. */
+static void default_car_mode_gains(player_settings_t * out) {
+    int gain = out->native_gain_mode == 1;
+    if (out->car_mode_gain_mode != 0 && out->car_mode_gain_mode != 1) out->car_mode_gain_mode = gain;
+    if (out->car_mode_saved_gain_mode != 0 && out->car_mode_saved_gain_mode != 1)
+        out->car_mode_saved_gain_mode = gain;
+}
+
 static void set_defaults(player_settings_t * out) {
     out->native_audio_migrated = false;
     out->native_gain_mode = -1;
+    out->car_mode_gain_mode = -1;
+    out->car_mode_saved_gain_mode = -1;
     out->native_mseb[0] = 0;
     out->native_soundstage[0] = 0;
     out->mono_audio = false;
@@ -680,6 +692,7 @@ bool settings_load(player_settings_t * out) {
 
     FILE * f = fopen(SETTINGS_FILE_PATH, "r");
     if (!f) {
+        default_car_mode_gains(out);
         upsert_current_subsonic_url(out);
         sync_subsonic_saved_sidecar(out);
         return false;
@@ -912,6 +925,7 @@ bool settings_load(player_settings_t * out) {
     if (!car_mode_volume_percent_seen && legacy_car_mode_volume_percent_seen)
         out->car_mode_volume_percent = legacy_car_mode_volume_percent;
     if (out->car_mode_volume_percent < 0 || out->car_mode_volume_percent > 100) out->car_mode_volume_percent = 80;
+    default_car_mode_gains(out);
     if (out->hw_seek_step_seconds < 1 || out->hw_seek_step_seconds > 30) out->hw_seek_step_seconds = 3;
     if (out->dsd_gain_db < 0 || out->dsd_gain_db > 6) out->dsd_gain_db = 0;
     if (out->max_volume_percent < 1 || out->max_volume_percent > 100) out->max_volume_percent = 100;

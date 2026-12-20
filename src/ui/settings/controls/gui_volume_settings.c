@@ -192,9 +192,9 @@ static void build_car_mode_autoresume(lv_obj_t * body) {
         &car_mode_autoresume_switch);
 }
 
-/* Share the native Low/High gain control with Sound. */
+/* Same Low/High row as Sound, showing the Car mode gain. */
 static void build_car_mode_gain_row(lv_obj_t * body) {
-    car_mode_gain_switch = gui_native_audio_add_gain_row(body);
+    car_mode_gain_switch = gui_native_audio_add_car_gain_row(body);
 }
 
 static lv_obj_t * build_car_mode_screen(void) {

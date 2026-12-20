@@ -24,7 +24,12 @@ void native_audio_set_balance(int balance);
 int native_audio_gain_mode(void);
 /* Loudness Boost holds the EQ (its backup exists), so MSEB cannot turn on. */
 bool native_audio_boost_active(void);
+/* Low-level: sets the live gain only. */
+void native_audio_apply_gain_mode(int high);
+/* User change: also becomes the Car gain while Car mode is on. */
 void native_audio_set_gain_mode(int high);
+/* Car gain; applied live only while Car mode is on. */
+void native_audio_set_car_gain_mode(int high);
 void native_audio_get_mseb(native_mseb_state_t * state);
 bool native_audio_set_mseb(const native_mseb_state_t * state);
 bool native_audio_convert_mseb(bool enable);

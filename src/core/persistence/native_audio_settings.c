@@ -162,10 +162,22 @@ bool native_audio_set_soundstage(const soundstage_config_t * c, int preset) {
 bool native_audio_boost_active(void) { return access(BOOST_BACKUP, F_OK) == 0; }
 
 int native_audio_gain_mode(void) { return current_settings.native_gain_mode; }
-void native_audio_set_gain_mode(int high) {
+void native_audio_apply_gain_mode(int high) {
     current_settings.native_gain_mode = !!high;
     audio_set_custom_hw_volume_curve(gain_curves[!!high]);
     audio_set_headphone_level(!high);
+}
+
+/* While Car mode is on a gain change is the Car gain. */
+void native_audio_set_gain_mode(int high) {
+    native_audio_apply_gain_mode(high);
+    if (current_settings.car_mode_enabled) current_settings.car_mode_gain_mode = !!high;
+    settings_save_async(&current_settings);
+}
+
+void native_audio_set_car_gain_mode(int high) {
+    if (current_settings.car_mode_enabled) { native_audio_set_gain_mode(high); return; }
+    current_settings.car_mode_gain_mode = !!high;
     settings_save_async(&current_settings);
 }
 

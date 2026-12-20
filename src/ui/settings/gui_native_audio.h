@@ -10,4 +10,5 @@ void gui_native_audio_quick_toggle_set(int kind, bool value);
 void gui_native_audio_quick_toggle_open(int kind);
 void gui_native_audio_refresh_gain(void);
 lv_obj_t * gui_native_audio_add_gain_row(lv_obj_t * list);
+lv_obj_t * gui_native_audio_add_car_gain_row(lv_obj_t * list);
 #endif
