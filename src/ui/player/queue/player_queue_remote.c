@@ -145,13 +145,15 @@ bool gui_player_queue_select(uint64_t revision, int index) {
     return true;
 }
 
-/* Clear surrounding queue entries while keeping the playing track active. */
-void gui_player_queue_clear_all(void) {
+/* Clear surrounding queue entries while keeping the playing track active.
+ * True when the queue was cut to the current song. */
+bool gui_player_queue_clear_all(void) {
     if (audio_consume_track_advanced()) gui_player_handle_auto_advance();
-    if (!gui_player_has_active_track()) return;
-    if (!player_queue_model_clear_to_current(current_settings.play_mode)) return;
+    if (!gui_player_has_active_track()) return false;
+    if (!player_queue_model_clear_to_current(current_settings.play_mode)) return false;
     arm_next_track_for_audio(player_queue_model_current());
     playback_intent_bump();
+    return true;
 }
 
 void gui_player_queue_play_next(const char *path) {

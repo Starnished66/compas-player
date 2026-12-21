@@ -120,7 +120,7 @@ static void player_source_set_resume(int kind, const char * name) {
     snprintf(current_settings.last_source_name, sizeof(current_settings.last_source_name), "%s", name);
 }
 
-bool gui_player_queue_try_add_many(const char * const *paths, int count) {
+static bool queue_try_add_many(const char * const *paths, int count, bool announce) {
     if (audio_consume_track_advanced()) gui_player_handle_auto_advance();
     int old_count = player_queue_model_count();
     int old_pending = player_queue_model_pending_count();
@@ -161,11 +161,21 @@ bool gui_player_queue_try_add_many(const char * const *paths, int count) {
     int current = player_queue_model_current();
     player_set_song_count(current, player_queue_model_count());
     arm_next_track_for_audio(current);
-    char msg[128];
-    snprintf(msg, sizeof(msg), TR_N("Added %d song to queue", "Added %d songs to queue", added), added);
-    show_info_toast(msg);
+    if (announce) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), TR_N("Added %d song to queue", "Added %d songs to queue", added), added);
+        show_info_toast(msg);
+    }
     playback_intent_bump();
     return true;
+}
+
+bool gui_player_queue_try_add_many(const char * const *paths, int count) {
+    return queue_try_add_many(paths, count, true);
+}
+
+bool gui_player_queue_try_add_many_quiet(const char * const *paths, int count) {
+    return queue_try_add_many(paths, count, false);
 }
 
 void gui_player_queue_add_many(const char * const * paths, int count) {

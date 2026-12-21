@@ -417,6 +417,33 @@ static int l_plugin_play_file(lua_State * L) {
     return 0;
 }
 
+/* Copies the Lua array at stack index `idx` (at most PLUGIN_MAX_LIST_ITEMS
+ * entries) into userdata buffers that stay on the stack, so the returned
+ * pointers live until the binding returns. Raises the reserved-path error
+ * under `fname`. Returns NULL with *count = 0 for an empty list. */
+static const char ** plugin_check_path_list(lua_State * L, int idx, int * count, const char * fname) {
+    lua_Unsigned raw_n = lua_rawlen(L, idx);
+    int n = (raw_n > (lua_Unsigned) PLUGIN_MAX_LIST_ITEMS) ? PLUGIN_MAX_LIST_ITEMS : (int) raw_n;
+    *count = n;
+    if (n <= 0) { *count = 0; return NULL; }
+
+    char (*path_bufs)[512] = lua_newuserdata(L, (size_t) n * sizeof(*path_bufs));
+    const char ** paths = lua_newuserdata(L, (size_t) n * sizeof(*paths));
+    for (int i = 0; i < n; i++) {
+        lua_rawgeti(L, idx, i + 1);
+        const char * s = lua_tostring(L, -1);
+        if (s && plugin_storage_path_is_reserved(s)) {
+            lua_pop(L, 1);
+            luaL_error(L, "%s: path is reserved for plugin.storage/plugin.secrets", fname);
+            return NULL;
+        }
+        snprintf(path_bufs[i], sizeof(path_bufs[i]), "%s", s ? s : "");
+        paths[i] = path_bufs[i];
+        lua_pop(L, 1);
+    }
+    return paths;
+}
+
 static int l_plugin_play_list(lua_State * L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     int start = (int) luaL_optinteger(L, 2, 1) - 1;
@@ -425,28 +452,52 @@ static int l_plugin_play_list(lua_State * L) {
      * index 3 for the common two-argument plugin.play_list(paths, start) call. */
     bool open_player = play_opens_player(L, 3);
 
-    lua_Unsigned raw_n = lua_rawlen(L, 1);
-    int n = (raw_n > (lua_Unsigned) PLUGIN_MAX_LIST_ITEMS) ? PLUGIN_MAX_LIST_ITEMS : (int) raw_n;
+    int n;
+    const char ** paths = plugin_check_path_list(L, 1, &n, "plugin.play_list");
     if (n <= 0) return 0;
     if (start < 0) start = 0;
     if (start >= n) start = n - 1;
 
-    char (*path_bufs)[512] = lua_newuserdata(L, (size_t) n * sizeof(*path_bufs));
-    const char ** paths = lua_newuserdata(L, (size_t) n * sizeof(*paths));
-    for (int i = 0; i < n; i++) {
-        lua_rawgeti(L, 1, i + 1);
-        const char * s = lua_tostring(L, -1);
-        if (s && plugin_storage_path_is_reserved(s)) {
-            lua_pop(L, 1);
-            return luaL_error(L, "plugin.play_list: path is reserved for plugin.storage/plugin.secrets");
-        }
-        snprintf(path_bufs[i], sizeof(path_bufs[i]), "%s", s ? s : "");
-        paths[i] = path_bufs[i];
+    gui_plugin_play_paths(paths, n, start, open_player);
+    return 0;
+}
+
+/* plugin.queue_add(paths [, { replace = true }]): appends to Up Next without
+ * touching the playing track, silently. Returns true, or false + reason. */
+static int l_plugin_queue_add(lua_State * L) {
+    luaL_checktype(L, 1, LUA_TTABLE);
+    bool replace = false;
+    if (!lua_isnoneornil(L, 2)) {
+        luaL_checktype(L, 2, LUA_TTABLE);
+        lua_getfield(L, 2, "replace");
+        replace = lua_toboolean(L, -1);
         lua_pop(L, 1);
     }
 
-    gui_plugin_play_paths(paths, n, start, open_player);
-    return 0;
+    int n;
+    const char ** paths = plugin_check_path_list(L, 1, &n, "plugin.queue_add");
+    if (!gui_player_has_active_track()) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "not_playing");
+        return 2;
+    }
+    if (!gui_player_local_playback_allowed()) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "not_allowed");
+        return 2;
+    }
+    if (replace && !gui_player_queue_clear_all()) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "failed");
+        return 2;
+    }
+    if (n > 0 && !gui_player_queue_try_add_many_quiet(paths, n)) {
+        lua_pushboolean(L, false);
+        lua_pushstring(L, "failed");
+        return 2;
+    }
+    lua_pushboolean(L, true);
+    return 1;
 }
 
 /* ---- plugin.playlist_* -- CRUD over .m3u playlists under PLAYLISTS_DIR,
@@ -587,5 +638,6 @@ const luaL_Reg plugin_files_funcs[] = {
     { "pick_color",                l_plugin_pick_color },
     { "play_file",                 l_plugin_play_file },
     { "play_list",                 l_plugin_play_list },
+    { "queue_add",                 l_plugin_queue_add },
     { NULL, NULL }
 };

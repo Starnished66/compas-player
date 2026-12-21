@@ -95,6 +95,8 @@ void gui_player_queue_add_many(const char * const * paths, int count);
 /* Same atomic batch insertion, with success reported to bounded bulk-action
  * callers. The existing void API keeps its behavior for current callers. */
 bool gui_player_queue_try_add_many(const char * const * paths, int count);
+/* Same, without the "Added N songs" toast (plugin.queue_add). */
+bool gui_player_queue_try_add_many_quiet(const char * const * paths, int count);
 /* Bounded variant. Includes caller-owned staging bytes and estimated peak
  * queue storage in the admission check; failure leaves the queue unchanged. */
 bool gui_player_queue_try_add_many_bounded(const char * const * paths, int count,
@@ -127,7 +129,7 @@ int gui_player_rating_path(const char * path);
 void gui_player_set_rating_path(const char * path, int stars);
 bool gui_player_queue_edit(uint64_t revision, int from, int to);
 bool gui_player_queue_select(uint64_t revision, int index);
-void gui_player_queue_clear_all(void);
+bool gui_player_queue_clear_all(void);
 /* Reorder the current queue into its displayed order and select one row.
  * Lazy ranks and explicit path pointers are moved, not copied. */
 bool gui_player_queue_restart_displayed(int selected_index);

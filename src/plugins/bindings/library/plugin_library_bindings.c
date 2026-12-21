@@ -75,7 +75,7 @@ int l_plugin_get_next_album_tracks(lua_State * L) {
 /* ---- plugin.library_* -- paged, DB-backed library access (see gui.h's own
  * gui_plugin_library_* comment for the design intent: bounded per call,
  * never a whole-library dump). Every row pushes the same {id, path, title,
- * artist, album, album_artist} shape for a song, or {name, count,
+ * artist, album, album_artist, genre} shape for a song, or {name, count,
  * first_song_id} for an artist/album group. ---- */
 
 static void push_song_row(lua_State * L, const song_row_t * row) {
@@ -90,6 +90,7 @@ static void push_song_row(lua_State * L, const song_row_t * row) {
     lua_pushstring(L, row->tags.artist); lua_setfield(L, -2, "artist");
     lua_pushstring(L, row->tags.album); lua_setfield(L, -2, "album");
     lua_pushstring(L, row->tags.album_artist); lua_setfield(L, -2, "album_artist");
+    lua_pushstring(L, row->tags.genre); lua_setfield(L, -2, "genre");
 }
 
 static void push_group_row(lua_State * L, const group_row_t * row) {
