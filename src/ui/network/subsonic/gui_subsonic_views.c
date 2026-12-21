@@ -43,8 +43,7 @@ static int subsonic_artist_albums_count = 0;
 /* What the Albums screen shows right now: an alias of one of the two above. */
 const subsonic_album_t * subsonic_albums_cache = NULL;
 int subsonic_albums_count = 0;
-static char (*artist_album_subtitles)[64];
-static bool subsonic_albums_is_artist;
+static char (*album_subtitles)[64];
 static bool subsonic_albums_is_all = false; /* the full library, not one artist's albums */
 
 subsonic_song_t * subsonic_songs_cache = NULL;
@@ -206,7 +205,7 @@ static compact_list_item_t subsonic_artist_item_of(int i) {
 
 static compact_list_item_t subsonic_album_item_of(int i) {
     const subsonic_album_t * album = &subsonic_albums_cache[i];
-    return (compact_list_item_t){ .label = album->name, .subtitle = subsonic_albums_is_artist ? artist_album_subtitles[i] : album->artist,
+    return (compact_list_item_t){ .label = album->name, .subtitle = album_subtitles[i],
                                   .artwork_key = gui_subsonic_covers_key(album->cover_art),
                                   .artwork_name = album->cover_art };
 }
@@ -274,9 +273,8 @@ void subsonic_reset_browse_data(void) {
     subsonic_songs_cache = NULL;
     subsonic_songs_count = 0;
     gui_subsonic_artist_clear(subsonic_albums_list);
-    free(artist_album_subtitles);
-    artist_album_subtitles = NULL;
-    subsonic_albums_is_artist = false;
+    free(album_subtitles);
+    album_subtitles = NULL;
     free(subsonic_artists_cache);
     free(subsonic_all_albums_cache);
     free(subsonic_artist_albums_cache);
@@ -352,21 +350,20 @@ static void subsonic_set_hidden(lv_obj_t * obj, bool hidden) {
     else lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
 
-static bool subsonic_prepare_albums(const subsonic_album_t * albums, int count, subsonic_albums_mode_t mode) {
-    bool previous = subsonic_albums_is_artist;
-    char (*old_subtitles)[64] = artist_album_subtitles;
-    char (*subtitles)[64] = NULL;
-    if (mode == SUBSONIC_ALBUMS_ARTIST) {
-        subtitles = malloc(sizeof(*subtitles) * (size_t) (count > 0 ? count : 1));
-        if (!subtitles) return false;
-        for (int i = 0; i < count; i++)
+static bool subsonic_prepare_albums(const subsonic_album_t * albums, int count, subsonic_albums_mode_t mode,
+                                    bool keep_scroll) {
+    char (*old_subtitles)[64] = album_subtitles;
+    char (*subtitles)[64] = malloc(sizeof(*subtitles) * (size_t) (count > 0 ? count : 1));
+    if (!subtitles) return false;
+    for (int i = 0; i < count; i++) {
+        if (mode == SUBSONIC_ALBUMS_ARTIST)
             gui_artist_page_album_subtitle(subtitles[i], sizeof(subtitles[i]), albums[i].year, albums[i].song_count);
+        else
+            gui_artist_page_album_artist_year(subtitles[i], sizeof(subtitles[i]), albums[i].artist, albums[i].year);
     }
-    subsonic_albums_is_artist = mode == SUBSONIC_ALBUMS_ARTIST;
-    artist_album_subtitles = subtitles;
-    if (!subsonic_set_albums_view(albums, count, false)) {
-        subsonic_albums_is_artist = previous;
-        artist_album_subtitles = old_subtitles;
+    album_subtitles = subtitles;
+    if (!subsonic_set_albums_view(albums, count, keep_scroll)) {
+        album_subtitles = old_subtitles;
         free(subtitles);
         return false;
     }
@@ -379,7 +376,7 @@ static bool subsonic_prepare_albums(const subsonic_album_t * albums, int count, 
  * for the artist mode and is ignored otherwise. */
 bool subsonic_show_albums(const subsonic_album_t * albums, int count, const char * title,
                                  subsonic_albums_mode_t mode, const char * artist, const char * artist_id) {
-    if (!subsonic_prepare_albums(albums, count, mode)) return false;
+    if (!subsonic_prepare_albums(albums, count, mode, false)) return false;
     subsonic_albums_is_all = mode == SUBSONIC_ALBUMS_ALL;
     snprintf(subsonic_albums_context_artist, sizeof(subsonic_albums_context_artist), "%s",
              mode == SUBSONIC_ALBUMS_ARTIST ? artist : "");
@@ -554,7 +551,7 @@ bool subsonic_install_artists(subsonic_artist_t * items, int count, bool keep_sc
 
 /* The full-library albums. The Albums screen only changes when it shows them. */
 bool subsonic_install_all_albums(subsonic_album_t * items, int count, bool keep_scroll) {
-    if (subsonic_albums_is_all && !subsonic_set_albums_view(items, count, keep_scroll)) {
+    if (subsonic_albums_is_all && !subsonic_prepare_albums(items, count, SUBSONIC_ALBUMS_ALL, keep_scroll)) {
         free(items);
         return false;
     }

@@ -761,6 +761,17 @@ static bool power_prewake_filter_event(const hw_button_event_t *event) {
     return false;
 }
 
+/* A built-in key pressed on a dark screen with "Wake screen with any key":
+ * the reader spent the whole press and only sends this notice. */
+static bool wake_notice_filter_event(const hw_button_event_t *event) {
+    if (event->button == BUTTON_MAPPING_POWER || event->gesture != BUTTON_MAPPING_GESTURE_PRESS)
+        return false;
+    request_screen_power(true);
+    inactivity_dimmed = false;
+    lv_display_trigger_activity(NULL);
+    return true;
+}
+
 static void process_physical_button_events(void) {
     if (resumed_from_suspend_pending &&
         lv_tick_elaps(resumed_from_suspend_tick) >= RESUME_POWER_DRAIN_WINDOW_MS)
@@ -786,7 +797,7 @@ static void process_physical_button_events(void) {
     }
     hw_button_event_t event;
     while (hw_buttons_consume_event(&event)) {
-        if (power_prewake_filter_event(&event)) continue;
+        if (power_prewake_filter_event(&event) || wake_notice_filter_event(&event)) continue;
         /* Any key event ends a scroll-blit request in progress: key handling shows popups and moves state
          * through paths that were not audited against the pixel copy (belt and braces over the
          * foreign-invalidation rule). */

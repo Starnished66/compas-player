@@ -83,8 +83,8 @@ static void subsonic_download_folder_update_row(void) {
 
 static void subsonic_download_folder_done(const char * text, void * user_data) {
     (void)user_data;
-    char checked[SETTINGS_SUBSONIC_DOWNLOAD_SUBFOLDER_MAX];
-    if (!settings_validate_subsonic_download_subfolder(text ? text : "", checked, sizeof(checked))) {
+    char checked[SETTINGS_SUBFOLDER_MAX];
+    if (!settings_validate_subfolder(text ? text : "", checked, sizeof(checked))) {
         show_error_toast(TR("Invalid download folder name"));
         return;
     }

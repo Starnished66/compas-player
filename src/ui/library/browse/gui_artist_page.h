@@ -40,3 +40,4 @@ bool gui_artist_page_poll(lv_obj_t * list, bool visible);
 void gui_artist_page_release(lv_obj_t * list);
 
 void gui_artist_page_album_subtitle(char * text, size_t size, int year, int tracks);
+void gui_artist_page_album_artist_year(char * text, size_t size, const char * artist, int year);

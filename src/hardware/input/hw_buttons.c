@@ -76,6 +76,7 @@ static bool screenshot_requested = false;
 static bool screenshot_combo_enabled = false;
 static bool screenshot_chord_used_for_power_hold = false;
 static bool volume_lock_screen_off = false;
+static bool wake_screen_any_key = false;
 /* Id of the current or latest power press (never 0 once pressed); every power
  * event carries it, so the GUI can tell one press's gestures from the next. */
 static unsigned power_press_id = 0;
@@ -86,6 +87,8 @@ static bool lock_chord_active = false;
 static bool lock_chord_used_for_power_hold = false;
 static bool knob_volume_up_held = false;
 static bool physical_key_held[KEY_MAX + 1];
+/* Press spent waking the screen: its release must not reach the mapped state. */
+static bool physical_key_wake_consumed[KEY_MAX + 1];
 static uint32_t physical_key_pressed_ms[KEY_MAX + 1];
 static uint32_t physical_key_released_ms[KEY_MAX + 1];
 static bool physical_key_released[KEY_MAX + 1];
@@ -104,7 +107,10 @@ static bool tap_resolves_to_volume_locked(button_mapping_button_t button);
  * evdev fd so a repeated KEY_DOWN without a release cannot become multiple
  * detents; unlike ordinary volume keys, these inputs never enter the hold
  * repeat path below. */
-static void handle_knob_key_event(unsigned short code, int value, bool * left_held, bool * right_held) {
+static bool wake_press_consumed_locked(unsigned short code, bool builtin, bool screen_on, uint32_t now);
+
+static void handle_knob_key_event(unsigned short code, int value, bool builtin,
+                                  bool * left_held, bool * right_held) {
     bool * held = code == KEY_LEFT ? left_held : code == KEY_RIGHT ? right_held : NULL;
     if (!held) return;
 
@@ -126,6 +132,11 @@ static void handle_knob_key_event(unsigned short code, int value, bool * left_he
                 pthread_mutex_unlock(&state_mutex);
                 return;
             }
+        }
+        if (wake_press_consumed_locked(code, builtin, backlight_screen_is_on(), now)) {
+            *held = true;
+            pthread_mutex_unlock(&state_mutex);
+            return;
         }
         button_mapping_button_t button = up ? BUTTON_MAPPING_VOLUME_UP : BUTTON_MAPPING_VOLUME_DOWN;
         /* Volume lock: a wheel click that would change the volume is dropped with the screen off. */
@@ -393,6 +404,19 @@ static bool power_down_wakes_screen_locked(bool screen_on) {
             power->hold == BUTTON_MAPPING_ACTION_POWER_MENU);
 }
 
+/* "Wake screen with any key": decided at key-down, in this thread, from the
+ * screen state. A built-in key (not Power, which wakes through its own path,
+ * and not a chord with it) pressed on a dark screen only tells the GUI to
+ * wake it; the whole press is spent here, so it never becomes a tap, double
+ * tap, hold or repeat. Button lock still drops the key as usual. The notice
+ * is a PRESS event on a non-power button. */
+static bool wake_press_consumed_locked(unsigned short code, bool builtin, bool screen_on, uint32_t now) {
+    if (!wake_screen_any_key || !builtin || screen_on || button_locked || code == KEY_POWER ||
+        physical_key_held[KEY_POWER]) return false;
+    queue_button_event_locked(BUTTON_MAPPING_VOLUME_UP, BUTTON_MAPPING_GESTURE_PRESS, 1, now);
+    return true;
+}
+
 static void mapped_button_press_locked(button_mapping_button_t button,
                                        uint32_t now, bool screen_on,
                                        uint32_t native_hold_ms,
@@ -519,9 +543,9 @@ static bool v1_swapped_skip(unsigned short code, bool swap_skip, button_mapping_
 #endif
 
 #if defined(BOARD_TEMPOTEC_V1)
-static void handle_key_event(unsigned short code, int value, bool swap_skip) {
+static void handle_key_event(unsigned short code, int value, bool builtin, bool swap_skip) {
 #else
-static void handle_key_event(unsigned short code, int value) {
+static void handle_key_event(unsigned short code, int value, bool builtin) {
 #endif
     if (code > KEY_MAX) return;
     /* See handle_knob_key_event() for lock ordering. */
@@ -544,6 +568,11 @@ static void handle_key_event(unsigned short code, int value) {
         }
         physical_key_pressed_ms[code] = now;
         apply_due_mapped_holds_locked(now, screen_on);
+        if (wake_press_consumed_locked(code, builtin, screen_on, now)) {
+            physical_key_wake_consumed[code] = true;
+            pthread_mutex_unlock(&state_mutex);
+            return;
+        }
 #if defined(BOARD_TEMPOTEC_V1)
         button_mapping_button_t swapped_skip;
         if (v1_swapped_skip(code, swap_skip, &swapped_skip)) {
@@ -745,6 +774,11 @@ static void handle_key_event(unsigned short code, int value) {
         }
         apply_due_mapped_holds_locked(now, screen_on);
         physical_key_held[code] = false;
+        if (physical_key_wake_consumed[code]) {
+            physical_key_wake_consumed[code] = false;
+            pthread_mutex_unlock(&state_mutex);
+            return;
+        }
 #if defined(BOARD_TEMPOTEC_V1)
         button_mapping_button_t swapped_skip;
         if (v1_swapped_skip(code, swap_skip, &swapped_skip)) {
@@ -803,6 +837,7 @@ enum {
     HW_BUTTONS_MEDIA_OTHER = 0,
     HW_BUTTONS_MEDIA_AVRCP = 1,
     HW_BUTTONS_MEDIA_UNNAMED = 2,
+    HW_BUTTONS_MEDIA_BUILTIN = 3, /* the player's own keys: may wake a dark screen */
 };
 
 /* BlueZ names its uinput node "<accessory> (AVRCP)". These four codes are the
@@ -835,7 +870,7 @@ static void handle_input_event(unsigned short type, unsigned short code, int val
     if (type != EV_KEY) return;
     if (is_knob) {
         if (value == 2) return;
-        handle_knob_key_event(code, value, left_held, right_held);
+        handle_knob_key_event(code, value, media_class == HW_BUTTONS_MEDIA_BUILTIN, left_held, right_held);
         return;
     }
     if (media_class == HW_BUTTONS_MEDIA_AVRCP && avrcp_transport_code(code)) {
@@ -849,9 +884,9 @@ static void handle_input_event(unsigned short type, unsigned short code, int val
     }
     if (value == 2) return;
 #if defined(BOARD_TEMPOTEC_V1)
-    handle_key_event(code, value, swap_skip);
+    handle_key_event(code, value, media_class == HW_BUTTONS_MEDIA_BUILTIN, swap_skip);
 #else
-    handle_key_event(code, value);
+    handle_key_event(code, value, media_class == HW_BUTTONS_MEDIA_BUILTIN);
 #endif
 }
 
@@ -1020,7 +1055,7 @@ static void * hw_buttons_thread_func(void * arg) {
     char paths[HW_BUTTONS_MAX_FDS][64];
     /* Arrow keys mean volume only on the knob, never on an accessory.
      * media_class selects AVRCP transport dispatch per fd. Named built-in
-     * nodes are OTHER without an ioctl. */
+     * nodes are BUILTIN (the in-line remote OTHER) without an ioctl. */
     bool knob[HW_BUTTONS_MAX_FDS] = { false };
     bool knob_left_held[HW_BUTTONS_MAX_FDS] = { false };
     bool knob_right_held[HW_BUTTONS_MAX_FDS] = { false };
@@ -1046,7 +1081,9 @@ static void * hw_buttons_thread_func(void * arg) {
 #if defined(BOARD_TEMPOTEC_V1)
         swap_skip[nfds] = BUTTON_DEVICES[i].swap_skip;
 #endif
-        media_class[nfds] = HW_BUTTONS_MEDIA_OTHER;
+        /* The in-line remote is an accessory: it keeps acting with the screen off. */
+        media_class[nfds] = strcmp(BUTTON_DEVICES[i].name, "earpods_adc") == 0
+                                ? HW_BUTTONS_MEDIA_OTHER : HW_BUTTONS_MEDIA_BUILTIN;
         snprintf(paths[nfds], sizeof(paths[nfds]), "%s", path);
         DBG_LOG("hw_buttons: fd_index=%d -> %s (%s)\n", nfds, path, BUTTON_DEVICES[i].label);
         nfds++;
@@ -1185,6 +1222,12 @@ void hw_buttons_set_volume_lock_screen_off(bool enabled) {
             if (state->held) latch_volume_hold_blocked_locked((button_mapping_button_t) i, state);
         }
     }
+    pthread_mutex_unlock(&state_mutex);
+}
+
+void hw_buttons_set_wake_screen_any_key(bool enabled) {
+    pthread_mutex_lock(&state_mutex);
+    wake_screen_any_key = enabled;
     pthread_mutex_unlock(&state_mutex);
 }
 

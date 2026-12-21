@@ -2,12 +2,14 @@
 /* The Music lists: All Songs, Recently Added, Artists, Albums, Album Artist and Genres, with the album and genre loaders. */
 #include "../../text/i18n/i18n.h"
 #include "gui_library_internal.h"
+#include "../../shell/gui_notifications.h"
 #include "gui_album_header.h"
 #include "gui_album_view.h"
 #include "gui_library.h"
 #include "../../network/subsonic/gui_subsonic.h"
 #include "../../widgets/builders/gui_play_bar.h"
 #include "gui_artist_data.h"
+#include "gui_artist_page.h"
 #include "../../../core/process/worker_thread.h"
 #include "../library_selection_snapshot.h"
 #include "../library_thumbnails.h"
@@ -276,19 +278,33 @@ void gui_library_accent_changed(void) {
     if (recent_bar.obj) gui_play_bar_restyle(recent_bar.obj);
 }
 
-/* Cover key for an album row: by (album artist, album) when the album artist
- * is known, else from the representative song's own tags. */
-void fill_album_cover_key(compact_list_page_row_t * out, const group_row_t * row) {
+static void set_album_cover_key(compact_list_page_row_t * out, const group_row_t * row, const song_row_t * representative) {
     if (row->album_artist[0]) {
         albumart_info_t info = {0};
         snprintf(info.albumartist, sizeof(info.albumartist), "%s", row->album_artist);
         snprintf(info.album, sizeof(info.album), "%s", row->name);
         out->artwork_key = albumart_thumbnail_key(&info);
-    } else {
-        song_row_t representative;
-        if (metadata_db_get_song_by_id(row->first_song_id, &representative))
-            out->artwork_key = song_album_thumbnail_key(&representative);
+    } else if (representative) {
+        out->artwork_key = song_album_thumbnail_key(representative);
     }
+}
+
+/* Cover key for an album row: by (album artist, album) when the album artist
+ * is known, else from the representative song's own tags. */
+void fill_album_cover_key(compact_list_page_row_t * out, const group_row_t * row) {
+    song_row_t representative;
+    bool have = !row->album_artist[0] && metadata_db_get_song_by_id(row->first_song_id, &representative);
+    set_album_cover_key(out, row, have ? &representative : NULL);
+}
+
+/* Albums-list row: subtitle "album artist · year" (year from the representative
+ * song) and cover key, reading that song once. */
+void fill_album_row_details(compact_list_page_row_t * out, const group_row_t * row) {
+    song_row_t representative;
+    bool have = metadata_db_get_song_by_id(row->first_song_id, &representative);
+    gui_artist_page_album_artist_year(out->subtitle, sizeof(out->subtitle), row->album_artist,
+                                      have ? representative.tags.release_year : 0);
+    set_album_cover_key(out, row, have ? &representative : NULL);
 }
 
 /* Unfiltered (NULL filter, "every album in the library") -- uses metadata_
@@ -305,9 +321,8 @@ int albums_fetch_page(void * ctx, int offset, int count, compact_list_page_row_t
     int n = rows ? metadata_db_get_albums_page_sorted(NULL, effective_album_sort(), offset, count, rows) : 0;
     for (int i = 0; i < n; i++) {
         snprintf(out_rows[i].label, sizeof(out_rows[i].label), "%s", rows[i].name);
-        snprintf(out_rows[i].subtitle, sizeof(out_rows[i].subtitle), "%s", rows[i].album_artist);
         out_rows[i].identity = rows[i].first_song_id;
-        fill_album_cover_key(&out_rows[i], &rows[i]);
+        fill_album_row_details(&out_rows[i], &rows[i]);
         snprintf(out_rows[i].trailing_asset, sizeof(out_rows[i].trailing_asset),
                  "%s", "navigation/more.png");
     }
@@ -741,6 +756,75 @@ static void collapse_now_playing_library_return(lv_obj_t * target) {
     }
 }
 
+/* The artist group named `name`, resolved by exact name. */
+static bool resolve_artist_group(const char * name, group_row_t * artist) {
+    int64_t offset = metadata_db_get_group_offset(METADATA_DB_GROUP_ARTIST, name, NULL);
+    if (offset < 0 || offset > INT_MAX ||
+        metadata_db_get_groups_page(METADATA_DB_GROUP_ARTIST, (int) offset, 1, artist) != 1)
+        return false;
+    return tagcache_cmp_ascii(artist->name, name) == 0;
+}
+
+static bool open_artist_by_name(const char * name) {
+    group_row_t artist;
+    if (!name[0] || !resolve_artist_group(name, &artist)) return false;
+    artist_open_song_hint = artist.song_count;
+    show_artist_albums(artist.name, METADATA_DB_GROUP_ARTIST);
+    collapse_now_playing_library_return(artist_albums_screen);
+    return true;
+}
+
+/* A song with several artists: the owner picks which one to open. */
+static lv_obj_t * artist_choice_popup;
+static lv_obj_t * artist_choice_backdrop;
+static char artist_choice_names[TAGCACHE_ARTIST_SPLIT_MAX][TAGCACHE_TAG_MAX];
+static int artist_choice_count;
+
+void artist_choice_close(void) {
+    if (artist_choice_backdrop) gui_popup_backdrop_hide(artist_choice_backdrop);
+    if (artist_choice_popup) lv_obj_delete(artist_choice_popup);
+    if (artist_choice_backdrop) lv_obj_delete(artist_choice_backdrop);
+    artist_choice_popup = NULL;
+    artist_choice_backdrop = NULL;
+}
+
+static void artist_choice_backdrop_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) artist_choice_close();
+}
+
+static void artist_choice_action_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    int index = (int)(intptr_t) lv_event_get_user_data(e);
+    artist_choice_close();
+    if (index < 0 || index >= artist_choice_count) return;
+    if (library_rescan_active || gui_library_navigation_blocked() ||
+        !open_artist_by_name(artist_choice_names[index]))
+        show_info_toast(TR("Artist unavailable"));
+}
+
+/* Opens the song's artist, or a chooser when several of its artists exist as groups. */
+static bool open_now_playing_artist(const char * raw_artist) {
+    char names[TAGCACHE_ARTIST_SPLIT_MAX][TAGCACHE_TAG_MAX];
+    int found = tagcache_artist_names(raw_artist, names, TAGCACHE_ARTIST_SPLIT_MAX);
+    int count = 0;
+    group_row_t group;
+    for (int i = 0; i < found; i++)
+        if (resolve_artist_group(names[i], &group))
+            memcpy(artist_choice_names[count++], names[i], sizeof(artist_choice_names[0]));
+    if (count == 0) return false;
+    if (count == 1) return open_artist_by_name(artist_choice_names[0]);
+    artist_choice_close();
+    artist_choice_count = count;
+    menu_popup_row_t rows[TAGCACHE_ARTIST_SPLIT_MAX + 1];
+    for (int i = 0; i < count; i++)
+        rows[i] = (menu_popup_row_t){ artist_choice_names[i], artist_choice_action_cb, false, false, (void *)(intptr_t) i };
+    rows[count] = (menu_popup_row_t){ TR("Cancel"), artist_choice_action_cb, false, true, (void *)(intptr_t) -1 };
+    artist_choice_popup = build_menu_popup(rows, count + 1, artist_choice_backdrop_cb, &artist_choice_backdrop);
+    gui_popup_backdrop_show(artist_choice_backdrop);
+    lv_obj_remove_flag(artist_choice_popup, LV_OBJ_FLAG_HIDDEN);
+    return true;
+}
+
 bool gui_library_open_now_playing_group(const char * path, bool album) {
     if (path && (!strncasecmp(path, "http://", 7) || !strncasecmp(path, "https://", 8)))
         return gui_subsonic_open_song_group(path, album);
@@ -754,23 +838,7 @@ bool gui_library_open_now_playing_group(const char * path, bool album) {
     song_row_t song;
     if (!metadata_db_get_song_by_path(path, &song)) return false;
 
-    if (!album) {
-        if (!song.tags.artist[0]) return false;
-        char artist_name[TAGCACHE_TAG_MAX];
-        tagcache_artist_primary(song.tags.artist, artist_name, sizeof(artist_name));
-        if (!artist_name[0]) return false;
-        int64_t offset = metadata_db_get_group_offset(METADATA_DB_GROUP_ARTIST,
-                                                       artist_name, NULL);
-        group_row_t artist;
-        if (offset < 0 || offset > INT_MAX ||
-            metadata_db_get_groups_page(METADATA_DB_GROUP_ARTIST, (int) offset, 1, &artist) != 1)
-            return false;
-        if (tagcache_cmp_ascii(artist.name, artist_name) != 0) return false;
-        artist_open_song_hint = artist.song_count;
-        show_artist_albums(artist.name, METADATA_DB_GROUP_ARTIST);
-        collapse_now_playing_library_return(artist_albums_screen);
-        return true;
-    }
+    if (!album) return open_now_playing_artist(song.tags.artist);
 
     if (!song.tags.album[0]) return false;
     /* The scanner normalizes missing ALBUMARTIST to ARTIST; keep that same
@@ -1360,9 +1428,8 @@ static metadata_db_group_kind_t genre_view_group_kind(int view) {
 /* Same row content as Music -> Albums and Music -> Artists. */
 static void fill_genre_album_row(compact_list_page_row_t * out, const group_row_t * row) {
     snprintf(out->label, sizeof(out->label), "%s", row->name);
-    snprintf(out->subtitle, sizeof(out->subtitle), "%s", row->album_artist);
     out->identity = row->first_song_id;
-    fill_album_cover_key(out, row);
+    fill_album_row_details(out, row);
 }
 
 static void fill_genre_artist_row(compact_list_page_row_t * out, const group_row_t * row) {

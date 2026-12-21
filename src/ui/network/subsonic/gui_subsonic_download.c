@@ -42,7 +42,7 @@ typedef struct {
     char ** album_ids; /* Mode B: our own copies, the album rows may be freed under us */
     int album_to_expand_count;
     char playlist_name[128]; 
-    char download_subfolder[SETTINGS_SUBSONIC_DOWNLOAD_SUBFOLDER_MAX];
+    char download_subfolder[SETTINGS_SUBFOLDER_MAX];
     int download_layout;
 } subsonic_library_download_request_t;
 #define PLAYLISTS_DIR MUSIC_ROOT_DIR "/Playlists"
@@ -182,8 +182,8 @@ static bool subsonic_enter_directory(int * dirfd, char * path, size_t path_size,
 }
 
 static int subsonic_open_subfolder(const char * subfolder, char * out, size_t out_size) {
-    char checked_subfolder[SETTINGS_SUBSONIC_DOWNLOAD_SUBFOLDER_MAX];
-    if (!settings_validate_subsonic_download_subfolder(subfolder, checked_subfolder,
+    char checked_subfolder[SETTINGS_SUBFOLDER_MAX];
+    if (!settings_validate_subfolder(subfolder, checked_subfolder,
                                                        sizeof(checked_subfolder))) return -1;
     int dirfd = open(MUSIC_ROOT_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dirfd < 0) return -1;
@@ -655,7 +655,7 @@ static subsonic_library_download_request_t * subsonic_library_request_new(
     req->song_count = song_count;
     req->album_ids = album_ids;
     req->album_to_expand_count = album_to_expand_count;
-    if (!settings_validate_subsonic_download_subfolder(current_settings.subsonic_download_subfolder,
+    if (!settings_validate_subfolder(current_settings.subsonic_download_subfolder,
             req->download_subfolder, sizeof(req->download_subfolder))) {
         subsonic_library_request_free(req);
         show_error_toast(TR("Invalid download folder"));

@@ -535,3 +535,9 @@ void gui_artist_page_album_subtitle(char * sub, size_t room, int year, int track
         snprintf(sub + len, room - len, TR_N("%d track", "%d tracks", tracks), tracks);
     }
 }
+
+/* Album-list subtitle: "Artist · 1999"; either part alone when the other is unknown. */
+void gui_artist_page_album_artist_year(char * sub, size_t room, const char * artist, int year) {
+    if (year > 0) snprintf(sub, room, "%s%s%d", artist, artist[0] ? " \xC2\xB7 " : "", year);
+    else snprintf(sub, room, "%s", artist);
+}

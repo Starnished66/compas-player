@@ -106,11 +106,14 @@ struct file_browser {
     lv_timer_t * index_poll_timer;
     char root_dir[PATH_MAX];
     char current_dir[PATH_MAX];
-    /* Storage list (options.storage_roots): home_dir is the SD card root the
-     * browser was created with; root_dir is the storage being browsed. While
-     * roots_view is set the top level is the list of storages and current_dir
-     * is empty. */
+    /* Storage list (options.storage_roots): sd_dir is the SD card root the
+     * browser was created with; home_dir (with home_label) is where the SD card
+     * opens, the SD root or the options.home_subdir folder; root_dir is the
+     * storage being browsed. While roots_view is set the top level is the list
+     * of storages and current_dir is empty. */
+    char sd_dir[PATH_MAX];
     char home_dir[PATH_MAX];
+    char home_label[USB_DRIVE_LABEL_BYTES];
     char root_label[USB_DRIVE_LABEL_BYTES];
     bool roots_view;
     unsigned list_flags;
@@ -966,7 +969,7 @@ static void fill_storage_entries(file_browser_t * fb) {
 
 /* The repair unmounts the card: no listing may hold a directory fd on it. */
 static bool listing_blocked_by_repair(const file_browser_t * fb) {
-    return !fb->roots_view && sd_repair_in_progress() && file_op_path_in_root(fb->current_dir, fb->home_dir);
+    return !fb->roots_view && sd_repair_in_progress() && file_op_path_in_root(fb->current_dir, fb->sd_dir);
 }
 
 static void scan_current_dir(file_browser_t * fb) {
@@ -1161,8 +1164,31 @@ static void set_root_dir(file_browser_t * fb, const char * path, const char * la
     snprintf(fb->root_label, sizeof(fb->root_label), "%s", label);
 }
 
+/* The SD card opens at home_dir: the SD root unless options.home_subdir names
+ * a folder that exists, so a removed card or deleted folder falls back to the
+ * SD root while the setting stays. */
+static void resolve_home(file_browser_t * fb) {
+    snprintf(fb->home_dir, sizeof(fb->home_dir), "%s", fb->sd_dir);
+    snprintf(fb->home_label, sizeof(fb->home_label), "SD");
+    const char * sub = fb->callbacks.home_subdir ? fb->callbacks.home_subdir() : NULL;
+    if (!sub || !*sub) return;
+    char path[PATH_MAX];
+    struct stat st;
+    if (snprintf(path, sizeof(path), "%s/%s", fb->sd_dir, sub) >= (int)sizeof(path) ||
+        stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+    const char * name = strrchr(sub, '/');
+    name = name ? name + 1 : sub;
+    utf8_truncate_safe_bounded(fb->home_label, sizeof(fb->home_label), name, strlen(name));
+    memcpy(fb->home_dir, path, strlen(path) + 1);
+}
+
+static void enter_home(file_browser_t * fb) {
+    set_root_dir(fb, fb->home_dir, fb->home_label);
+}
+
 static void enter_storage(file_browser_t * fb, const storage_root_t * root) {
-    set_root_dir(fb, root->path, root->removable ? storage_root_name(root, "", TR("USB storage")) : "SD");
+    if (root->removable) set_root_dir(fb, root->path, storage_root_name(root, "", TR("USB storage")));
+    else enter_home(fb);
 }
 
 static void show_listing_from_top(file_browser_t * fb) {
@@ -1182,7 +1208,8 @@ static void show_storage_list(file_browser_t * fb) {
 /* Back to where a fresh browser starts: the storage list while a drive is
  * mounted, otherwise the SD card. */
 static void reset_to_home(file_browser_t * fb) {
-    set_root_dir(fb, fb->home_dir, "SD");
+    resolve_home(fb);
+    enter_home(fb);
     if (storage_list_wanted(fb)) {
         show_storage_list(fb);
         return;
@@ -1924,8 +1951,9 @@ file_browser_t * file_browser_create(lv_obj_t * parent, const char * root,
     fb->callbacks = *options;
     fb->list_flags = ((options->on_cue_select || options->on_pick_file) ? LIST_CUE : 0u) |
                      ((options->on_open_other || options->on_pick_file) ? LIST_ALL_FILES : 0u);
-    snprintf(fb->home_dir, sizeof(fb->home_dir), "%s", root);
-    set_root_dir(fb, root, "SD");
+    snprintf(fb->sd_dir, sizeof(fb->sd_dir), "%s", root);
+    resolve_home(fb);
+    enter_home(fb);
     if (storage_list_wanted(fb)) {
         fb->roots_view = true;
         notify_storage_list(fb);
@@ -1952,13 +1980,27 @@ void file_browser_reset_to_root(void) {
     for (file_browser_t * fb = browsers; fb; fb = fb->next) reset_to_home(fb);
 }
 
+/* The Files root setting changed: reopen every browser that follows it at its new home. */
+void file_browser_home_changed(void) {
+    for (file_browser_t * fb = browsers; fb; fb = fb->next) {
+        if (!fb->callbacks.home_subdir) continue;
+        resolve_home(fb);
+        enter_home(fb);
+        show_listing_from_top(fb);
+    }
+}
+
+const char * file_browser_home_dir(const file_browser_t * fb) {
+    return fb->home_dir;
+}
+
 /* The card is gone or about to be unmounted: close every listing handle on it
  * (also for browsers whose screen is not showing) and list nothing until the
  * next reset or navigation, so no new handle is opened on the dying mount. */
 void file_browser_release_storage(void) {
     for (file_browser_t * fb = browsers; fb; fb = fb->next) {
         if (storage_list_wanted(fb)) { reset_to_home(fb); continue; }
-        set_root_dir(fb, fb->home_dir, "SD");
+        enter_home(fb);
 
         fb->position_depth = fb->position_overflow = 0;
         fb->restore_pending = false;

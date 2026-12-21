@@ -23,8 +23,10 @@ void gui_folder_actions_build_menu(void);
 /* Explicit origin for callers outside Music; borrowed until screen unload. */
 void gui_folder_actions_open_menu_for_screen(const char *path, lv_obj_t *caller);
 void gui_folder_actions_open_menu(const char *path);
-/* Opens the folder menu with an optional Select row when on_select is non-NULL. */
-void gui_folder_actions_open_menu_with_select(const char *path, void (*on_select)(void));
+/* Opens the folder menu with an optional Select row when on_select is non-NULL
+ * and an optional Set as Files root row when on_set_root is non-NULL. */
+void gui_folder_actions_open_menu_with_hooks(const char *path, void (*on_select)(void),
+                                             void (*on_set_root)(void));
 void gui_folder_actions_menu_screen_unloaded_cb(lv_event_t *event);
 void gui_folder_actions_invalidate_storage_targets(void);
 void gui_folder_actions_cancel(void);

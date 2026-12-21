@@ -267,6 +267,7 @@ static void apply_boot_settings(void) {
     db_log_set_enabled(current_settings.db_logging_enabled);
     hw_buttons_set_screenshot_combo_enabled(current_settings.screenshot_combo_enabled);
     hw_buttons_set_volume_lock_screen_off(current_settings.volume_lock_screen_off);
+    hw_buttons_set_wake_screen_any_key(current_settings.wake_screen_any_key);
     player_seek_input_set_hw_step_seconds(current_settings.hw_seek_step_seconds);
     gui_buttons_init();
     gui_apply_button_bindings();

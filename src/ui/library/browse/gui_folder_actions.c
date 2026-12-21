@@ -65,13 +65,14 @@ static lv_obj_t * file_folder_menu_popup;
 static lv_obj_t * file_folder_menu_backdrop;
 static char file_folder_menu_path[PATH_MAX];
 static void (*file_folder_select_action)(void);
+static void (*file_folder_set_root_action)(void);
 static file_folder_job_t * file_folder_job;
 static lv_timer_t * file_folder_job_timer;
 static gui_folder_storage_invalidated_cb_t storage_invalidated_cb;
 static gui_folder_open_picker_cb_t open_picker_cb;
 static bool file_folder_job_storage_invalidated(void);
 static void file_folder_add_playlist_cb(lv_event_t * e);
-static void file_folder_select_cb(lv_event_t * e);
+static void file_folder_hook_cb(lv_event_t * e);
 static bool file_folder_job_start(gui_folder_action_t action, const char * source_dir,
                                   char ** song_paths, int song_path_count,
                                   const char * destination, const char * playlist_name,
@@ -138,6 +139,7 @@ static lv_obj_t * menu_caller;
 
 static void hide_file_folder_menu(void) {
     file_folder_select_action = NULL;
+    file_folder_set_root_action = NULL;
     if (file_folder_menu_backdrop) gui_popup_backdrop_hide(file_folder_menu_backdrop);
 }
 
@@ -239,6 +241,14 @@ static void file_folder_menu_backdrop_cb(lv_event_t * e) {
 }
 
 #define FILE_FOLDER_MENU_SELECT_ROW 4u
+#define FILE_FOLDER_MENU_SET_ROOT_ROW 5u
+
+static void file_folder_show_row(unsigned index, bool shown) {
+    lv_obj_t * row = build_menu_popup_row(file_folder_menu_popup, index);
+    if (!row) return;
+    if (shown) lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+}
 
 void gui_folder_actions_build_menu(void) {
     const menu_popup_row_t rows[] = {
@@ -246,14 +256,15 @@ void gui_folder_actions_build_menu(void) {
         { TR("Play all (shuffle)"), file_folder_run_menu_job_cb, false, false, (void *)(intptr_t)GUI_FOLDER_ACTION_PLAY_SHUFFLE },
         { TR("Add to queue"), file_folder_run_menu_job_cb, false, false, (void *)(intptr_t)GUI_FOLDER_ACTION_QUEUE },
         { TR("Add to playlist"), file_folder_add_playlist_cb, false, false, NULL },
-        { TR("Select"), file_folder_select_cb, false, false, NULL },
+        { TR("Select"), file_folder_hook_cb, false, false, &file_folder_select_action },
+        { TR("Set as Files root"), file_folder_hook_cb, false, false, &file_folder_set_root_action },
         { TR("Cancel"), file_folder_menu_backdrop_cb, false, true, NULL },
     };
     file_folder_menu_popup = build_menu_popup(rows, (int)(sizeof(rows) / sizeof(rows[0])),
                                               file_folder_menu_backdrop_cb,
                                               &file_folder_menu_backdrop);
-    lv_obj_t * select_row = build_menu_popup_row(file_folder_menu_popup, FILE_FOLDER_MENU_SELECT_ROW);
-    if (select_row) lv_obj_add_flag(select_row, LV_OBJ_FLAG_HIDDEN);
+    file_folder_show_row(FILE_FOLDER_MENU_SELECT_ROW, false);
+    file_folder_show_row(FILE_FOLDER_MENU_SET_ROOT_ROW, false);
 }
 
 static void file_folder_add_playlist_cb(lv_event_t * e) {
@@ -262,9 +273,10 @@ static void file_folder_add_playlist_cb(lv_event_t * e) {
     if (open_picker_cb) open_picker_cb(file_folder_menu_path);
 }
 
-static void file_folder_select_cb(lv_event_t * e) {
+/* Select and Set as Files root: run the hook the opener registered. */
+static void file_folder_hook_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    void (*action)(void) = file_folder_select_action;
+    void (*action)(void) = *(void (**)(void))lv_event_get_user_data(e);
     hide_file_folder_menu();
     if (action) action();
 }
@@ -481,16 +493,15 @@ void gui_folder_actions_init(gui_folder_storage_invalidated_cb_t storage_invalid
     open_picker_cb = open_picker;
 }
 
-void gui_folder_actions_open_menu_with_select(const char *path, void (*on_select)(void)) {
+void gui_folder_actions_open_menu_with_hooks(const char *path, void (*on_select)(void),
+                                             void (*on_set_root)(void)) {
     menu_caller = lv_screen_active();
     file_folder_select_action = on_select;
+    file_folder_set_root_action = on_set_root;
     snprintf(file_folder_menu_path, sizeof(file_folder_menu_path), "%s", path ? path : "");
     if (!file_folder_menu_popup || !file_folder_menu_backdrop) return;
-    lv_obj_t * select_row = build_menu_popup_row(file_folder_menu_popup, FILE_FOLDER_MENU_SELECT_ROW);
-    if (select_row) {
-        if (on_select) lv_obj_remove_flag(select_row, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(select_row, LV_OBJ_FLAG_HIDDEN);
-    }
+    file_folder_show_row(FILE_FOLDER_MENU_SELECT_ROW, on_select != NULL);
+    file_folder_show_row(FILE_FOLDER_MENU_SET_ROOT_ROW, on_set_root != NULL);
     lv_obj_t * first = build_menu_popup_row(file_folder_menu_popup, 0);
     if (first) lv_obj_scroll_to_y(lv_obj_get_parent(first), 0, LV_ANIM_OFF);
     gui_popup_backdrop_show(file_folder_menu_backdrop);
@@ -498,7 +509,7 @@ void gui_folder_actions_open_menu_with_select(const char *path, void (*on_select
 }
 
 void gui_folder_actions_open_menu(const char *path) {
-    gui_folder_actions_open_menu_with_select(path, NULL);
+    gui_folder_actions_open_menu_with_hooks(path, NULL, NULL);
 }
 
 void gui_folder_actions_open_menu_for_screen(const char *path, lv_obj_t *caller) {
@@ -557,8 +568,7 @@ void gui_folder_actions_stop_work(void) {
 }
 
 void gui_folder_actions_teardown(void) {
-    file_folder_select_action = NULL;
-    if (file_folder_menu_backdrop) gui_popup_backdrop_hide(file_folder_menu_backdrop);
+    hide_file_folder_menu();
     if (file_folder_menu_popup) { lv_obj_delete(file_folder_menu_popup); file_folder_menu_popup = NULL; }
     if (file_folder_menu_backdrop) { lv_obj_delete(file_folder_menu_backdrop); file_folder_menu_backdrop = NULL; }
     file_folder_menu_path[0] = '\0';

@@ -98,9 +98,8 @@ int albums_rating_fetch_page(void *ctx, int offset, int count, compact_list_page
         if (rows[i].is_section_header) continue;
         if (j >= albums) break;
         snprintf(rows[i].label, sizeof(rows[i].label), "%s", groups[j].name);
-        snprintf(rows[i].subtitle, sizeof(rows[i].subtitle), "%s", groups[j].album_artist);
         rows[i].identity = groups[j].first_song_id;
-        fill_album_cover_key(&rows[i], &groups[j]);
+        fill_album_row_details(&rows[i], &groups[j]);
         snprintf(rows[i].trailing_asset, sizeof(rows[i].trailing_asset), "%s", "navigation/more.png");
         j++;
     }

@@ -32,7 +32,7 @@ extern const int IDLE_SHUTDOWN_STEPS[];
 extern const int SLEEP_TIMER_STEPS[];
 #define SLEEP_TIMER_STEP_COUNT 10
 #define SETTINGS_SUBSONIC_SAVED_MAX 16
-#define SETTINGS_SUBSONIC_DOWNLOAD_SUBFOLDER_MAX 256
+#define SETTINGS_SUBFOLDER_MAX 256
 #define REMOTE_CONTROL_PIN_MAX_LENGTH 12
 #define SETTINGS_SETUP_PLUGIN_MAX 32
 #define SETTINGS_SETUP_PLUGIN_ID_MAX 64
@@ -114,6 +114,7 @@ typedef struct {
      * assigned to another button. Remapped non-volume actions remain available.
      * Defaults off to preserve existing hardware behavior. */
     bool volume_lock_screen_off;
+    bool wake_screen_any_key; /* Settings -> Buttons: a built-in key wakes a dark screen (the press is spent). Off by default. */
     int hw_seek_step_seconds; /* 1..30 s per hardware-button seek step. */
 
     uint32_t accent_color;     /* packed 0xRRGGBB, applied to sliders/switches app-wide */
@@ -180,8 +181,9 @@ typedef struct {
     char subsonic_password[128];
     bool subsonic_verify_tls;    /* false = accept self-signed certs for this server (opt-in, see http_client.h) */
     int subsonic_stream_quality; /* 0 Original, 1 Low (96), 2 Medium (192), 3 High (320 kbps). */
-    char subsonic_download_subfolder[SETTINGS_SUBSONIC_DOWNLOAD_SUBFOLDER_MAX]; /* relative to SD root; empty means SD root */
+    char subsonic_download_subfolder[SETTINGS_SUBFOLDER_MAX]; /* relative to SD root; empty means SD root */
     int subsonic_download_layout; /* 0 Album Artist/Album, 1 Album Artist - Album. */
+    char files_root[SETTINGS_SUBFOLDER_MAX]; /* Music > Files top folder, relative to SD root; empty means SD root */
 
     /* Saved Subsonic server profiles (the "Saved servers" list). Tagcache
      * cannot store these. The live list is the /usr/data sidecar
@@ -539,9 +541,9 @@ typedef struct {
     bool setup_scan_music;
 } player_settings_t;
 
-/* Validate a relative Subsonic download folder. Empty is a valid setting;
+/* Validate a folder path relative to the SD root (Subsonic downloads, Files root). Empty is a valid setting;
  * rejected values never alter out. */
-bool settings_validate_subsonic_download_subfolder(const char *value, char *out, size_t out_size);
+bool settings_validate_subfolder(const char *value, char *out, size_t out_size);
 
 /* Loads settings from disk into *out. If the settings file doesn't exist or
  * can't be parsed, *out is populated with sensible defaults (volume 1.0, no

@@ -64,6 +64,7 @@ typedef struct {
     void (*on_new_folder)(void);                     /* optional empty-folder action */
     bool storage_roots;                             /* top level lists the SD card and USB drives while a drive is mounted */
     void (*on_storage_list)(bool showing);          /* optional: the storage list appeared or went away */
+    const char * (*home_subdir)(void);              /* optional: folder under the SD root where the SD card opens; NULL or empty is the SD root */
 } file_browser_options_t;
 
 /* Builds a file browser (current-path label + scrollable list) as a child of
@@ -87,6 +88,10 @@ void file_browser_release_storage(void);
  * list of storages, or fall back to the SD card when the drive they were in
  * is gone. */
 void file_browser_storage_changed(void);
+/* The home_subdir folder changed: browsers with one open the SD card there again. */
+void file_browser_home_changed(void);
+/* Where the SD card opens in this browser (the SD root or its home_subdir folder). */
+const char * file_browser_home_dir(const file_browser_t * browser);
 /* True while the browser shows the list of storages rather than a folder. */
 bool file_browser_at_storage_list(const file_browser_t * browser);
 

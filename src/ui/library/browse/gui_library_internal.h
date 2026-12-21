@@ -169,6 +169,7 @@ extern lv_obj_t * group_songs_list;
 extern lv_obj_t * group_songs_screen;
 extern lv_obj_t * group_songs_search_list;
 void gui_library_group_songs_list_changed(void);
+void artist_choice_close(void);
 extern char * group_songs_source_title;
 extern lv_obj_t * group_songs_title_label;
 void invalidate_library_views_after_publication(library_rescan_mode_t completed_mode,
@@ -242,6 +243,7 @@ void populate_artist_albums_view(const char * name, metadata_db_group_kind_t kin
 
 /* gui_library_browse.c */
 void fill_album_cover_key(compact_list_page_row_t * out, const group_row_t * row);
+void fill_album_row_details(compact_list_page_row_t * out, const group_row_t * row);
 int album_artists_fetch_page(void * ctx, int offset, int count, compact_list_page_row_t out_rows[]);
 void album_load_bump_generation(void);
 extern uint64_t album_load_generation;

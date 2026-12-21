@@ -426,6 +426,26 @@ static void files_open_selection_menu(void) {
     gui_popup_show(&files_menu_popup);
 }
 
+static const char * files_home_subdir(void) {
+    return current_settings.files_root;
+}
+
+/* Makes the current folder the top of the Files browser. */
+static void files_set_root(void) {
+    if (!music_files_browser) return;
+    const char * current = file_browser_current_dir(music_files_browser);
+    if (!file_op_path_in_root(current, MUSIC_ROOT_DIR)) return;
+    const char * relative = current + strlen(MUSIC_ROOT_DIR);
+    if (*relative == '/') relative++;
+    if (!settings_validate_subfolder(relative, current_settings.files_root,
+                                     sizeof(current_settings.files_root))) {
+        show_error_toast(TR("Cannot use this folder"));
+        return;
+    }
+    settings_save_async(&current_settings);
+    file_browser_home_changed();
+}
+
 static void files_current_folder_options_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED || !music_files_browser ||
         file_browser_at_storage_list(music_files_browser)) return;
@@ -433,8 +453,11 @@ static void files_current_folder_options_cb(lv_event_t * e) {
         files_open_selection_menu();
         return;
     }
-    gui_folder_actions_open_menu_with_select(file_browser_current_dir(music_files_browser),
-                                             files_start_selection);
+    const char * current = file_browser_current_dir(music_files_browser);
+    const bool under_sd = file_op_path_in_root(current, MUSIC_ROOT_DIR);
+    const bool is_home = strcmp(current, file_browser_home_dir(music_files_browser)) == 0;
+    gui_folder_actions_open_menu_with_hooks(current, files_start_selection,
+                                            under_sd && !is_home ? files_set_root : NULL);
 }
 
 static void files_screen_unloaded_cb(lv_event_t * e) {
@@ -523,6 +546,7 @@ static lv_obj_t * build_files_screen(void) {
         .select_songs_only = true,
         .storage_roots = true,
         .on_storage_list = files_storage_list_cb,
+        .home_subdir = files_home_subdir,
     };
     music_files_browser = file_browser_create(scr, MUSIC_ROOT_DIR, &options);
 
@@ -1681,6 +1705,7 @@ static void teardown_rating_lists(void) {
 }
 
 void gui_library_teardown(void) {
+    artist_choice_close();
     favorite_albums_teardown();
     pthread_mutex_lock(&now_playing_lookup_mutex);
     library_ui_live = false;

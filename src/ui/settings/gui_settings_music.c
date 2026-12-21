@@ -6,6 +6,7 @@
 #include "controls/gui_volume_settings.h"
 #include "../text/i18n/i18n.h"
 #include "../../hardware/input/hw_buttons.h"
+#include "../../library/browser/files/file_browser.h"
 #include "../widgets/builders/screen_builders.h"
 #include "../../core/device/device_info.h"
 #include "../../core/persistence/storage_paths.h"
@@ -146,6 +147,7 @@ void music_profiles_menu_cb(lv_event_t * e) {
 }
 
 static void volume_lock_switch_event_cb(lv_event_t * e);
+static void wake_any_key_switch_event_cb(lv_event_t * e);
 
 static lv_obj_t * build_music_playback_screen(void) {
     lv_obj_t * list;
@@ -184,14 +186,15 @@ static lv_obj_t * build_buttons_screen(void) {
     lv_obj_t * scr = build_subsonic_list_screen(TR("Buttons"), NULL, &list);
     lv_obj_t * button_row = NULL;
     lv_obj_t * volume_lock_row = NULL;
-    pill_list_item_t controls[3 + PLUGIN_MAX_MUSIC_CONTROLS_LIST_ITEMS] = {
+    pill_list_item_t controls[4 + PLUGIN_MAX_MUSIC_CONTROLS_LIST_ITEMS] = {
         { TR("Button mapping"), PILL_ACCESSORY_CHEVRON, false, gui_button_mapping_row_cb },
         { TR("Volume lock (screen off)"), PILL_ACCESSORY_TOGGLE, current_settings.volume_lock_screen_off, NULL, volume_lock_switch_event_cb },
+        { TR("Wake screen with any key"), PILL_ACCESSORY_TOGGLE, current_settings.wake_screen_any_key, NULL, wake_any_key_switch_event_cb },
         { TR("In-line remote"), PILL_ACCESSORY_TOGGLE, current_settings.inline_remote_enabled, NULL, inline_remote_switch_event_cb },
     };
     controls[0].out_row = &button_row;
     controls[1].out_row = &volume_lock_row;
-    int count = append_plugin_list_rows(controls, 3, PLUGIN_MAX_MUSIC_CONTROLS_LIST_ITEMS,
+    int count = append_plugin_list_rows(controls, 4, PLUGIN_MAX_MUSIC_CONTROLS_LIST_ITEMS,
         plugin_manager_get_music_controls_list_item_count, plugin_manager_get_music_controls_list_item_label,
         plugin_manager_get_music_controls_list_item_options, plugin_music_controls_list_item_click_cb);
     add_pill_list_rows(list, controls, count);
@@ -525,6 +528,13 @@ static void volume_lock_switch_event_cb(lv_event_t * e) {
     hw_buttons_set_volume_lock_screen_off(current_settings.volume_lock_screen_off);
 }
 
+static void wake_any_key_switch_event_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
+    current_settings.wake_screen_any_key = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    settings_save_async(&current_settings);
+    hw_buttons_set_wake_screen_any_key(current_settings.wake_screen_any_key);
+}
+
 static void refresh_all_metadata_row_cb(lv_event_t * e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_library_refresh_all_metadata_prompt();
 }
@@ -669,8 +679,33 @@ static void join_albums_switch_event_cb(lv_event_t * e) {
     show_library_refresh_all_metadata_prompt();
 }
 
+static lv_obj_t * files_root_summary;
+static gui_popup_t files_root_reset_popup;
+
+static void files_root_summary_refresh(lv_event_t * e) {
+    (void) e;
+    if (files_root_summary)
+        lv_label_set_text(files_root_summary, current_settings.files_root[0] ? current_settings.files_root : TR("SD card"));
+}
+
+static void files_root_reset_confirm_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    gui_popup_hide(&files_root_reset_popup);
+    current_settings.files_root[0] = '\0';
+    settings_save_async(&current_settings);
+    file_browser_home_changed();
+    files_root_summary_refresh(NULL);
+}
+
+static void files_root_row_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED || !current_settings.files_root[0]) return;
+    gui_popup_confirm(&files_root_reset_popup, TR("Reset Files root?"),
+                      TR("Files opens at the SD card again."), TR("Reset"), files_root_reset_confirm_cb);
+}
+
 static lv_obj_t * build_library_category_screen(void) {
-    pill_list_item_t items[5 + PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS];
+    pill_list_item_t items[6 + PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS];
+    lv_obj_t * files_root_row = NULL;
     items[0] = (pill_list_item_t){ .label = TR("Update music database"),
         .accessory = PILL_ACCESSORY_CHEVRON, .on_click = update_music_database_row_cb };
     items[1] = (pill_list_item_t){ .label = TR("Refresh all metadata"),
@@ -682,13 +717,18 @@ static lv_obj_t * build_library_category_screen(void) {
     items[4] = (pill_list_item_t){ .label = TR("Join albums without album artist"),
         .accessory = PILL_ACCESSORY_TOGGLE, .toggle_initial_state = current_settings.join_albums,
         .on_toggle_change = join_albums_switch_event_cb };
-    int count = append_plugin_list_rows(items, 5, PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS,
+    items[5] = (pill_list_item_t){ .label = TR("Files root"), .accessory = PILL_ACCESSORY_CHEVRON,
+        .on_click = files_root_row_cb, .out_row = &files_root_row };
+    int count = append_plugin_list_rows(items, 6, PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS,
         plugin_manager_get_music_library_list_item_count,
         plugin_manager_get_music_library_list_item_label,
         plugin_manager_get_music_library_list_item_options,
         plugin_music_library_list_item_click_cb);
     lv_obj_t * scr = build_pill_list_screen(TR("Library"), generic_back_cb, items, count,
         gui_theme_accent_style(), GUI_ROW_GAP, 100);
+    files_root_summary = add_pill_summary_label(files_root_row);
+    files_root_summary_refresh(NULL);
+    lv_obj_add_event_cb(scr, files_root_summary_refresh, LV_EVENT_SCREEN_LOADED, NULL);
     finalize_screen_navigation(scr);
     return scr;
 }
@@ -709,6 +749,8 @@ void settings_music_build_screens(void) {
 void settings_music_teardown_screens(void) {
     gui_play_through_deinit();
     delete_screen(&settings_library_screen);
+    files_root_summary = NULL;
+    gui_popup_teardown(&files_root_reset_popup);
     delete_screen(&settings_sorting_screen);
     memset(settings_sorting_options, 0, sizeof(settings_sorting_options));
     delete_screen(&settings_eq_profiles_menu_screen);

@@ -57,6 +57,12 @@ void hw_buttons_set_screenshot_combo_enabled(bool enabled);
  * volume actions, and never resumes a blocked hold after wake. */
 void hw_buttons_set_volume_lock_screen_off(bool enabled);
 
+/* Wake screen with any key: with the screen off, a press of a built-in key
+ * (not Power, not an in-line remote, external or Bluetooth key) wakes it and
+ * the whole press is spent. The reader tells the GUI with a
+ * BUTTON_MAPPING_GESTURE_PRESS event on a non-power button. */
+void hw_buttons_set_wake_screen_any_key(bool enabled);
+
 /* Arm the native Power + Volume Up button-lock chord. Recognition and
  * enforcement live in this reader: Lua only enables the chord. The locked
  * flag is transient and starts unlocked. Disabling the chord (plugin unload

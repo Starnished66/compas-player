@@ -106,6 +106,7 @@ static const pfield_t plain_fields[] = {
     PF("resume_mode", PF_INT, resume_mode),
     PF("play_pause_button_mode", PF_INT, play_pause_button_mode),
     PF("volume_lock_screen_off", PF_BOOL, volume_lock_screen_off),
+    PF("wake_screen_any_key", PF_BOOL, wake_screen_any_key),
     PF("hw_seek_step_seconds", PF_INT, hw_seek_step_seconds),
     PF("accent_dynamic", PF_BOOL, accent_dynamic),
     PF("lyrics_accent_dynamic", PF_BOOL, lyrics_accent_dynamic),
@@ -327,13 +328,13 @@ const int SCREEN_DIM_DELAY_STEPS[SCREEN_DIM_DELAY_STEP_COUNT] = { 5, 10, 15, 30,
 const int IDLE_SHUTDOWN_STEPS[IDLE_SHUTDOWN_STEP_COUNT] = { 10, 15, 30, 60, 120 };
 const int SLEEP_TIMER_STEPS[SLEEP_TIMER_STEP_COUNT] = { 5, 10, 15, 20, 30, 45, 60, 90, 120, 180 };
 
-bool settings_validate_subsonic_download_subfolder(const char *value, char *out, size_t out_size) {
+bool settings_validate_subfolder(const char *value, char *out, size_t out_size) {
     if (!value || !out || out_size == 0) return false;
     size_t length = strlen(value);
     if (length >= out_size) return false;
     if (length == 0) { out[0] = '\0'; return true; }
 
-    char valid_utf8[SETTINGS_SUBSONIC_DOWNLOAD_SUBFOLDER_MAX];
+    char valid_utf8[SETTINGS_SUBFOLDER_MAX];
     utf8_truncate_safe_bounded(valid_utf8, sizeof(valid_utf8), value, length);
     if (strcmp(valid_utf8, value) != 0) return false;
 
@@ -450,6 +451,7 @@ static void set_defaults(player_settings_t * out) {
         out->button_bindings[i].hold = BUTTON_MAPPING_ACTION_DEFAULT;
     }
     out->volume_lock_screen_off = false;
+    out->wake_screen_any_key = false;
     out->hw_seek_step_seconds = 3;
     out->accent_color = DEFAULT_ACCENT_COLOR;
     out->accent_dynamic = false;
@@ -473,6 +475,7 @@ static void set_defaults(player_settings_t * out) {
     out->subsonic_verify_tls = true;
     out->subsonic_stream_quality = 0;
     out->subsonic_download_subfolder[0] = '\0';
+    out->files_root[0] = '\0';
     out->subsonic_download_layout = 0;
     memset(out->subsonic_saved, 0, sizeof(out->subsonic_saved));
     out->subsonic_saved_count = 0;
@@ -763,8 +766,10 @@ bool settings_load(player_settings_t * out) {
             int quality = atoi(value);
             out->subsonic_stream_quality = quality >= 0 && quality <= 3 ? quality : 0;
         } else if (strcmp(key, "subsonic_download_subfolder") == 0) {
-            (void) settings_validate_subsonic_download_subfolder(value, out->subsonic_download_subfolder,
+            (void) settings_validate_subfolder(value, out->subsonic_download_subfolder,
                 sizeof(out->subsonic_download_subfolder));
+        } else if (strcmp(key, "files_root") == 0) {
+            (void) settings_validate_subfolder(value, out->files_root, sizeof(out->files_root));
         } else if (strcmp(key, "subsonic_download_layout") == 0) {
             int layout = atoi(value);
             out->subsonic_download_layout = layout == 1 ? 1 : 0;
@@ -980,9 +985,11 @@ static bool fsync_settings_dir(void) {
 static bool settings_write_file(const player_settings_t * settings) {
     ui_customization_t ui_defaults;
     ui_customization_defaults(&ui_defaults);
-    char subsonic_download_subfolder[SETTINGS_SUBSONIC_DOWNLOAD_SUBFOLDER_MAX] = "";
-    (void) settings_validate_subsonic_download_subfolder(settings->subsonic_download_subfolder,
+    char subsonic_download_subfolder[SETTINGS_SUBFOLDER_MAX] = "";
+    (void) settings_validate_subfolder(settings->subsonic_download_subfolder,
         subsonic_download_subfolder, sizeof(subsonic_download_subfolder));
+    char files_root[SETTINGS_SUBFOLDER_MAX] = "";
+    (void) settings_validate_subfolder(settings->files_root, files_root, sizeof(files_root));
     DBG_LOG("settings_save: called (idle_suspend_enabled=%d)\n", settings->idle_suspend_enabled ? 1 : 0);
     (void) mkdir(INTERNAL_COMPAS_DIR, 0755);
     /* This file contains the RC PIN and Subsonic credentials. Create or
@@ -1018,6 +1025,7 @@ static bool settings_write_file(const player_settings_t * settings) {
         fprintf(f, "accent_dynamic_color=%06X\n", (unsigned int) (settings->accent_dynamic_color & 0xFFFFFF));
     fprintf(f, "subsonic_stream_quality=%d\n", settings->subsonic_stream_quality);
     fprintf(f, "subsonic_download_subfolder=%s\n", subsonic_download_subfolder);
+    fprintf(f, "files_root=%s\n", files_root);
     fprintf(f, "subsonic_download_layout=%d\n", settings->subsonic_download_layout == 1 ? 1 : 0);
     for (int i = 0; i < settings->subsonic_saved_count && i < SETTINGS_SUBSONIC_SAVED_MAX; i++) {
         fprintf(f, "subsonic_saved_%d_url=%s\n", i, settings->subsonic_saved[i].url);
