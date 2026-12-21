@@ -297,15 +297,26 @@ void gui_equalizer_balance_row_event_cb(lv_event_t * e) {
 }
 
 /* MSEB owns tone shaping while it is on, so the audio path skips the PEQ.
- * The saved PEQ settings are untouched; the UI only shows them as paused. */
+ * A plugin can also lock the EQ screen (plugin.eq_set_locked). Either way the
+ * saved PEQ settings are untouched; the UI only shows them as paused. */
+static char eq_plugin_lock_reason[96];
+
+void gui_equalizer_set_plugin_lock(bool locked, const char * reason) {
+    peq_set_locked(locked);
+    snprintf(eq_plugin_lock_reason, sizeof(eq_plugin_lock_reason), "%s", locked && reason ? reason : "");
+    if (eq_screen) refresh_all_eq_widgets();
+}
+
 static bool eq_paused_by_mseb(void) {
     mseb_config_t config;
     mseb_get_config(&config);
     return config.enabled;
 }
 
+static bool eq_paused(void) { return eq_paused_by_mseb() || peq_get_locked(); }
+
 static void eq_refresh_bypass_widgets(void) {
-    const bool paused = eq_paused_by_mseb();
+    const bool paused = eq_paused();
     if (eq_bypass_switch) {
         if (peq_get_bypass()) lv_obj_clear_state(eq_bypass_switch, LV_STATE_CHECKED);
         else lv_obj_add_state(eq_bypass_switch, LV_STATE_CHECKED);
@@ -315,7 +326,12 @@ static void eq_refresh_bypass_widgets(void) {
         lv_label_set_text(eq_bypass_state_label, peq_get_bypass() ? TR("OFF") : TR("ON"));
         lv_obj_set_flag(eq_bypass_state_label, LV_OBJ_FLAG_HIDDEN, paused);
     }
-    if (eq_mseb_note_label) lv_obj_set_flag(eq_mseb_note_label, LV_OBJ_FLAG_HIDDEN, !paused);
+    if (eq_mseb_note_label) {
+        if (paused) lv_label_set_text(eq_mseb_note_label,
+            eq_paused_by_mseb() ? TR("Paused while MSEB is on")
+            : eq_plugin_lock_reason[0] ? eq_plugin_lock_reason : TR("Paused by a plugin"));
+        lv_obj_set_flag(eq_mseb_note_label, LV_OBJ_FLAG_HIDDEN, !paused);
+    }
 }
 
 static void eq_bypass_switch_event_cb(lv_event_t * e) {
@@ -601,7 +617,7 @@ static void eq_refresh_graph(void) {
             lv_chart_set_series_value_by_id2(eq_graph_chart, eq_graph_series, (uint32_t)i, x, value);
         }
         lv_chart_refresh(eq_graph_chart);
-        const bool off = peq_get_bypass() || eq_paused_by_mseb();
+        const bool off = peq_get_bypass() || eq_paused();
         if (eq_graph_caption) {
             if (with_preamp) lv_label_set_text(eq_graph_caption, off ? TR("Combined response (dB) · EQ off") : TR("Combined response (dB)"));
             else lv_label_set_text(eq_graph_caption, off ? TR("EQ correction (dB) · EQ off") : TR("EQ correction (dB)"));
@@ -1520,7 +1536,8 @@ void gui_equalizer_teardown_screens(void) {
 void gui_equalizer_update_summary(lv_obj_t * summary_label) {
     char name[256];
     eq_profile_display_name(eq_current_profile_name, name, sizeof(name));
-    const char * state = peq_get_bypass() ? TR("Off") : eq_paused_by_mseb() ? TR("Paused") : TR("On");
+    const char * state = peq_get_locked() ? TR("Paused") : peq_get_bypass() ? TR("Off")
+                       : eq_paused_by_mseb() ? TR("Paused") : TR("On");
     lv_label_set_text_fmt(summary_label, "%s · %s", state, name);
 }
 

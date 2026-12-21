@@ -36,6 +36,10 @@ void peq_init(void);
 
 bool peq_get_bypass(void);
 void peq_set_bypass(bool bypass);
+/* A lock (plugin.eq_set_locked) that keeps the EQ off whatever the saved
+ * bypass, profile loads or Flat do; not saved in any profile. */
+bool peq_get_locked(void);
+void peq_set_locked(bool locked);
 
 double peq_get_preamp_db(void);
 void peq_set_preamp_db(double db);

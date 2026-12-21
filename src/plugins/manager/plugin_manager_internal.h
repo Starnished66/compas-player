@@ -293,6 +293,9 @@ void plugin_file_op_poll(void);
 bool plugin_song_path_valid(const char * path);
 extern const luaL_Reg plugin_files_funcs[];
 
+/* plugin_equalizer_bindings.c */
+extern lua_State * eq_lock_owner;
+
 /* plugin_playback_bindings.c */
 extern lua_State * mseb_owner;
 extern const char * const plugin_route_names[];

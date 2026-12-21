@@ -8,6 +8,7 @@
 #include "../bindings/ui/plugin_info_bindings.h"
 #include "../bindings/library/plugin_library_bindings.h"
 #include "../bindings/audio/plugin_equalizer_bindings.h"
+#include "../../ui/player/settings/gui_equalizer.h"
 #include "../bindings/io/plugin_headset_bindings.h"
 #include "../bindings/io/plugin_http_bindings.h"
 #include "../bindings/ui/plugin_text_view_bindings.h"
@@ -128,6 +129,9 @@ static const luaL_Reg plugin_funcs[] = {
     { "eq_set_stereo_width",       l_plugin_eq_set_stereo_width },
     { "eq_get_mono",               l_plugin_eq_get_mono },
     { "eq_set_mono",               l_plugin_eq_set_mono },
+    { "get_balance",               l_plugin_get_balance },
+    { "set_balance",               l_plugin_set_balance },
+    { "eq_set_locked",             l_plugin_eq_set_locked },
     { "eq_get_crossfeed",          l_plugin_eq_get_crossfeed },
     { "eq_set_crossfeed",          l_plugin_eq_set_crossfeed },
     { "eq_set_band",               l_plugin_eq_set_band },
@@ -211,6 +215,10 @@ static void discard_failed_plugin_resources(lua_State * L, bool aborted) {
     if (failed_load_owner_matches(mseb_owner, L)) {
         native_audio_restore_mseb();
         mseb_owner = NULL;
+    }
+    if (failed_load_owner_matches(eq_lock_owner, L)) {
+        gui_equalizer_set_plugin_lock(false, NULL);
+        eq_lock_owner = NULL;
     }
     if (failed_load_owner_matches(soundstage_owner, L)) {
         native_audio_restore_soundstage();
@@ -578,7 +586,9 @@ void plugin_manager_deinit(void) {
     plugin_order_editor_callback.callback_ref = LUA_NOREF;
     mseb_owner = NULL;
     soundstage_owner = NULL;
+    eq_lock_owner = NULL;
     native_audio_restore();
+    gui_equalizer_set_plugin_lock(false, NULL);
     button_lock_owner = NULL;
     hw_buttons_set_button_lock_enabled(false);
     ui_customization_set_override(NULL);

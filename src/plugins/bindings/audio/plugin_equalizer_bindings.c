@@ -3,6 +3,9 @@
 #include "../../../audio/effects/peq.h"
 #include "../../../core/persistence/settings.h"
 #include "../../../core/persistence/native_audio_settings.h"
+#include "../../../ui/player/settings/gui_equalizer.h"
+#include "../../lua/plugin_lua_runtime.h"
+#include "../../manager/plugin_manager_internal.h"
 
 #include "lua.h"
 #include "lauxlib.h"
@@ -57,6 +60,40 @@ int l_plugin_eq_set_mono(lua_State * L) {
     native_audio_set_mono(lua_toboolean(L, 1));
     settings_save_async(&current_settings);
     return 0;
+}
+
+int l_plugin_get_balance(lua_State * L) {
+    lua_pushinteger(L, current_settings.channel_balance);
+    return 1;
+}
+
+/* Same range, units and saved setting as the native balance control. */
+int l_plugin_set_balance(lua_State * L) {
+    lua_Integer value = luaL_checkinteger(L, 1);
+    luaL_argcheck(L, value >= -100 && value <= 100, 1, "balance must be between -100 and 100");
+    native_audio_set_balance((int) value);
+    settings_save_async(&current_settings);
+    return 0;
+}
+
+/* Locks the Equalizer screen as paused (like MSEB) with the plugin's note. Not
+ * persisted; the lock ends when the owning plugin unloads. One owner at a time:
+ * returns false when another plugin holds the lock (it cannot be replaced or released). */
+lua_State * eq_lock_owner;
+
+int l_plugin_eq_set_locked(lua_State * L) {
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    bool locked = lua_toboolean(L, 1);
+    const char * reason = luaL_optstring(L, 2, NULL);
+    lua_State * self = plugin_lua_main_state(L);
+    if (eq_lock_owner && eq_lock_owner != self) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    gui_equalizer_set_plugin_lock(locked, reason);
+    eq_lock_owner = locked ? self : NULL;
+    lua_pushboolean(L, 1);
+    return 1;
 }
 
 int l_plugin_eq_get_crossfeed(lua_State * L) {

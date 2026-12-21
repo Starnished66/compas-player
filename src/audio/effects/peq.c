@@ -46,6 +46,7 @@ static biquad_state_t state[PEQ_NUM_BANDS][PEQ_MAX_CHANNELS];
 static bool last_call_was_s32 = false;
 static int last_processed_channels;
 static atomic_bool bypass = false;
+static atomic_bool locked_off = false;
 static atomic_bool mono_enabled = false;
 static double preamp_db = 0.0;
 /* UI/plugin writes are atomic; the smoothed value belongs to the PCM owner. */
@@ -308,6 +309,8 @@ void peq_reset_equalizer(void) {
 
 bool peq_get_bypass(void) { return bypass; }
 void peq_set_bypass(bool b) { bypass = b; }
+bool peq_get_locked(void) { return locked_off; }
+void peq_set_locked(bool l) { locked_off = l; }
 
 static double clamp_gain(double db) {
     return db < -30.0 ? -30.0 : db > 30.0 ? 30.0 : db;
@@ -1089,7 +1092,8 @@ static bool plan_block(plan_t * p, size_t frame_count, int channels, unsigned in
                        bool s32, bool mseb_active) {
     /* The soundstage is independent of bypass and of MSEB ownership. */
     p->stage = soundstage_begin_block(sample_rate, channels, s32, frame_count);
-    p->eq_off = mseb_active || atomic_load_explicit(&bypass, memory_order_relaxed);
+    p->eq_off = mseb_active || atomic_load_explicit(&bypass, memory_order_relaxed) ||
+                atomic_load_explicit(&locked_off, memory_order_relaxed);
     p->width = effective_width(p->eq_off);
     p->width_active = channels == 2 && (p->width != 1.0f || stereo_width_current != 1.0f);
     p->balance = (float) peq_get_balance();
