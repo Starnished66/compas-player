@@ -430,6 +430,21 @@ static const char * files_home_subdir(void) {
     return current_settings.files_root;
 }
 
+bool gui_library_set_files_root(const char * relative) {
+    char valid[SETTINGS_SUBFOLDER_MAX];
+    if (!settings_validate_subfolder(relative, valid, sizeof(valid))) return false;
+    if (valid[0]) {
+        char path[PATH_MAX];
+        struct stat st;
+        if (snprintf(path, sizeof(path), "%s/%s", MUSIC_ROOT_DIR, valid) >= (int) sizeof(path) ||
+            stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    }
+    memcpy(current_settings.files_root, valid, sizeof(current_settings.files_root));
+    settings_save_async(&current_settings);
+    file_browser_home_changed();
+    return true;
+}
+
 /* Makes the current folder the top of the Files browser. */
 static void files_set_root(void) {
     if (!music_files_browser) return;
@@ -437,13 +452,7 @@ static void files_set_root(void) {
     if (!file_op_path_in_root(current, MUSIC_ROOT_DIR)) return;
     const char * relative = current + strlen(MUSIC_ROOT_DIR);
     if (*relative == '/') relative++;
-    if (!settings_validate_subfolder(relative, current_settings.files_root,
-                                     sizeof(current_settings.files_root))) {
-        show_error_toast(TR("Cannot use this folder"));
-        return;
-    }
-    settings_save_async(&current_settings);
-    file_browser_home_changed();
+    if (!gui_library_set_files_root(relative)) show_error_toast(TR("Cannot use this folder"));
 }
 
 static void files_current_folder_options_cb(lv_event_t * e) {

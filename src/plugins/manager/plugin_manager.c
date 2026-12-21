@@ -150,6 +150,8 @@ static const luaL_Reg plugin_funcs[] = {
     { "get_album_tracks",          l_plugin_get_album_tracks },
     { "get_next_album_tracks",     l_plugin_get_next_album_tracks },
     { "library_song_count",        l_plugin_library_song_count },
+    { "get_files_root",            l_plugin_get_files_root },
+    { "set_files_root",            l_plugin_set_files_root },
     { "library_get_songs",         l_plugin_library_get_songs },
     { "library_search",            l_plugin_library_search },
     { "library_get_song",          l_plugin_library_get_song },
@@ -203,6 +205,10 @@ static void discard_failed_plugin_resources(lua_State * L, bool aborted) {
     if (failed_load_owner_matches(button_lock_owner, L)) {
         button_lock_owner = NULL;
         hw_buttons_set_button_lock_enabled(false);
+    }
+    if (failed_load_owner_matches(wake_any_key_owner, L)) {
+        wake_any_key_owner = NULL;
+        hw_buttons_set_wake_screen_any_key(false);
     }
     plugin_headset_clear_owner(L);
     plugin_instance_t * failed_inst = plugin_instance_for_state(L);
@@ -591,6 +597,8 @@ void plugin_manager_deinit(void) {
     gui_equalizer_set_plugin_lock(false, NULL);
     button_lock_owner = NULL;
     hw_buttons_set_button_lock_enabled(false);
+    wake_any_key_owner = NULL;
+    hw_buttons_set_wake_screen_any_key(false);
     ui_customization_set_override(NULL);
     ui_layout_sequence = 0;
     plugin_progress_reset();

@@ -131,7 +131,6 @@ static void apply_change(const setting_desc_t * d, int value) {
         else if (strcmp(key, "show_battery_percent") == 0) gui_shell_apply_topbar_settings();
         else if (strcmp(key, "hw_seek_step_seconds") == 0) player_seek_input_set_hw_step_seconds(value);
         else if (strcmp(key, "volume_lock_screen_off") == 0) hw_buttons_set_volume_lock_screen_off(value != 0);
-        else if (strcmp(key, "wake_screen_any_key") == 0) hw_buttons_set_wake_screen_any_key(value != 0);
         else if (strcmp(key, "led_indicator_enabled") == 0) led_control_apply(value != 0);
         else if (strcmp(key, "charge_limiter_enabled") == 0) charge_limiter_poll(value != 0, true);
         else if (strcmp(key, "safe_charging_enabled") == 0) safe_charging_poll(value != 0, true);

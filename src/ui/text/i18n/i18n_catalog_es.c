@@ -1427,7 +1427,6 @@ const i18n_entry_t i18n_entries_es[] = {
     {"Waiting for USB audio…", (const char * const[]){"Esperando audio USB…"}, 1},
     {"Waiting for a device", (const char * const[]){"Esperando un dispositivo"}, 1},
     {"Waiting for a network address", (const char * const[]){"Esperando una dirección de red"}, 1},
-    {"Wake screen with any key", (const char * const[]){"Despertar la pantalla con cualquier tecla"}, 1},
     {"Weak", (const char * const[]){"Débil"}, 1},
     {"Web Server is busy", (const char * const[]){"El servidor web está ocupado"}, 1},
     {"Wednesday", (const char * const[]){"miércoles"}, 1},

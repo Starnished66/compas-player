@@ -6,7 +6,6 @@
 #include "controls/gui_volume_settings.h"
 #include "../text/i18n/i18n.h"
 #include "../../hardware/input/hw_buttons.h"
-#include "../../library/browser/files/file_browser.h"
 #include "../widgets/builders/screen_builders.h"
 #include "../../core/device/device_info.h"
 #include "../../core/persistence/storage_paths.h"
@@ -147,7 +146,6 @@ void music_profiles_menu_cb(lv_event_t * e) {
 }
 
 static void volume_lock_switch_event_cb(lv_event_t * e);
-static void wake_any_key_switch_event_cb(lv_event_t * e);
 
 static lv_obj_t * build_music_playback_screen(void) {
     lv_obj_t * list;
@@ -186,15 +184,14 @@ static lv_obj_t * build_buttons_screen(void) {
     lv_obj_t * scr = build_subsonic_list_screen(TR("Buttons"), NULL, &list);
     lv_obj_t * button_row = NULL;
     lv_obj_t * volume_lock_row = NULL;
-    pill_list_item_t controls[4 + PLUGIN_MAX_MUSIC_CONTROLS_LIST_ITEMS] = {
+    pill_list_item_t controls[3 + PLUGIN_MAX_MUSIC_CONTROLS_LIST_ITEMS] = {
         { TR("Button mapping"), PILL_ACCESSORY_CHEVRON, false, gui_button_mapping_row_cb },
         { TR("Volume lock (screen off)"), PILL_ACCESSORY_TOGGLE, current_settings.volume_lock_screen_off, NULL, volume_lock_switch_event_cb },
-        { TR("Wake screen with any key"), PILL_ACCESSORY_TOGGLE, current_settings.wake_screen_any_key, NULL, wake_any_key_switch_event_cb },
         { TR("In-line remote"), PILL_ACCESSORY_TOGGLE, current_settings.inline_remote_enabled, NULL, inline_remote_switch_event_cb },
     };
     controls[0].out_row = &button_row;
     controls[1].out_row = &volume_lock_row;
-    int count = append_plugin_list_rows(controls, 4, PLUGIN_MAX_MUSIC_CONTROLS_LIST_ITEMS,
+    int count = append_plugin_list_rows(controls, 3, PLUGIN_MAX_MUSIC_CONTROLS_LIST_ITEMS,
         plugin_manager_get_music_controls_list_item_count, plugin_manager_get_music_controls_list_item_label,
         plugin_manager_get_music_controls_list_item_options, plugin_music_controls_list_item_click_cb);
     add_pill_list_rows(list, controls, count);
@@ -528,13 +525,6 @@ static void volume_lock_switch_event_cb(lv_event_t * e) {
     hw_buttons_set_volume_lock_screen_off(current_settings.volume_lock_screen_off);
 }
 
-static void wake_any_key_switch_event_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
-    current_settings.wake_screen_any_key = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
-    settings_save_async(&current_settings);
-    hw_buttons_set_wake_screen_any_key(current_settings.wake_screen_any_key);
-}
-
 static void refresh_all_metadata_row_cb(lv_event_t * e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_library_refresh_all_metadata_prompt();
 }
@@ -691,9 +681,7 @@ static void files_root_summary_refresh(lv_event_t * e) {
 static void files_root_reset_confirm_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     gui_popup_hide(&files_root_reset_popup);
-    current_settings.files_root[0] = '\0';
-    settings_save_async(&current_settings);
-    file_browser_home_changed();
+    gui_library_set_files_root("");
     files_root_summary_refresh(NULL);
 }
 

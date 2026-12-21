@@ -106,7 +106,6 @@ static const pfield_t plain_fields[] = {
     PF("resume_mode", PF_INT, resume_mode),
     PF("play_pause_button_mode", PF_INT, play_pause_button_mode),
     PF("volume_lock_screen_off", PF_BOOL, volume_lock_screen_off),
-    PF("wake_screen_any_key", PF_BOOL, wake_screen_any_key),
     PF("hw_seek_step_seconds", PF_INT, hw_seek_step_seconds),
     PF("accent_dynamic", PF_BOOL, accent_dynamic),
     PF("lyrics_accent_dynamic", PF_BOOL, lyrics_accent_dynamic),
@@ -451,7 +450,6 @@ static void set_defaults(player_settings_t * out) {
         out->button_bindings[i].hold = BUTTON_MAPPING_ACTION_DEFAULT;
     }
     out->volume_lock_screen_off = false;
-    out->wake_screen_any_key = false;
     out->hw_seek_step_seconds = 3;
     out->accent_color = DEFAULT_ACCENT_COLOR;
     out->accent_dynamic = false;

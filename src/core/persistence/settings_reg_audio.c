@@ -58,8 +58,6 @@ const setting_desc_t settings_reg_audio[] = {
       .options = play_mode_options, .option_count = 5, .apply = SET_APPLY_LIVE },
     BOOL_ENTRY("volume_lock_screen_off", "playback", "Volume lock (screen off)", volume_lock_screen_off,
                SET_APPLY_LIVE),
-    BOOL_ENTRY("wake_screen_any_key", "playback", "Wake screen with any key", wake_screen_any_key,
-               SET_APPLY_LIVE),
     { .key = "hw_seek_step_seconds", .group = "playback", .label = N_("Seek step"), .type = SET_INT,
       FIELD(hw_seek_step_seconds), .min = 1, .max = 30, .unit = "s", .apply = SET_APPLY_LIVE },
     BOOL_ENTRY("car_mode_enabled", "playback", "Car mode", car_mode_enabled, SET_APPLY_LIVE),

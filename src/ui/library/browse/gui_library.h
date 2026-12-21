@@ -155,6 +155,10 @@ void gui_library_release_memory_for_external_session(void);
 void gui_library_cancel_scan(void);
 bool gui_library_scan_active(void);
 
+/* Sets the top folder of Music > Files (relative to the SD root; "" resets it),
+ * saves it and refreshes the Files browsers. False for an invalid or missing folder. */
+bool gui_library_set_files_root(const char * relative);
+
 /* Shared song detail line and source-format badge. */
 void gui_song_format_detail(char * out, size_t size, int seconds, const char * format);
 const char * gui_song_quality_asset(const char * suffix);

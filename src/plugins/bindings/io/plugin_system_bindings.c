@@ -187,6 +187,32 @@ static int l_plugin_configure_button_lock(lua_State * L) {
     return 1;
 }
 
+lua_State * wake_any_key_owner = NULL;
+
+/* plugin.set_wake_screen_any_key(on): with the screen off, a built-in key only
+ * wakes it. Not persisted; the owning plugin's unload or failed load clears it. */
+static int l_plugin_set_wake_screen_any_key(lua_State * L) {
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    lua_State * owner = plugin_lua_main_state(L);
+    plugin_instance_t * inst = plugin_instance_for_state(owner);
+    if (!inst || !inst->defined || inst->disposing || inst->aborted)
+        return luaL_error(L, "plugin.set_wake_screen_any_key: plugin is not active");
+    bool enabled = lua_toboolean(L, 1);
+    /* Like plugin.eq_set_locked: one owner; others get false and change nothing. */
+    if (wake_any_key_owner && wake_any_key_owner != owner) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    wake_any_key_owner = enabled ? owner : NULL;
+    hw_buttons_set_wake_screen_any_key(enabled);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int l_plugin_get_wake_screen_any_key(lua_State * L) {
+    lua_pushboolean(L, wake_any_key_owner != NULL);
+    return 1;
+}
 
 static led_control_color_t check_led_color(lua_State * L, const char * api) {
     const char * color = luaL_checkstring(L, 1);
@@ -524,6 +550,8 @@ const luaL_Reg plugin_system_funcs[] = {
     { "library_album_cover_async", l_plugin_library_album_cover_async },
     { "refresh_library",           l_plugin_refresh_library },
     { "configure_button_lock",     l_plugin_configure_button_lock },
+    { "set_wake_screen_any_key",   l_plugin_set_wake_screen_any_key },
+    { "get_wake_screen_any_key",   l_plugin_get_wake_screen_any_key },
     { "html_to_blocks",            l_plugin_html_to_blocks },
     { "show_text_view",            l_plugin_show_text_view },
     { NULL, NULL }

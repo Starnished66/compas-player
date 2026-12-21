@@ -7,6 +7,8 @@ int l_plugin_get_artist_albums(lua_State * L);
 int l_plugin_get_album_tracks(lua_State * L);
 int l_plugin_get_next_album_tracks(lua_State * L);
 int l_plugin_library_song_count(lua_State * L);
+int l_plugin_get_files_root(lua_State * L);
+int l_plugin_set_files_root(lua_State * L);
 int l_plugin_library_get_songs(lua_State * L);
 int l_plugin_library_search(lua_State * L);
 int l_plugin_library_get_song(lua_State * L);

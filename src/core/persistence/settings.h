@@ -114,7 +114,6 @@ typedef struct {
      * assigned to another button. Remapped non-volume actions remain available.
      * Defaults off to preserve existing hardware behavior. */
     bool volume_lock_screen_off;
-    bool wake_screen_any_key; /* Settings -> Buttons: a built-in key wakes a dark screen (the press is spent). Off by default. */
     int hw_seek_step_seconds; /* 1..30 s per hardware-button seek step. */
 
     uint32_t accent_color;     /* packed 0xRRGGBB, applied to sliders/switches app-wide */

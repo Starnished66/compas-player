@@ -5,6 +5,8 @@
 #include "plugin_library_bindings_internal.h"
 
 #include "../../../ui/plugins/gui_plugin_library.h"
+#include "../../../ui/library/browse/gui_library.h"
+#include "../../../core/persistence/settings.h"
 #include "../../../library/metadata/db/metadata_db.h"
 
 #include <stdint.h>
@@ -150,6 +152,19 @@ static int push_group_rows_result(lua_State * L, group_row_t * rows, int count) 
 /* plugin.library_song_count() -> integer */
 int l_plugin_library_song_count(lua_State * L) {
     lua_pushinteger(L, (lua_Integer) gui_plugin_library_song_count());
+    return 1;
+}
+
+/* plugin.get_files_root() -> relative path of the Music > Files top folder ("" = SD root) */
+int l_plugin_get_files_root(lua_State * L) {
+    lua_pushstring(L, current_settings.files_root);
+    return 1;
+}
+
+/* plugin.set_files_root(path) -> boolean. path is relative to the SD root; ""
+ * resets it. False for an invalid or missing folder. */
+int l_plugin_set_files_root(lua_State * L) {
+    lua_pushboolean(L, gui_library_set_files_root(luaL_checkstring(L, 1)));
     return 1;
 }
 
