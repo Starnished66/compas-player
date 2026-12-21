@@ -621,9 +621,10 @@ static void poll_track_started_notification(void) {
         (long) (progress.duration_seconds * 1000.0));
     hiby_sys_server_report_position((long) (progress.position_seconds * 1000.0));
 #endif
-    notify_plugin_track_started(&metadata_notify_payload, metadata_ui_path, progress.duration_seconds);
+    /* Clear first: a plugin may start another track inside the callback. */
     metadata_ui_notify = false;
     metadata_notify_ready = false;
+    notify_plugin_track_started(&metadata_notify_payload, metadata_ui_path, progress.duration_seconds);
 }
 
 static bool arm_cached_next_track(const char * path, const track_metadata_t * tags,
