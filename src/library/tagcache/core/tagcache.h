@@ -119,6 +119,10 @@ bool tagcache_album_join_active(void);
 void tagcache_begin_update_with_lock(void (*unlock)(void), void (*lock)(void));
 /* Targeted refresh keeps unseen rows without checking their paths. */
 void tagcache_begin_targeted_update_with_lock(void (*unlock)(void), void (*lock)(void));
+/* A normal update that judges unseen rows only below folder (a stored path
+ * without trailing slash): rows elsewhere are kept without touching the card,
+ * like a targeted pass. An empty folder removes nothing. */
+void tagcache_begin_folder_update_with_lock(void (*unlock)(void), void (*lock)(void), const char * folder);
 /* Removes one path confirmed missing by a targeted refresh. */
 bool tagcache_delete_target_path(const char * path);
 /* Marks path seen for this pass. Returns true and fills *out when a live

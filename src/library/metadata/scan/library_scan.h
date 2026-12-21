@@ -16,7 +16,8 @@ typedef enum {
     LIBRARY_SCAN_SCOPE_PATHS,
     LIBRARY_SCAN_SCOPE_ALBUM,
     LIBRARY_SCAN_SCOPE_ARTIST,
-    LIBRARY_SCAN_SCOPE_ALBUM_ARTIST
+    LIBRARY_SCAN_SCOPE_ALBUM_ARTIST,
+    LIBRARY_SCAN_SCOPE_FOLDER /* scope_name: a folder below the SD root; a NORMAL scan limited to it */
 } library_scan_scope_t;
 
 enum {

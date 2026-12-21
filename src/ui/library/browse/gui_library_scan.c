@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <sched.h>
 /* SCHED_BATCH below is glibc's own <bits/sched.h> policy constant, gated
@@ -38,6 +39,8 @@ gui_busy_handle_t library_rescan_token = 0;
 
 static pthread_t library_rescan_thread;
 static bool library_rescan_from_music;
+/* A folder update started from Files returns there instead of Home. */
+static bool library_rescan_stay;
 _Atomic bool library_rescan_active = false;
 void (*library_setup_scan_complete)(bool success);
 bool library_rescan_success_pending = false;
@@ -527,6 +530,17 @@ static bool library_rescan_thread_start(void) {
     return created;
 }
 
+/* The scan screen sits on Files, which a scan never rebuilds, and nothing but
+ * the Music screen is stacked below it: no screen that shows library data can
+ * be left stale by staying there. */
+static bool library_files_return_is_safe(void) {
+    int depth = gui_navigation_get_depth();
+    if (depth < 2 || !gui_navigation_is_top(gui_library_get_files_screen())) return false;
+    for (int i = 1; i < depth - 1; i++)
+        if (gui_navigation_get_screen_at(i) != gui_library_get_music_screen()) return false;
+    return true;
+}
+
 static bool start_library_rescan_job(bool allow_rebuild, library_rescan_mode_t mode,
                                      char ** target_paths, int target_count,
                                      library_scan_scope_t scope, const char * scope_name,
@@ -552,6 +566,7 @@ static bool start_library_rescan_job(bool allow_rebuild, library_rescan_mode_t m
      * cancellation is cooperative and bounded by the artwork timeout. */
     quiesce_thumbnails();
     library_rescan_mode = mode;
+    library_rescan_stay = scope == LIBRARY_SCAN_SCOPE_FOLDER && library_files_return_is_safe();
     library_scan_request_t scan_request = {
         .mode = mode == LIBRARY_RESCAN_FORCE_METADATA ? LIBRARY_SCAN_MODE_FORCE_METADATA
              : mode == LIBRARY_RESCAN_TARGETED ? LIBRARY_SCAN_MODE_TARGETED : LIBRARY_SCAN_MODE_NORMAL,
@@ -641,6 +656,22 @@ static void finish_library_index_migration(void) {
 
 void start_library_rescan(void) {
     start_library_rescan_with_repair(true);
+}
+
+bool gui_library_folder_updatable(const char * relative) {
+    char valid[SETTINGS_SUBFOLDER_MAX];
+    size_t audiobooks_length = strlen(AUDIOBOOKS_LIBRARY_DIR_NAME);
+    return relative && gui_library_valid_folder(relative, valid) && valid[0] &&
+           !(strncasecmp(valid, AUDIOBOOKS_LIBRARY_DIR_NAME, audiobooks_length) == 0 &&
+             (valid[audiobooks_length] == '\0' || valid[audiobooks_length] == '/'));
+}
+
+/* The normal update limited to one folder: no repair, and the scan itself
+ * refuses a database that is missing, recovered or waiting for its format update. */
+bool start_library_update_folder(const char * relative) {
+    return gui_library_folder_updatable(relative) &&
+           start_library_rescan_job(false, LIBRARY_RESCAN_NORMAL, NULL, 0,
+                                    LIBRARY_SCAN_SCOPE_FOLDER, relative, NULL);
 }
 
 void start_library_auto_rescan(void) {
@@ -936,11 +967,17 @@ static void refresh_after_rescan(library_rescan_mode_t mode) {
     else refresh_library_screens_after_reload(mode == LIBRARY_RESCAN_NORMAL);
 }
 
+/* Home, because the scan may have rebuilt screens that sit in the stack; a
+ * folder update that started from Files stays there (library_files_return_is_safe). */
+static void library_rescan_return_home(void) {
+    if (!library_setup_scan_complete && !library_rescan_stay) nav_reset_to_home();
+}
+
 /* Closes the scan screen after Cancel and returns Home. */
 static void finish_cancelled_rescan(library_rescan_mode_t mode, bool published) {
     if (published) refresh_after_rescan(mode);
     gui_busy_hide(library_rescan_token);
-    if (!library_setup_scan_complete) nav_reset_to_home();
+    library_rescan_return_home();
     library_rescan_free_target_paths();
     library_rescan_mode = LIBRARY_RESCAN_NORMAL;
     finish_setup_scan(false);
@@ -1045,7 +1082,7 @@ void poll_library_rescan(void) {
      * decodes stay first. */
     if (!overall_success) {
         gui_busy_hide(library_rescan_token);
-        if (!library_setup_scan_complete) nav_reset_to_home();
+        library_rescan_return_home();
         if (scan_result.operation_outcome == METADATA_DB_LOAD_UNMOUNTED) {
             show_error_toast(TR("No SD card"));
         } else if (scan_result.load_blocked) {
@@ -1068,8 +1105,9 @@ void poll_library_rescan(void) {
     library_rescan_free_target_paths();
     library_rescan_mode = LIBRARY_RESCAN_NORMAL;
     /* A targeted refresh returns to the list it was started from, refreshed
-     * in place; only full scans rebuild the library and reset to Home. */
-    if (completed_mode == LIBRARY_RESCAN_TARGETED) return;
+     * in place, and a folder update to Files; only full scans rebuild the
+     * library and reset to Home. */
+    if (completed_mode == LIBRARY_RESCAN_TARGETED || library_rescan_stay) return;
     if (library_setup_scan_complete) {
         finish_setup_scan(true);
         return;

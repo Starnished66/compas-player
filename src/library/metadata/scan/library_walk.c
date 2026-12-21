@@ -119,22 +119,100 @@ static bool walk_all_songs_recursive(const char * dir_path, file_browser_song_vi
     return !fatal;
 }
 
+typedef enum { FOLDER_START_FOUND, FOLDER_START_EMPTY, FOLDER_START_REFUSED } folder_start_t;
+
+/* Where the folder is on disk (stored spelling, "found"), judged component by
+ * component the way a full walk reaches it: every component must exist with
+ * exactly this spelling (FAT is case-insensitive, and a different spelling would
+ * file the songs under another path), none may be a symlink, and the markers
+ * of the folders above it set whether its files are included. A component that
+ * is gone, or a symlink, delivers nothing (EMPTY); anything unreadable,
+ * misspelled, hidden or excluded refuses the walk. */
+static folder_start_t walk_folder_start(const char * root, const char * folder, const char * excluded_dir,
+                                        char * out, size_t out_size, int * out_depth, bool * out_add_files) {
+    bool add_files = true;
+    int depth = 0;
+    char probe[PATH_MAX];
+    if (snprintf(out, out_size, "%s", root) >= (int) out_size) return FOLDER_START_REFUSED;
+    for (const char * component = folder; ; ) {
+        const char * slash = strchr(component, '/');
+        size_t length = slash ? (size_t) (slash - component) : strlen(component);
+        if (length == 0 || component[0] == '.' || (depth == 0 && excluded_dir &&
+            strlen(excluded_dir) == length && strncasecmp(component, excluded_dir, length) == 0))
+            return FOLDER_START_REFUSED;
+        /* The folders above the target take part in the markers; the target applies its own. */
+        add_files = library_dir_includes(out, probe, sizeof(probe), add_files, NULL);
+        DIR * dir = opendir(out);
+        if (!dir) return errno == ENOENT ? FOLDER_START_EMPTY : FOLDER_START_REFUSED;
+        bool exact = false, other_case = false;
+        bool read_failed = false;
+        for (;;) {
+            errno = 0;
+            struct dirent * de = readdir(dir);
+            if (!de) { read_failed = errno != 0; break; }
+            if (strlen(de->d_name) != length) continue;
+            if (strncmp(de->d_name, component, length) == 0) { exact = true; break; }
+            if (strncasecmp(de->d_name, component, length) == 0) other_case = true;
+        }
+        closedir(dir);
+        if (read_failed || (other_case && !exact)) return FOLDER_START_REFUSED;
+        if (!exact) return FOLDER_START_EMPTY;
+        size_t used = strlen(out);
+        if (used + 1 + length >= out_size) return FOLDER_START_REFUSED;
+        out[used] = '/';
+        memcpy(out + used + 1, component, length);
+        out[used + 1 + length] = '\0';
+        struct stat st;
+        if (lstat(out, &st) != 0) return errno == ENOENT ? FOLDER_START_EMPTY : FOLDER_START_REFUSED;
+        if (S_ISLNK(st.st_mode)) return FOLDER_START_EMPTY;
+        if (!S_ISDIR(st.st_mode)) return FOLDER_START_REFUSED;
+        depth++;
+        if (!slash) break;
+        component = slash + 1;
+    }
+    *out_depth = depth;
+    *out_add_files = add_files;
+    return FOLDER_START_FOUND;
+}
+
+/* folder NULL walks everything under root. */
+static bool walk_songs(const char * root, const char * folder, const char * excluded_dir,
+                       file_browser_song_visit_cb_t cb, void * user, int * out_count,
+                       atomic_int * progress, int * out_skipped) {
+    int count = 0;
+    int skipped = 0;
+    if (out_count) *out_count = 0;
+    if (out_skipped) *out_skipped = 0;
+    /* A root that cannot be opened is a void scan, not an empty library. */
+    DIR * root_dir = opendir(root);
+    if (!root_dir) return false;
+    closedir(root_dir);
+    char start[PATH_MAX];
+    const char * start_dir = root;
+    int depth = 0;
+    bool add_files = true;
+    if (folder) {
+        folder_start_t found = walk_folder_start(root, folder, excluded_dir, start, sizeof(start), &depth, &add_files);
+        if (found == FOLDER_START_REFUSED) return false;
+        if (found == FOLDER_START_EMPTY) return true;
+        start_dir = start;
+    }
+    bool completed = walk_all_songs_recursive(start_dir, cb, user, &count, depth, progress, excluded_dir,
+                                              &skipped, add_files);
+    if (out_count) *out_count = count;
+    if (out_skipped) *out_skipped = skipped;
+    return completed;
+}
+
 bool file_browser_walk_all_songs_excluding_top_level(const char * root, const char * excluded_dir,
                                                      file_browser_song_visit_cb_t cb, void * user,
                                                      int * out_count, atomic_int * progress,
                                                      int * out_skipped) {
-    int count = 0;
-    int skipped = 0;
-    /* A root that cannot be opened is a void scan, not an empty library. */
-    DIR * root_dir = opendir(root);
-    if (!root_dir) {
-        if (out_count) *out_count = 0;
-        if (out_skipped) *out_skipped = 0;
-        return false;
-    }
-    closedir(root_dir);
-    bool completed = walk_all_songs_recursive(root, cb, user, &count, 0, progress, excluded_dir, &skipped, true);
-    if (out_count) *out_count = count;
-    if (out_skipped) *out_skipped = skipped;
-    return completed;
+    return walk_songs(root, NULL, excluded_dir, cb, user, out_count, progress, out_skipped);
+}
+
+bool file_browser_walk_folder_songs(const char * root, const char * folder, const char * excluded_dir,
+                                    file_browser_song_visit_cb_t cb, void * user,
+                                    int * out_count, atomic_int * progress, int * out_skipped) {
+    return folder && folder[0] && walk_songs(root, folder, excluded_dir, cb, user, out_count, progress, out_skipped);
 }

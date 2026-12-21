@@ -23,6 +23,26 @@ void tagcache_complete_tag_upgrade(void) {
     scan_force_publication = true;
 }
 bool scan_preserve_unseen;
+/* A folder update only judges unseen rows below this stored folder path. An
+ * empty or too long folder matches nothing, so nothing is removed. */
+static char scan_unseen_folder[TAGCACHE_PATH_MAX];
+static size_t scan_unseen_folder_len;
+static bool scan_unseen_scoped;
+
+bool scan_unseen_in_scope(const char *path) {
+    return !scan_unseen_scoped ||
+           (scan_unseen_folder_len < sizeof(scan_unseen_folder) &&
+            strncmp(path, scan_unseen_folder, scan_unseen_folder_len) == 0 && path[scan_unseen_folder_len] == '/');
+}
+
+static void scan_unseen_scope_set(const char *folder) {
+    scan_unseen_scoped = true;
+    scan_unseen_folder_len = folder ? strlen(folder) : 0;
+    if (scan_unseen_folder_len > 0 && scan_unseen_folder_len < sizeof(scan_unseen_folder))
+        memcpy(scan_unseen_folder, folder, scan_unseen_folder_len + 1);
+    else
+        scan_unseen_folder_len = sizeof(scan_unseen_folder);
+}
 static void (*scan_unlock_cb)(void);
 static void (*scan_lock_cb)(void);
 /* Set while the scan thread has released the query lock to build staging. */
@@ -35,6 +55,7 @@ void scan_seen_release(void) {
     scan_lazy_active = false;
     scan_force_publication = false;
     tag_upgrade_complete = false;
+    scan_unseen_scoped = false;
     scan_unlock_cb = NULL;
     scan_lock_cb = NULL;
 }
@@ -402,6 +423,12 @@ void tagcache_begin_update_with_lock(void (*unlock)(void), void (*lock)(void)) {
 }
 void tagcache_begin_targeted_update_with_lock(void (*unlock)(void), void (*lock)(void)) {
     tagcache_begin_update_mode_with_lock(unlock, lock, true);
+}
+void tagcache_begin_folder_update_with_lock(void (*unlock)(void), void (*lock)(void), const char *folder) {
+    if (!db_open) return;
+    bool running = updating || scan_lazy_active;   /* a second begin belongs to the running scan */
+    tagcache_begin_update_mode_with_lock(unlock, lock, false);
+    if (!running) scan_unseen_scope_set(folder);
 }
 
 void song_set_stats(tagcache_song_t *song, const struct index_entry *idx) {

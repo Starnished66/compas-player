@@ -158,6 +158,16 @@ bool gui_library_scan_active(void);
 /* Sets the top folder of Music > Files (relative to the SD root; "" resets it),
  * saves it and refreshes the Files browsers. False for an invalid or missing folder. */
 bool gui_library_set_files_root(const char * relative);
+/* A folder below the SD root ("" is the root): valid spelling and an existing
+ * directory. valid receives SETTINGS_SUBFOLDER_MAX bytes. Shared by Files root
+ * and the folder update. */
+bool gui_library_valid_folder(const char * relative, char * valid);
+/* Whether the music database can be updated for this folder alone: a valid
+ * folder, not the SD root and not the Audiobooks folder (or inside it). */
+bool gui_library_folder_updatable(const char * relative);
+/* Updates the music database for one folder (the Update music database scan
+ * limited to it). False when it cannot start now. */
+bool start_library_update_folder(const char * relative);
 
 /* Shared song detail line and source-format badge. */
 void gui_song_format_detail(char * out, size_t size, int seconds, const char * format);

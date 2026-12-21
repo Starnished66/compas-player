@@ -1395,6 +1395,7 @@ const i18n_entry_t i18n_entries_es[] = {
     {"Update the library to apply it. This may take a while.", (const char * const[]){"Actualiza la biblioteca para aplicarlo. Esto puede tardar un poco."}, 1},
     {"Update the player only, retaining current drivers, kernel and bootloader.", (const char * const[]){"Actualiza solo el reproductor, conservando los controladores, el kernel y el bootloader actuales."}, 1},
     {"Update these plugins individually", (const char * const[]){"Actualiza estos plugins uno por uno"}, 1},
+    {"Update this folder", (const char * const[]){"Actualizar esta carpeta"}, 1},
     {"Update using this file?\n%s\n\nDevice will reboot into recovery mode.", (const char * const[]){"¿Actualizar con este archivo?\n%s\n\nEl equipo se reiniciará en modo de recuperación."}, 1},
     {"Updates", (const char * const[]){"Actualizaciones"}, 1},
     {"Updates are available for your plugins.", (const char * const[]){"Hay actualizaciones disponibles para tus plugins."}, 1},

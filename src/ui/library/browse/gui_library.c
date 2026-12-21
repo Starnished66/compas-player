@@ -430,29 +430,48 @@ static const char * files_home_subdir(void) {
     return current_settings.files_root;
 }
 
-bool gui_library_set_files_root(const char * relative) {
-    char valid[SETTINGS_SUBFOLDER_MAX];
-    if (!settings_validate_subfolder(relative, valid, sizeof(valid))) return false;
+bool gui_library_valid_folder(const char * relative, char * valid) {
+    if (!settings_validate_subfolder(relative, valid, SETTINGS_SUBFOLDER_MAX)) return false;
     if (valid[0]) {
         char path[PATH_MAX];
         struct stat st;
         if (snprintf(path, sizeof(path), "%s/%s", MUSIC_ROOT_DIR, valid) >= (int) sizeof(path) ||
             stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
     }
+    return true;
+}
+
+bool gui_library_set_files_root(const char * relative) {
+    char valid[SETTINGS_SUBFOLDER_MAX];
+    if (!gui_library_valid_folder(relative, valid)) return false;
     memcpy(current_settings.files_root, valid, sizeof(current_settings.files_root));
     settings_save_async(&current_settings);
     file_browser_home_changed();
     return true;
 }
 
+/* The Files browser's current folder relative to the SD root ("" at the root),
+ * or NULL outside the card. */
+static const char * files_current_relative(void) {
+    if (!music_files_browser) return NULL;
+    const char * current = file_browser_current_dir(music_files_browser);
+    if (!file_op_path_in_root(current, MUSIC_ROOT_DIR)) return NULL;
+    const char * relative = current + strlen(MUSIC_ROOT_DIR);
+    return *relative == '/' ? relative + 1 : relative;
+}
+
 /* Makes the current folder the top of the Files browser. */
 static void files_set_root(void) {
-    if (!music_files_browser) return;
-    const char * current = file_browser_current_dir(music_files_browser);
-    if (!file_op_path_in_root(current, MUSIC_ROOT_DIR)) return;
-    const char * relative = current + strlen(MUSIC_ROOT_DIR);
-    if (*relative == '/') relative++;
-    if (!gui_library_set_files_root(relative)) show_error_toast(TR("Cannot use this folder"));
+    const char * relative = files_current_relative();
+    if (relative && !gui_library_set_files_root(relative)) show_error_toast(TR("Cannot use this folder"));
+}
+
+/* Updates the music database for the current folder only. */
+static void files_update_folder(void) {
+    const char * relative = files_current_relative();
+    if (!relative) return;
+    if (!gui_library_folder_updatable(relative)) show_error_toast(TR("Cannot use this folder"));
+    else if (!start_library_update_folder(relative)) show_info_toast(TR("Library is busy"));
 }
 
 static void files_current_folder_options_cb(lv_event_t * e) {
@@ -465,8 +484,10 @@ static void files_current_folder_options_cb(lv_event_t * e) {
     const char * current = file_browser_current_dir(music_files_browser);
     const bool under_sd = file_op_path_in_root(current, MUSIC_ROOT_DIR);
     const bool is_home = strcmp(current, file_browser_home_dir(music_files_browser)) == 0;
+    const char * relative = files_current_relative();
     gui_folder_actions_open_menu_with_hooks(current, files_start_selection,
-                                            under_sd && !is_home ? files_set_root : NULL);
+                                            under_sd && !is_home ? files_set_root : NULL,
+                                            relative && gui_library_folder_updatable(relative) ? files_update_folder : NULL);
 }
 
 static void files_screen_unloaded_cb(lv_event_t * e) {

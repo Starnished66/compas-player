@@ -51,7 +51,7 @@ static const char * const plugin_capabilities[] = {
     "audio.loop", "ui.breeze_stream_icons", "ui.list_hold", "ui.menu", "ui.text_view_style", "ui.text_view_replace",
     "apps.list", "apps.launch",
     "network.status", "network.wifi_control", "i18n.tr", "playback.queue_add",
-    "audio.balance", "audio.peq.lock", "input.wake_any_key", "library.files_root"
+    "audio.balance", "audio.peq.lock", "input.wake_any_key", "library.files_root", "library.refresh_folder"
 };
 
 int l_plugin_has_capability(lua_State * L) {

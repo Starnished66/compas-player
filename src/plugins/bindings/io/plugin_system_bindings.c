@@ -149,10 +149,12 @@ static int l_plugin_library_album_cover_async(lua_State * L) {
     return 1;
 }
 
-/* plugin.refresh_library() -- triggers the same background rescan as
+/* plugin.refresh_library([folder]) -- triggers the same background rescan as
  * Settings > Update Music Database, so a plugin that wrote new files under
  * plugin.sd_root() can make them show up in library_*() without the user
- * finding that menu item themselves. No-op if a rescan is already running. */
+ * finding that menu item themselves. No-op if a rescan is already running.
+ * folder (relative to the SD root, like plugin.set_files_root) limits the
+ * update to that folder; false, "invalid_folder" when it is not one. */
 static int l_plugin_refresh_library(lua_State * L) {
     plugin_instance_t * inst = plugin_instance_for_state(L);
     if (!inst || !inst->defined) return luaL_error(L, "plugin.refresh_library requires plugin.define first");
@@ -160,8 +162,11 @@ static int l_plugin_refresh_library(lua_State * L) {
     if (inst->last_library_refresh > 0 && now >= inst->last_library_refresh && now - inst->last_library_refresh < 60) {
         lua_pushboolean(L, false); lua_pushliteral(L, "rate_limited"); return 2;
     }
-    if (!gui_plugin_refresh_library()) {
-        lua_pushboolean(L, false); lua_pushliteral(L, "already_running"); return 2;
+    size_t length = 0;
+    const char * folder = luaL_optlstring(L, 1, NULL, &length);
+    bool invalid_folder = folder && strlen(folder) != length; /* an embedded zero would shorten the folder */
+    if (invalid_folder || !gui_plugin_refresh_library(folder, &invalid_folder)) {
+        lua_pushboolean(L, false); lua_pushstring(L, invalid_folder ? "invalid_folder" : "already_running"); return 2;
     }
     inst->last_library_refresh = now;
     lua_pushboolean(L, true); lua_pushliteral(L, "started"); return 2;

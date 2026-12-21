@@ -100,6 +100,7 @@ typedef struct {
     bool ok;
     int count;
     int skipped; /* entries the walk could not read and stepped over */
+    char folder[METADATA_DB_TEXT_MAX]; /* relative to root; empty walks everything */
     atomic_int progress;
 } scan_walk_work_t;
 
@@ -155,20 +156,25 @@ static void * scan_walk_worker(void * arg) {
         return NULL;
     }
     scan_spool_context_t context = { spool, w->root_fd, &w->cancel };
-    w->ok = file_browser_walk_all_songs_excluding_top_level(
-        w->root, AUDIOBOOKS_LIBRARY_DIR_NAME, scan_spool_visit_cb, &context, &w->count, &w->progress,
-        &w->skipped);
+    w->ok = w->folder[0]
+        ? file_browser_walk_folder_songs(w->root, w->folder, AUDIOBOOKS_LIBRARY_DIR_NAME, scan_spool_visit_cb,
+                                         &context, &w->count, &w->progress, &w->skipped)
+        : file_browser_walk_all_songs_excluding_top_level(
+              w->root, AUDIOBOOKS_LIBRARY_DIR_NAME, scan_spool_visit_cb, &context, &w->count, &w->progress,
+              &w->skipped);
     if (fclose(spool) != 0) w->ok = false;
     atomic_store_explicit(&w->done, true, memory_order_release);
     scan_walk_release(w);
     return NULL;
 }
 
-static bool scan_all_songs_with_timeout(const char * root, int * out_spool_fd,
+/* folder: a path below root to walk alone, or NULL for the whole of it. */
+static bool scan_all_songs_with_timeout(const char * root, const char * folder, int * out_spool_fd,
                                         scan_walk_work_t ** out_owner,
                                         int * out_count, int * out_skipped) {
     scan_walk_work_t * w = calloc(1, sizeof(*w));
     if (!w) return false;
+    if (folder) snprintf(w->folder, sizeof(w->folder), "%s", folder);
     w->root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (w->root_fd < 0) { free(w); return false; }
     snprintf(w->root, sizeof(w->root), "/proc/self/fd/%d", w->root_fd);
@@ -316,6 +322,7 @@ static int library_refresh_scope_song_page(int offset, song_row_t * rows, int co
             return metadata_db_get_album_artist_songs(scan_job.scope_name, offset, rows, count);
         case LIBRARY_SCAN_SCOPE_NONE:
         case LIBRARY_SCAN_SCOPE_PATHS:
+        case LIBRARY_SCAN_SCOPE_FOLDER:
             return 0;
     }
     return 0;
@@ -754,7 +761,17 @@ static bool scan_spool_songs(FILE * spool, int root_fd, int count, bool force, b
     return complete;
 }
 
-static void library_scan_once_with_options(bool force_all_metadata) {
+/* A folder update never creates, repairs or finishes a library: it needs a saved
+ * one in the current format, since publishing only part of a library would
+ * pass for all of it, and a database whose format update is pending must be
+ * brought up by the full update that reads every song again. */
+static bool library_scan_folder_refused(metadata_db_load_outcome_t open_outcome, bool preserve_rebuild) {
+    return preserve_rebuild || open_outcome == METADATA_DB_LOAD_SUCCESS_FRESH || metadata_db_update_required(NULL);
+}
+
+/* folder: a path below the SD root to update alone (a normal scan whose
+ * walk and removals stay inside it), or NULL for the whole library. */
+static void library_scan_once_with_options(bool force_all_metadata, const char * folder) {
     scan_result_reset();
     /* Cached once, not read fresh every song: db_log_now_ms() is a real
      * clock_gettime() syscall on this target (no vDSO), and DB_LOG's own
@@ -776,8 +793,18 @@ static void library_scan_once_with_options(bool force_all_metadata) {
     DB_LOG("DB", "scan_begin root=%s rss_kb=%ld", MUSIC_ROOT_DIR, db_log_rss_kb());
     metadata_db_load_outcome_t open_outcome;
     bool preserve_rebuild = false;
-    if (!library_scan_open_database(scan_job.allow_rebuild,
+    char stored_folder[PATH_MAX] = "";
+    if (folder && snprintf(stored_folder, sizeof(stored_folder), "%s/%s", MUSIC_ROOT_DIR, folder) >= (int) sizeof(stored_folder)) {
+        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_FAILED);
+        return;
+    }
+    if (!library_scan_open_database(folder ? false : scan_job.allow_rebuild,
                                     &open_outcome, &preserve_rebuild)) return;
+    if (folder && library_scan_folder_refused(open_outcome, preserve_rebuild)) {
+        scan_job.result.load_blocked = true;
+        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_FAILED);
+        return;
+    }
     bool tag_upgrade = force_all_metadata && metadata_db_update_required(NULL);
     bool join_forced = library_scan_apply_join(force_all_metadata);
     int64_t song_count_before_scan = metadata_db_get_song_count();
@@ -785,12 +812,12 @@ static void library_scan_once_with_options(bool force_all_metadata) {
            (unsigned long long) (db_log_now_ms() - phase_started_ms), (long long) song_count_before_scan,
            db_log_rss_kb());
     phase_started_ms = db_logging ? db_log_now_ms() : 0;
-    scan_job.books_rescan();
+    if (!folder) scan_job.books_rescan();
     if (atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) return;
     DB_LOG("DB", "books_scan_end elapsed_ms=%llu rss_kb=%ld",
            (unsigned long long) (db_log_now_ms() - phase_started_ms), db_log_rss_kb());
     phase_started_ms = db_logging ? db_log_now_ms() : 0;
-    scan_job.playlists_rescan();
+    if (!folder) scan_job.playlists_rescan();
     if (atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) return;
     DB_LOG("DB", "playlists_scan_end elapsed_ms=%llu rss_kb=%ld",
            (unsigned long long) (db_log_now_ms() - phase_started_ms), db_log_rss_kb());
@@ -808,7 +835,7 @@ static void library_scan_once_with_options(bool force_all_metadata) {
     int discovered_count = 0;
     int skipped_count = 0;
     phase_started_ms = db_logging ? db_log_now_ms() : 0;
-    if (!scan_all_songs_with_timeout(MUSIC_ROOT_DIR, &spool_fd, &spool_owner, &discovered_count,
+    if (!scan_all_songs_with_timeout(MUSIC_ROOT_DIR, folder, &spool_fd, &spool_owner, &discovered_count,
                                      &skipped_count)) {
         DB_LOG("DB", "discover_failed elapsed_ms=%llu rss_kb=%ld",
                (unsigned long long) (db_log_now_ms() - phase_started_ms), db_log_rss_kb());
@@ -818,6 +845,13 @@ static void library_scan_once_with_options(bool force_all_metadata) {
     if (atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) {
         scan_walk_release(spool_owner);
         metadata_db_abort_update();
+        return;
+    }
+    /* A folder that is gone walks to nothing, which only means its songs are
+     * gone if the card is still there. */
+    if (folder && (!sd_card_root_is_mounted() || !metadata_db_storage_current())) {
+        scan_walk_release(spool_owner);
+        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_UNMOUNTED);
         return;
     }
     DB_LOG("DB", "discover_end files=%d skipped=%d elapsed_ms=%llu spool=%s rss_kb=%ld",
@@ -835,6 +869,9 @@ static void library_scan_once_with_options(bool force_all_metadata) {
     scan_progress_total = discovered_count;
     scan_progress_phase = LIBRARY_SCAN_PHASE_TAGS;
     bool force_metadata_anywhere = force_all_metadata;
+    /* The proof compares with the whole library's count, so for a folder it only
+     * holds when the folder is the whole library; otherwise the normal path runs
+     * and publishes nothing if nothing changed. */
     if (library_scan_may_skip_update(open_outcome, preserve_rebuild, skipped_count, discovered_count,
                                      metadata_db_get_song_count()) &&
         library_scan_unchanged_fast_path(spool_fd, spool_owner->root_fd, discovered_count,
@@ -844,7 +881,8 @@ static void library_scan_once_with_options(bool force_all_metadata) {
     }
 
     phase_started_ms = db_logging ? db_log_now_ms() : 0;
-    metadata_db_begin_update();
+    if (folder) metadata_db_begin_folder_update(stored_folder);
+    else metadata_db_begin_update();
     DB_LOG("DB", "update_begin files=%d rss_kb=%ld", discovered_count, db_log_rss_kb());
 
     if (lseek(spool_fd, 0, SEEK_SET) < 0) {
@@ -955,14 +993,14 @@ void library_scan_prepare(const library_scan_request_t *request) {
 void library_scan_run(void) {
     switch (scan_job.mode) {
         case LIBRARY_SCAN_MODE_FORCE_METADATA:
-            library_scan_once_with_options(true);
+            library_scan_once_with_options(true, NULL);
             break;
         case LIBRARY_SCAN_MODE_TARGETED:
             library_scan_targeted_once();
             break;
         case LIBRARY_SCAN_MODE_NORMAL:
         default:
-            library_scan_once_with_options(false);
+            library_scan_once_with_options(false, scan_job.scope == LIBRARY_SCAN_SCOPE_FOLDER ? scan_job.scope_name : NULL);
             break;
     }
     metadata_scan_worker_stop();
@@ -972,7 +1010,7 @@ void library_scan_run_full_current(void (*books_rescan)(void),
                                    void (*playlists_rescan)(void)) {
     scan_job.books_rescan = books_rescan;
     scan_job.playlists_rescan = playlists_rescan;
-    library_scan_once_with_options(false);
+    library_scan_once_with_options(false, NULL);
     metadata_scan_worker_stop();
 }
 

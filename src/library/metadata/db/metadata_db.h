@@ -113,6 +113,8 @@ bool metadata_db_try_artist_row(const char * raw_artist, int64_t * out_offset);
 void metadata_db_begin_update(void);
 /* Targeted refresh mode keeps all unselected rows and their song IDs. */
 void metadata_db_begin_targeted_update(void);
+/* A normal update that removes unseen rows only below folder (stored path). */
+void metadata_db_begin_folder_update(const char * folder);
 /* Removes a selected path confirmed missing during a targeted refresh. */
 bool metadata_db_delete_target_path(const char * path);
 

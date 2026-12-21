@@ -219,6 +219,8 @@ extern _Atomic bool update_failed;
 extern bool scan_lazy_active;
 extern bool scan_force_publication;
 extern bool scan_preserve_unseen;
+/* False for an unseen row outside the folder a folder update is limited to. */
+bool scan_unseen_in_scope(const char *path);
 extern bool scan_initializing;
 extern int scan_numeric_fd;
 extern bool scan_tag_private[TAG_COUNT];

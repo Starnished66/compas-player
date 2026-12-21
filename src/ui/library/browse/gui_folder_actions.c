@@ -66,6 +66,7 @@ static lv_obj_t * file_folder_menu_backdrop;
 static char file_folder_menu_path[PATH_MAX];
 static void (*file_folder_select_action)(void);
 static void (*file_folder_set_root_action)(void);
+static void (*file_folder_update_action)(void);
 static file_folder_job_t * file_folder_job;
 static lv_timer_t * file_folder_job_timer;
 static gui_folder_storage_invalidated_cb_t storage_invalidated_cb;
@@ -140,6 +141,7 @@ static lv_obj_t * menu_caller;
 static void hide_file_folder_menu(void) {
     file_folder_select_action = NULL;
     file_folder_set_root_action = NULL;
+    file_folder_update_action = NULL;
     if (file_folder_menu_backdrop) gui_popup_backdrop_hide(file_folder_menu_backdrop);
 }
 
@@ -242,6 +244,7 @@ static void file_folder_menu_backdrop_cb(lv_event_t * e) {
 
 #define FILE_FOLDER_MENU_SELECT_ROW 4u
 #define FILE_FOLDER_MENU_SET_ROOT_ROW 5u
+#define FILE_FOLDER_MENU_UPDATE_ROW 6u
 
 static void file_folder_show_row(unsigned index, bool shown) {
     lv_obj_t * row = build_menu_popup_row(file_folder_menu_popup, index);
@@ -258,6 +261,7 @@ void gui_folder_actions_build_menu(void) {
         { TR("Add to playlist"), file_folder_add_playlist_cb, false, false, NULL },
         { TR("Select"), file_folder_hook_cb, false, false, &file_folder_select_action },
         { TR("Set as Files root"), file_folder_hook_cb, false, false, &file_folder_set_root_action },
+        { TR("Update this folder"), file_folder_hook_cb, false, false, &file_folder_update_action },
         { TR("Cancel"), file_folder_menu_backdrop_cb, false, true, NULL },
     };
     file_folder_menu_popup = build_menu_popup(rows, (int)(sizeof(rows) / sizeof(rows[0])),
@@ -265,6 +269,7 @@ void gui_folder_actions_build_menu(void) {
                                               &file_folder_menu_backdrop);
     file_folder_show_row(FILE_FOLDER_MENU_SELECT_ROW, false);
     file_folder_show_row(FILE_FOLDER_MENU_SET_ROOT_ROW, false);
+    file_folder_show_row(FILE_FOLDER_MENU_UPDATE_ROW, false);
 }
 
 static void file_folder_add_playlist_cb(lv_event_t * e) {
@@ -273,7 +278,7 @@ static void file_folder_add_playlist_cb(lv_event_t * e) {
     if (open_picker_cb) open_picker_cb(file_folder_menu_path);
 }
 
-/* Select and Set as Files root: run the hook the opener registered. */
+/* Select, Set as Files root and Update this folder: run the hook the opener registered. */
 static void file_folder_hook_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     void (*action)(void) = *(void (**)(void))lv_event_get_user_data(e);
@@ -494,14 +499,16 @@ void gui_folder_actions_init(gui_folder_storage_invalidated_cb_t storage_invalid
 }
 
 void gui_folder_actions_open_menu_with_hooks(const char *path, void (*on_select)(void),
-                                             void (*on_set_root)(void)) {
+                                             void (*on_set_root)(void), void (*on_update)(void)) {
     menu_caller = lv_screen_active();
     file_folder_select_action = on_select;
     file_folder_set_root_action = on_set_root;
+    file_folder_update_action = on_update;
     snprintf(file_folder_menu_path, sizeof(file_folder_menu_path), "%s", path ? path : "");
     if (!file_folder_menu_popup || !file_folder_menu_backdrop) return;
     file_folder_show_row(FILE_FOLDER_MENU_SELECT_ROW, on_select != NULL);
     file_folder_show_row(FILE_FOLDER_MENU_SET_ROOT_ROW, on_set_root != NULL);
+    file_folder_show_row(FILE_FOLDER_MENU_UPDATE_ROW, on_update != NULL);
     lv_obj_t * first = build_menu_popup_row(file_folder_menu_popup, 0);
     if (first) lv_obj_scroll_to_y(lv_obj_get_parent(first), 0, LV_ANIM_OFF);
     gui_popup_backdrop_show(file_folder_menu_backdrop);
@@ -509,7 +516,7 @@ void gui_folder_actions_open_menu_with_hooks(const char *path, void (*on_select)
 }
 
 void gui_folder_actions_open_menu(const char *path) {
-    gui_folder_actions_open_menu_with_hooks(path, NULL, NULL);
+    gui_folder_actions_open_menu_with_hooks(path, NULL, NULL, NULL);
 }
 
 void gui_folder_actions_open_menu_for_screen(const char *path, lv_obj_t *caller) {

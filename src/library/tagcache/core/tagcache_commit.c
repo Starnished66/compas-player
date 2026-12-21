@@ -357,7 +357,7 @@ static bool lazy_unseen_row_missing(void (*unlock)(void), void (*lock)(void)) {
             update_failed = true;
             return false;
         }
-        if (stored_path_gone(path, unlock, lock)) return true;
+        if (scan_unseen_in_scope(path) && stored_path_gone(path, unlock, lock)) return true;
     }
     return false;
 }
@@ -394,7 +394,7 @@ static bool end_update_rewrite_index(void (*unlock)(void), void (*lock)(void)) {
         if (!scan_preserve_unseen && !(idx.flag & (FLAG_DELETED | FLAG_SEEN))) {
             char path[TAGCACHE_PATH_MAX];
             if (!reader_string(tag_filename, idx.tag_seek[tag_filename], slot, path, sizeof(path))) return false;
-            bool gone = stored_path_gone(path, unlock, lock);
+            bool gone = scan_unseen_in_scope(path) && stored_path_gone(path, unlock, lock);
             if (!reader_index(slot, &idx)) return false;
             if (gone) idx.flag |= FLAG_DELETED;
         }

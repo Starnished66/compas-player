@@ -29,6 +29,17 @@ bool file_browser_walk_all_songs_excluding_top_level(const char * root, const ch
                                                      int * out_count, atomic_int * progress,
                                                      int * out_skipped);
 
+/* The same walk limited to one folder below root (folder: relative path, "/"
+ * separated, no leading or trailing slash, stored spelling). It delivers exactly
+ * what the full walk delivers for that subtree: the folders above it pass on
+ * their database.ignore / database.unignore state, nothing below a symlinked
+ * folder or in excluded_dir is delivered, and paths are root/folder/... A folder
+ * that is gone delivers nothing and succeeds; one that cannot be read, is spelled
+ * differently from the card (case), is hidden or is excluded_dir returns false. */
+bool file_browser_walk_folder_songs(const char * root, const char * folder, const char * excluded_dir,
+                                    file_browser_song_visit_cb_t cb, void * user,
+                                    int * out_count, atomic_int * progress, int * out_skipped);
+
 /* True when name has an extension the decoders accept (the Files filter). */
 bool file_browser_is_playable_name(const char * name);
 

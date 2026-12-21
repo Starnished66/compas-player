@@ -500,9 +500,13 @@ bool metadata_db_try_artist_row(const char * raw_artist, int64_t * out_offset) {
 }
 
 
+/* The running update is limited to a folder (metadata update lock). */
+static bool folder_update;
+
 void metadata_db_close(void) {
     METADATA_UPDATE_GUARD;
     METADATA_DB_GUARD;
+    folder_update = false;
     display_song_cache_invalidate();
     tagcache_close();
     catalog_unpin_directory();
@@ -532,6 +536,15 @@ void metadata_db_begin_targeted_update(void) {
     if (!metadata_db_db_ready) return;
     display_song_cache_invalidate();
     tagcache_begin_targeted_update_with_lock(metadata_query_unlock, metadata_query_lock);
+}
+
+void metadata_db_begin_folder_update(const char *folder) {
+    METADATA_UPDATE_GUARD;
+    METADATA_DB_GUARD;
+    if (!metadata_db_db_ready) return;
+    display_song_cache_invalidate();
+    tagcache_begin_folder_update_with_lock(metadata_query_unlock, metadata_query_lock, folder);
+    folder_update = true;
 }
 
 bool metadata_db_delete_target_path(const char *path) {
@@ -616,8 +629,12 @@ bool metadata_db_end_update(void) {
     /* Sidecar values remain durable until the scan publishes. After a
      * successful commit we migrate the latest tuple to the published rows;
      * cancellation or publication failure leaves the sidecar untouched. */
+    int32_t generation = tagcache_generation();
     bool ok = tagcache_end_update_with_lock(metadata_query_unlock, metadata_query_lock);
-    if (ok) migrate_sidecar_stats();
+    /* An unchanged folder leaves the rest of the library alone, pending values
+     * included, like an unchanged full update (which never gets here). */
+    if (ok && !(folder_update && tagcache_generation() == generation)) migrate_sidecar_stats();
+    folder_update = false;
     display_song_cache_invalidate();
     capture_tagcache_outcome(true);
     if (ok && catalog_library_id_force_rotation && metadata_db_catalog_identity_prepare())
@@ -647,6 +664,7 @@ void metadata_db_abort_update(void) {
     METADATA_UPDATE_GUARD;
     METADATA_DB_GUARD;
     if (!metadata_db_db_ready) return;
+    folder_update = false;
     tagcache_abort_update();
     display_song_cache_invalidate();
     capture_tagcache_outcome(true);

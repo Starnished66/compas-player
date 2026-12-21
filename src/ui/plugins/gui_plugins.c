@@ -1797,9 +1797,12 @@ void gui_plugins_teardown(void) {
 }
 
 
-bool gui_plugin_refresh_library(void) {
-    if (gui_library_has_background_work()) return false;
-    start_library_rescan();
+bool gui_plugin_refresh_library(const char * folder, bool * invalid_folder) {
+    bool whole = !folder || !folder[0];
+    if (invalid_folder) *invalid_folder = !whole && !gui_library_folder_updatable(folder);
+    if ((invalid_folder && *invalid_folder) || gui_library_has_background_work()) return false;
+    if (whole) start_library_rescan();
+    else if (!start_library_update_folder(folder)) return false;
     return true;
 }
 

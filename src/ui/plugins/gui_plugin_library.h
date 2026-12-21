@@ -59,13 +59,16 @@ bool gui_plugin_library_album_cover(int64_t song_id, int size_px, char * out, si
 int gui_plugin_library_get_artists(int offset, int limit, group_row_t * out_rows);
 int gui_plugin_library_get_albums(int offset, int limit, const char * artist_filter, group_row_t * out_rows);
 
-/* Bridges to the same start_library_rescan() Settings > Update Music
+/* folder (relative to the SD root; NULL or "" for everything) limits the update
+ * to that folder, as the Files folder menu does; false with *invalid_folder set
+ * when it cannot be updated alone.
+ * Bridges to the same start_library_rescan() Settings > Update Music
  * Database's own row calls -- background-thread rescan of MUSIC_ROOT_DIR,
  * showing the same native "Updating music database..." progress screen.
  * A no-op if a rescan is already in flight (start_library_rescan()'s own
  * library_rescan_active guard). Lets a plugin that just wrote new files
  * under plugin.sd_root() make them show up in library_* queries without
  * the user finding the native menu item themselves. */
-bool gui_plugin_refresh_library(void);
+bool gui_plugin_refresh_library(const char * folder, bool * invalid_folder);
 
 #endif /* GUI_PLUGIN_LIBRARY_H */
