@@ -150,6 +150,10 @@ void gui_player_set_transport_skip(const char * directory, int seconds);
  * bounds and playback-generation guard. First resets the held target. */
 void gui_player_hw_seek_steps(int direction, int step_count, bool is_first);
 lv_obj_t * gui_player_get_screen(void);
+/* Shows or hides the rating star, its disc and touch area in every layout
+ * (rebuilds the Player screen when it exists). Rating stays in the song menu. */
+void gui_player_set_rating_visible(bool visible);
+bool gui_player_rating_visible(void);
 /* Returns a malloc'd copy (caller frees) of the currently decoded RGB565
  * cover for `for_index`, square *out_edge x *out_edge, or NULL. Keeping
  * ownership inside gui_player avoids exposing a mutable buffer that is freed

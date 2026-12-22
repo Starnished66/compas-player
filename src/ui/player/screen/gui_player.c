@@ -26,6 +26,7 @@
 #include "../../application/gui.h"
 #include "../../appearance/gui_theme.h"
 #include "../../shell/gui_notifications.h"
+#include "../../shell/gui_reload.h"
 #include "../../library/browse/gui_library.h"
 #include "gui_queue.h"
 #include "../../../library/playlists/playlist_files.h"
@@ -109,6 +110,7 @@ lv_obj_t * format_badge_label = NULL;
 static lv_obj_t * order_icon = NULL;
 lv_obj_t * favorite_circle = NULL;
 static lv_obj_t * player_rating_control = NULL;
+static bool player_rating_hidden;
 lv_obj_t * play_btn = NULL;
 lv_obj_t * prev_btn = NULL;
 lv_obj_t * next_btn = NULL;
@@ -1153,6 +1155,16 @@ lv_obj_t * gui_player_rating_control(void) {
     return player_rating_control;
 }
 
+void gui_player_set_rating_visible(bool visible) {
+    if (player_rating_hidden == !visible) return;
+    player_rating_hidden = !visible;
+    if (gui_player_get_screen()) gui_player_layout_reload_request();
+}
+
+bool gui_player_rating_visible(void) {
+    return !player_rating_hidden;
+}
+
 static void player_rating_sync_colors(lv_obj_t * source) {
     if (!player_rating_control) return;
     lv_color_t color;
@@ -1205,6 +1217,13 @@ static bool player_bind_widgets(lv_obj_t * scr) {
     player_count_row_reset();
     player_roles_t r = { 0 };
     if (!player_find_roles(scr, &r)) return false;
+    if (player_rating_hidden) {
+        /* From here on like a layout that has no star. A custom layout may
+         * place the icon outside the circle. */
+        if (r.fav_circle) lv_obj_add_flag(r.fav_circle, LV_OBJ_FLAG_HIDDEN);
+        if (r.fav_icon) lv_obj_add_flag(r.fav_icon, LV_OBJ_FLAG_HIDDEN);
+        r.fav_circle = r.fav_icon = NULL;
+    }
 
     player_publish_roles(scr, &r);
     player_inline_lyrics_view_t inline_view = player_inline_view_for_bind(

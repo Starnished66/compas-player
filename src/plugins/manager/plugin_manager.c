@@ -210,6 +210,10 @@ static void discard_failed_plugin_resources(lua_State * L, bool aborted) {
         wake_any_key_owner = NULL;
         hw_buttons_set_wake_screen_any_key(false);
     }
+    if (failed_load_owner_matches(rating_hidden_owner, L)) {
+        rating_hidden_owner = NULL;
+        gui_player_set_rating_visible(true);
+    }
     plugin_headset_clear_owner(L);
     plugin_instance_t * failed_inst = plugin_instance_for_state(L);
     plugin_player_actions_clear_owner(L, failed_inst && failed_inst->defined ? failed_inst->id : NULL, aborted);
@@ -599,6 +603,8 @@ void plugin_manager_deinit(void) {
     hw_buttons_set_button_lock_enabled(false);
     wake_any_key_owner = NULL;
     hw_buttons_set_wake_screen_any_key(false);
+    rating_hidden_owner = NULL;
+    gui_player_set_rating_visible(true);
     ui_customization_set_override(NULL);
     ui_layout_sequence = 0;
     plugin_progress_reset();

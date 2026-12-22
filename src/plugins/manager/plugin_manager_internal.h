@@ -280,6 +280,8 @@ void plugin_album_cover_cancel_all(void);
 void plugin_album_cover_poll(void);
 extern lua_State * button_lock_owner;
 extern lua_State * wake_any_key_owner;
+/* plugin_layout.c */
+extern lua_State * rating_hidden_owner;
 extern const luaL_Reg plugin_storage_funcs[];
 extern const luaL_Reg plugin_secrets_funcs[];
 extern const luaL_Reg plugin_system_funcs[];

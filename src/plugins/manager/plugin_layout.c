@@ -495,6 +495,34 @@ static int l_plugin_set_player_layout(lua_State * L) {
     return 0;
 }
 
+lua_State * rating_hidden_owner = NULL;
+
+/* plugin.set_now_playing_rating_visible(visible): the rating star of the Now
+ * Playing screen, in every layout. Not persisted; the owning plugin's unload or
+ * failed load shows it again. */
+static int l_plugin_set_now_playing_rating_visible(lua_State * L) {
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    lua_State * owner = plugin_lua_main_state(L);
+    plugin_instance_t * inst = plugin_instance_for_state(owner);
+    if (!inst || !inst->defined || inst->disposing || inst->aborted)
+        return luaL_error(L, "plugin.set_now_playing_rating_visible: plugin is not active");
+    bool visible = lua_toboolean(L, 1);
+    /* Like plugin.eq_set_locked: one owner; others get false and change nothing. */
+    if (rating_hidden_owner && rating_hidden_owner != owner) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    rating_hidden_owner = visible ? NULL : owner;
+    gui_player_set_rating_visible(visible);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int l_plugin_get_now_playing_rating_visible(lua_State * L) {
+    lua_pushboolean(L, gui_player_rating_visible());
+    return 1;
+}
+
 static int l_plugin_restore_player_layout(lua_State * L) {
     plugin_instance_t * inst = plugin_instance_for_state(plugin_lua_main_state(L));
     if (!inst || !inst->defined || !inst->id[0])
@@ -539,6 +567,8 @@ const luaL_Reg plugin_layout_funcs[] = {
     { "set_launcher_layout",       l_plugin_set_launcher_layout },
     { "set_player_layout",         l_plugin_set_player_layout },
     { "restore_player_layout",     l_plugin_restore_player_layout },
+    { "set_now_playing_rating_visible", l_plugin_set_now_playing_rating_visible },
+    { "get_now_playing_rating_visible", l_plugin_get_now_playing_rating_visible },
     { "register_player_action",    l_plugin_register_player_action },
     { "refresh_theme",             l_plugin_refresh_theme },
     { "reload_ui",                 l_plugin_reload_ui },
