@@ -152,6 +152,8 @@ static const luaL_Reg plugin_funcs[] = {
     { "library_song_count",        l_plugin_library_song_count },
     { "get_files_root",            l_plugin_get_files_root },
     { "set_files_root",            l_plugin_set_files_root },
+    { "get_auto_update_library",   l_plugin_get_auto_update_library },
+    { "set_auto_update_library",   l_plugin_set_auto_update_library },
     { "library_get_songs",         l_plugin_library_get_songs },
     { "library_search",            l_plugin_library_search },
     { "library_get_song",          l_plugin_library_get_song },

@@ -6,6 +6,7 @@
 
 #include "../../../ui/plugins/gui_plugin_library.h"
 #include "../../../ui/library/browse/gui_library.h"
+#include "../../../ui/settings/gui_settings.h"
 #include "../../../core/persistence/settings.h"
 #include "../../../library/metadata/db/metadata_db.h"
 
@@ -166,6 +167,19 @@ int l_plugin_get_files_root(lua_State * L) {
 int l_plugin_set_files_root(lua_State * L) {
     lua_pushboolean(L, gui_library_set_files_root(luaL_checkstring(L, 1)));
     return 1;
+}
+
+/* plugin.get_auto_update_library() -> boolean: Settings > Library > Update after card changes */
+int l_plugin_get_auto_update_library(lua_State * L) {
+    lua_pushboolean(L, current_settings.auto_update_library);
+    return 1;
+}
+
+/* plugin.set_auto_update_library(enabled) -- saved like the Settings toggle */
+int l_plugin_set_auto_update_library(lua_State * L) {
+    luaL_checktype(L, 1, LUA_TBOOLEAN);
+    gui_settings_set_auto_update_library(lua_toboolean(L, 1));
+    return 0;
 }
 
 /* plugin.library_get_songs(offset, limit, filters) -> { song, ... }, total

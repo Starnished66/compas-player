@@ -1380,6 +1380,7 @@ const i18n_entry_t i18n_entries_es[] = {
     {"Update", (const char * const[]){"Actualizar"}, 1},
     {"Update & reboot", (const char * const[]){"Actualizar y reiniciar"}, 1},
     {"Update All", (const char * const[]){"Actualizar todo"}, 1},
+    {"Update after card changes", (const char * const[]){"Actualizar tras cambios en la tarjeta"}, 1},
     {"Update available", (const char * const[]){"Actualización disponible"}, 1},
     {"Update available · %s", (const char * const[]){"Actualización disponible · %s"}, 1},
     {"Update diagnostics must be stored on the SD card.", (const char * const[]){"Los datos de diagnóstico de la actualización deben guardarse en la tarjeta SD."}, 1},

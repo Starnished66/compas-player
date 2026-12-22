@@ -44,6 +44,7 @@ lv_obj_t * build_dac_home_screen(void);
 
 void gui_settings_sync_crossfade_toggle(void);
 void gui_settings_sync_gapless_toggle(void);
+void gui_settings_set_auto_update_library(bool enabled); /* saves and updates the Settings toggle */
 void gui_settings_sync_brightness(int percent);
 void gui_settings_sync_sleep_timer_toggle(void);
 void gui_settings_sync_car_mode(void);

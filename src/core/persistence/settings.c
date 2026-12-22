@@ -153,6 +153,7 @@ static const pfield_t plain_fields[] = {
     PF("show_battery_percent", PF_BOOL, show_battery_percent),
     PF("show_artist_images", PF_BOOL, show_artist_images),
     PF("peq_graph_include_preamp", PF_BOOL, peq_graph_include_preamp),
+    PF("auto_update_library", PF_BOOL, auto_update_library),
     PF("join_albums", PF_BOOL, join_albums),
     PF("idle_shutdown_enabled", PF_BOOL, idle_shutdown_enabled),
     PF("idle_shutdown_minutes", PF_INT, idle_shutdown_minutes),
@@ -519,6 +520,7 @@ static void set_defaults(player_settings_t * out) {
     out->safe_charging_enabled = false; /* off means leave the PMIC charge-current setting untouched */
     out->show_battery_percent = true; /* on by default -- matches every previous version's always-on behavior */
     out->show_artist_images = true;
+    out->auto_update_library = false;
     out->join_albums = false;
     out->peq_graph_include_preamp = false;
     out->file_sort_mode = 0;

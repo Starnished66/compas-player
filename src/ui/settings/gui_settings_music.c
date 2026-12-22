@@ -20,6 +20,7 @@
 
 static lv_obj_t * settings_crossfade_toggle_img = NULL;
 static lv_obj_t * settings_gapless_toggle_img = NULL;
+static lv_obj_t * auto_update_library_toggle;
 static lv_obj_t * settings_library_screen;
 static lv_obj_t * settings_sorting_screen;
 enum { SORTING_CONTEXT_FILES, SORTING_CONTEXT_ALBUMS, SORTING_CONTEXT_ALL_SONGS, SORTING_CONTEXT_ARTISTS,
@@ -660,6 +661,17 @@ static void sorting_row_cb(lv_event_t * e) {
     nav_push(settings_sorting_screen);
 }
 
+void gui_settings_set_auto_update_library(bool enabled) {
+    current_settings.auto_update_library = enabled;
+    settings_save_async(&current_settings);
+    if (auto_update_library_toggle) lv_obj_set_state(auto_update_library_toggle, LV_STATE_CHECKED, enabled);
+}
+
+static void auto_update_library_switch_event_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
+    gui_settings_set_auto_update_library(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
+}
+
 static void join_albums_switch_event_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
     current_settings.join_albums = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
@@ -692,22 +704,25 @@ static void files_root_row_cb(lv_event_t * e) {
 }
 
 static lv_obj_t * build_library_category_screen(void) {
-    pill_list_item_t items[6 + PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS];
+    pill_list_item_t items[7 + PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS];
     lv_obj_t * files_root_row = NULL;
     items[0] = (pill_list_item_t){ .label = TR("Update music database"),
         .accessory = PILL_ACCESSORY_CHEVRON, .on_click = update_music_database_row_cb };
-    items[1] = (pill_list_item_t){ .label = TR("Refresh all metadata"),
+    items[1] = (pill_list_item_t){ .label = TR("Update after card changes"),
+        .accessory = PILL_ACCESSORY_TOGGLE, .toggle_initial_state = current_settings.auto_update_library,
+        .on_toggle_change = auto_update_library_switch_event_cb, .out_toggle_img = &auto_update_library_toggle };
+    items[2] = (pill_list_item_t){ .label = TR("Refresh all metadata"),
         .accessory = PILL_ACCESSORY_CHEVRON, .on_click = refresh_all_metadata_row_cb };
-    items[2] = (pill_list_item_t){ .label = TR("Refresh all covers"),
+    items[3] = (pill_list_item_t){ .label = TR("Refresh all covers"),
         .accessory = PILL_ACCESSORY_CHEVRON, .on_click = refresh_all_covers_row_cb };
-    items[3] = (pill_list_item_t){ .label = TR("Sorting"), .accessory = PILL_ACCESSORY_CHEVRON,
+    items[4] = (pill_list_item_t){ .label = TR("Sorting"), .accessory = PILL_ACCESSORY_CHEVRON,
         .on_click = sorting_row_cb };
-    items[4] = (pill_list_item_t){ .label = TR("Join albums without album artist"),
+    items[5] = (pill_list_item_t){ .label = TR("Join albums without album artist"),
         .accessory = PILL_ACCESSORY_TOGGLE, .toggle_initial_state = current_settings.join_albums,
         .on_toggle_change = join_albums_switch_event_cb };
-    items[5] = (pill_list_item_t){ .label = TR("Files root"), .accessory = PILL_ACCESSORY_CHEVRON,
+    items[6] = (pill_list_item_t){ .label = TR("Files root"), .accessory = PILL_ACCESSORY_CHEVRON,
         .on_click = files_root_row_cb, .out_row = &files_root_row };
-    int count = append_plugin_list_rows(items, 6, PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS,
+    int count = append_plugin_list_rows(items, 7, PLUGIN_MAX_MUSIC_LIBRARY_LIST_ITEMS,
         plugin_manager_get_music_library_list_item_count,
         plugin_manager_get_music_library_list_item_label,
         plugin_manager_get_music_library_list_item_options,
@@ -737,7 +752,7 @@ void settings_music_build_screens(void) {
 void settings_music_teardown_screens(void) {
     gui_play_through_deinit();
     delete_screen(&settings_library_screen);
-    files_root_summary = NULL;
+    files_root_summary = auto_update_library_toggle = NULL;
     gui_popup_teardown(&files_root_reset_popup);
     delete_screen(&settings_sorting_screen);
     memset(settings_sorting_options, 0, sizeof(settings_sorting_options));

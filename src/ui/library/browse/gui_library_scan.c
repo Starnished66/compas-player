@@ -247,6 +247,18 @@ static void library_prompt_set_database_update_body(void) {
                           TR("Update the library to apply it. This may take a while."));
 }
 
+/* Settings > Library > Update after card changes. Only a healthy library in
+ * the current format: a rebuild or a format update always asks. */
+static bool library_updates_without_asking(void) {
+    return current_settings.auto_update_library &&
+           metadata_db_get_load_outcome() == METADATA_DB_LOAD_SUCCESS_NORMAL && !metadata_db_update_required(NULL);
+}
+
+static bool library_auto_update_pending(void) {
+    return current_settings.auto_update_library && library_prompt_request.state == LIBRARY_PROMPT_REQUEST_PENDING &&
+           library_prompt_request.reason == LIBRARY_PROMPT_FILES_CHANGED;
+}
+
 /* After boot: an older database format asks the user to update it. */
 static void library_prompt_database_update_if_needed(void) {
     if (metadata_db_update_required(NULL))
@@ -377,7 +389,7 @@ void gui_library_poll_boot_prompt(void) {
         return;
     }
     if (has_request && gui_library_navigation_blocked()) {
-        library_prompt_drop_all();
+        if (!library_auto_update_pending()) library_prompt_drop_all();
         return;
     }
 
@@ -411,6 +423,14 @@ void gui_library_poll_boot_prompt(void) {
     if (library_prompt_request.state != LIBRARY_PROMPT_REQUEST_PENDING ||
         !library_update_prompt_popup.popup || !library_prompt_environment_idle()) return;
 
+    if (library_auto_update_pending()) {
+        /* A replaced card is mounted before its library is loaded: wait for it. */
+        if (file_folder_job_storage_invalidated()) return;
+        if (library_updates_without_asking()) {
+            start_library_auto_rescan(); /* drops the request */
+            return;
+        }
+    }
     library_prompt_update_labels(library_prompt_request.reason);
     library_prompt_request.state = LIBRARY_PROMPT_REQUEST_VISIBLE;
     gui_popup_show(&library_update_prompt_popup);
@@ -434,6 +454,9 @@ static void report_library_cache_load(void) {
         case METADATA_DB_LOAD_SUCCESS_NORMAL:
             if (library_cache_load_announce_loaded) show_info_toast(TR("Library loaded"));
             library_prompt_database_update_if_needed();
+            /* A card put back may have new songs; a pending format update asks first. */
+            if (library_cache_load_announce_loaded && library_updates_without_asking())
+                library_prompt_enqueue(LIBRARY_PROMPT_FILES_CHANGED, library_cache_load_card_generation);
             break;
     }
 }
