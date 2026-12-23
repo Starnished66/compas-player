@@ -345,6 +345,15 @@ static const char * storage_backing_device(void) {
     return "/dev/mmcblk0";
 }
 
+/* The card Storage last exported. Its LUN keeps the old card open after a
+ * swap, so the new card always has another device number. */
+static dev_t storage_exported_dev;
+
+static dev_t block_device_number(const char * path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISBLK(st.st_mode) ? st.st_rdev : 0;
+}
+
 bool usb_mode_control_cable_connected(void) {
     return battery_get_external_power_state() == BATTERY_EXTERNAL_POWER_CONNECTED;
 }
@@ -694,6 +703,7 @@ static bool usb_mode_control_apply_gadget_locked(usb_mode_t mode) {
             subprocess_run_checked(argv, NULL, 0, SCRIPT_TIMEOUT_MS, &exit_code);
             bool ok = exit_code == 0 && udc_becomes_bound(ANDROID0_UDC_PATH) && function_linked(ANDROID0_DIR, "mass_storage.");
             fprintf(stderr, "usb_mode_control: Storage start exit=%d -> %s\n", exit_code, ok ? "ok" : "FAILED");
+            storage_exported_dev = ok ? block_device_number(storage_device) : 0;
             return ok;
         }
         case USB_MODE_ADB:
@@ -1238,6 +1248,8 @@ bool usb_mode_control_storage_can_rebind(void) {
     udc_value_kind_t kind;
     if (!read_udc_value(ANDROID0_UDC_PATH, controller, sizeof(controller), &kind)) return false;
     if (kind == UDC_VALUE_UNBOUND) return true;
+    if (function_linked(ANDROID0_DIR, "mass_storage.") &&
+        (!storage_exported_dev || block_device_number(storage_backing_device()) != storage_exported_dev)) return true;
 
     char state[32];
     return storage_host_state(state, sizeof(state)) &&
