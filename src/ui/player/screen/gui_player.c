@@ -1888,6 +1888,7 @@ void gui_player_remember_volume_percent(int32_t percent) {
     } else {
         current_settings.volume = (float) percent / 100.0f;
     }
+    gui_player_volume_pause_sync(percent);
 }
 
 void gui_player_set_car_mode_enabled(bool enabled) {

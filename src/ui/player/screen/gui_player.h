@@ -182,6 +182,10 @@ void play_track_at_from(int index, double start_seconds);
 bool gui_player_local_playback_allowed(void);
 bool gui_player_transport_button(int direction); /* -1 previous, 0 play/pause, 1 next */
 void toggle_play_pause(void);
+/* Pauses when the user's volume reaches zero and resumes that pause when it goes up. */
+void gui_player_volume_pause_sync(int32_t percent);
+/* The output went away: turning the volume up must not resume into nothing. */
+void gui_player_volume_pause_cancel(void);
 int compute_manual_step_index(int index, int direction);
 void arm_next_track_for_audio(int current_index);
 

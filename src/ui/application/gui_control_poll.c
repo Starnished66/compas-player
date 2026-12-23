@@ -402,7 +402,10 @@ static void poll_output_connection(void) {
     output_connected = get_headphone_state() != HEADPHONE_STATE_NONE || bt_connected_debounced || usb_connected;
     /* Pause playback on disconnect while preserving decoder and position
      * so playback can resume when an output is reconnected. */
-    if (was_connected && !output_connected) pause_for_missing_output();
+    if (was_connected && !output_connected) {
+        gui_player_volume_pause_cancel();
+        pause_for_missing_output();
+    }
 
     /* A route switch can start or end the line-out hold on the volume sliders; the
      * sync is idempotent and touches no style when the states already match. */

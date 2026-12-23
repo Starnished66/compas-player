@@ -239,7 +239,11 @@ void on_file_selected_stay(char ** new_playlist, int count, int selected_index) 
     stay_on_screen_once = false;
 }
 
+/* Paused by turning the volume down to zero; turning it up again resumes. */
+static bool paused_at_zero_volume;
+
 void toggle_play_pause(void) {
+    paused_at_zero_volume = false; /* any explicit play or pause takes over */
     if (!gui_player_local_playback_allowed()) return;
     reset_decoder_failure_tracking();
     if (player_queue_model_current() < 0) return; /* nothing loaded yet */
@@ -284,6 +288,21 @@ void toggle_play_pause(void) {
         gui_player_queue_checkpoint_urgent();
         plugin_manager_notify_paused();
     }
+}
+
+void gui_player_volume_pause_sync(int32_t percent) {
+    if (percent <= 0) {
+        if (!audio_is_playing()) return;
+        toggle_play_pause();
+        paused_at_zero_volume = audio_is_paused();
+    } else if (paused_at_zero_volume) {
+        paused_at_zero_volume = false;
+        if (audio_is_paused()) toggle_play_pause();
+    }
+}
+
+void gui_player_volume_pause_cancel(void) {
+    paused_at_zero_volume = false;
 }
 
 void play_btn_event_cb(lv_event_t * e) {
