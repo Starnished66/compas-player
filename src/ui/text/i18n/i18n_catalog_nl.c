@@ -211,7 +211,7 @@ const i18n_entry_t i18n_entries_nl[] = {
     {"Case", (const char * const[]){"Hoesje"}, 1},
     {"Center", (const char * const[]){"Midden"}, 1},
     {"Channels", (const char * const[]){"Kanalen"}, 1},
-    {"Charge limit (85%)", (const char * const[]){"Laadlimiet (85%)"}, 1},
+    {"Charge limit", (const char * const[]){"Laadlimiet"}, 1},
     {"Charge to at least %d%% or connect power before updating.", (const char * const[]){"Laad de accu tot minstens %d%% op of sluit voeding aan voordat je bijwerkt."}, 1},
     {"Charge to at least 30%% or connect power before updating.", (const char * const[]){"Laad de accu tot minstens 30%% op of sluit voeding aan voordat je bijwerkt."}, 1},
     {"Charging", (const char * const[]){"Opladen"}, 1},

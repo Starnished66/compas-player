@@ -211,7 +211,7 @@ const i18n_entry_t i18n_entries_vi[] = {
     {"Case", (const char * const[]){"Hộp sạc"}, 1},
     {"Center", (const char * const[]){"Ở giữa"}, 1},
     {"Channels", (const char * const[]){"Kênh"}, 1},
-    {"Charge limit (85%)", (const char * const[]){"Giới hạn sạc (85%)"}, 1},
+    {"Charge limit", (const char * const[]){"Giới hạn sạc"}, 1},
     {"Charge to at least %d%% or connect power before updating.", (const char * const[]){"Sạc tới ít nhất %d%% hoặc kết nối nguồn trước khi cập nhật."}, 1},
     {"Charge to at least 30%% or connect power before updating.", (const char * const[]){"Sạc tới ít nhất 30%% hoặc kết nối nguồn trước khi cập nhật."}, 1},
     {"Charging", (const char * const[]){"Sạc"}, 1},

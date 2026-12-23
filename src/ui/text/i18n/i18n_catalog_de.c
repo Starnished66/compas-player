@@ -211,7 +211,7 @@ const i18n_entry_t i18n_entries_de[] = {
     {"Case", (const char * const[]){"Ladecase"}, 1},
     {"Center", (const char * const[]){"Mitte"}, 1},
     {"Channels", (const char * const[]){"Kanäle"}, 1},
-    {"Charge limit (85%)", (const char * const[]){"Ladegrenze (85 %)"}, 1},
+    {"Charge limit", (const char * const[]){"Ladegrenze"}, 1},
     {"Charge to at least %d%% or connect power before updating.", (const char * const[]){"Lade den Akku auf mindestens %d%% oder schließe vor dem Update das Netzteil an."}, 1},
     {"Charge to at least 30%% or connect power before updating.", (const char * const[]){"Lade den Akku auf mindestens 30%% oder schließe vor dem Update das Netzteil an."}, 1},
     {"Charging", (const char * const[]){"Laden"}, 1},

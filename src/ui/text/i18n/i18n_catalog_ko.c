@@ -211,7 +211,7 @@ const i18n_entry_t i18n_entries_ko[] = {
     {"Case", (const char * const[]){"케이스"}, 1},
     {"Center", (const char * const[]){"가운데"}, 1},
     {"Channels", (const char * const[]){"채널"}, 1},
-    {"Charge limit (85%)", (const char * const[]){"충전 제한 (85%)"}, 1},
+    {"Charge limit", (const char * const[]){"충전 제한"}, 1},
     {"Charge to at least %d%% or connect power before updating.", (const char * const[]){"업데이트 전에 %d%% 이상 충전하거나 전원을 연결하세요."}, 1},
     {"Charge to at least 30%% or connect power before updating.", (const char * const[]){"업데이트 전에 30%% 이상 충전하거나 전원을 연결하세요."}, 1},
     {"Charging", (const char * const[]){"충전 중"}, 1},

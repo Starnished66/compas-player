@@ -1118,7 +1118,7 @@ static void idle_power_off(void) {
 static void idle_suspend_keep_panel_dark(void) {
     last_presented_screen = NULL;
     screen_off_since_tick = lv_tick_get();
-    charge_limiter_poll(current_settings.charge_limiter_enabled, true);
+    charge_limiter_poll(settings_charge_limit(&current_settings), true);
     safe_charging_poll(current_settings.safe_charging_enabled, true);
 }
 

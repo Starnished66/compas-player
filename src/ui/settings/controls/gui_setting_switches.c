@@ -58,14 +58,6 @@ void led_indicator_switch_event_cb(lv_event_t * e) {
     settings_save_async(&current_settings);
 }
 
-void charge_limiter_switch_event_cb(lv_event_t * e) {
-    bool checked;
-    if (!switch_value_changed(e, &checked)) return;
-    current_settings.charge_limiter_enabled = checked;
-    charge_limiter_poll(current_settings.charge_limiter_enabled, true);
-    settings_save_async(&current_settings);
-}
-
 void safe_charging_switch_event_cb(lv_event_t * e) {
     bool checked;
     if (!switch_value_changed(e, &checked)) return;

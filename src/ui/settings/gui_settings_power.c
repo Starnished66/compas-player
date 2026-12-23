@@ -5,11 +5,12 @@
 #include "../text/i18n/i18n.h"
 #include "../network/gui_network.h"
 #include "../widgets/builders/screen_builders.h"
+#include "../../hardware/power/charge_limiter.h"
 #include <stdio.h>
 #include "gui_settings_internal.h"
 
 static lv_obj_t * settings_usb_dac_charging_switch;
-static lv_obj_t * charge_limit_switch, *safe_charge_switch, *charge_led_switch;
+static lv_obj_t * charge_limit_menu, *safe_charge_switch, *charge_led_switch;
 static lv_obj_t * settings_usb_dac_charging_row;
 #if BOARD_R1_HARDWARE
 static void usb_dac_charging_switch_event_cb(lv_event_t * e);
@@ -332,12 +333,53 @@ static void idle_shutdown_row_cb(lv_event_t * e) {
     if (lv_event_get_code(e) == LV_EVENT_CLICKED) nav_push(idle_shutdown_screen);
 }
 
-static void power_screen_loaded_cb(lv_event_t *e) {
-    (void)e;
-    lv_obj_set_state(charge_limit_switch, LV_STATE_CHECKED, current_settings.charge_limiter_enabled);
+/* The menu's options: Off, then CHARGE_LIMIT_STEPS. */
+static unsigned charge_limit_option(void) {
+    int limit = settings_charge_limit(&current_settings);
+    for (int i = 0; i < CHARGE_LIMIT_STEP_COUNT; i++)
+        if (CHARGE_LIMIT_STEPS[i] == limit) return (unsigned) i + 1;
+    return 0;
+}
+
+static void charge_limit_menu_sync(void) {
+    if (charge_limit_menu) gui_option_menu_set_selected(charge_limit_menu, charge_limit_option());
+}
+
+static void charge_limit_selected(unsigned selected) {
+    current_settings.charge_limiter_enabled = selected > 0;
+    if (selected > 0) current_settings.charge_limit_percent = CHARGE_LIMIT_STEPS[selected - 1];
+    charge_limiter_poll(settings_charge_limit(&current_settings), true);
+    settings_save_async(&current_settings);
+    charge_limit_menu_sync();
+}
+
+bool gui_settings_set_charge_limit(int percent) {
+    if (percent == 0) { charge_limit_selected(0); return true; }
+    for (unsigned i = 0; i < CHARGE_LIMIT_STEP_COUNT; i++)
+        if (CHARGE_LIMIT_STEPS[i] == percent) { charge_limit_selected(i + 1); return true; }
+    return false;
+}
+
+static void add_charge_limit_row(lv_obj_t * list) {
+    char options[64];
+    int used = snprintf(options, sizeof(options), "%s", TR("Off"));
+    for (int i = 0; i < CHARGE_LIMIT_STEP_COUNT && used < (int) sizeof(options); i++)
+        used += snprintf(options + used, sizeof(options) - (size_t) used, "\n%d%%", CHARGE_LIMIT_STEPS[i]);
+    charge_limit_menu = add_pill_option_menu_row(list, TR("Charge limit"), options, charge_limit_option(),
+                                                 charge_limit_selected);
+}
+
+void gui_settings_sync_power(void) {
+    if (!settings_power_screen) return;
+    charge_limit_menu_sync();
     lv_obj_set_state(safe_charge_switch, LV_STATE_CHECKED, current_settings.safe_charging_enabled);
     lv_obj_set_state(charge_led_switch, LV_STATE_CHECKED, current_settings.led_indicator_enabled);
     gui_settings_sync_usb_dac_charging_toggle();
+}
+
+static void power_screen_loaded_cb(lv_event_t *e) {
+    (void)e;
+    gui_settings_sync_power();
 }
 
 static lv_obj_t * build_settings_power_screen(void) {
@@ -346,9 +388,8 @@ static lv_obj_t * build_settings_power_screen(void) {
     lv_obj_add_event_cb(scr, power_screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
     add_pill_chevron_row(list, TR("Idle shutdown"), idle_shutdown_row_cb);
     add_section_header(list, TR("Charging"));
+    add_charge_limit_row(list);
     pill_list_item_t items[] = {
-        { TR("Charge limit (85%)"), PILL_ACCESSORY_TOGGLE,
-          current_settings.charge_limiter_enabled, NULL, charge_limiter_switch_event_cb, NULL, &charge_limit_switch },
         { TR("Safe charging (500mA)"), PILL_ACCESSORY_TOGGLE,
           current_settings.safe_charging_enabled, NULL, safe_charging_switch_event_cb, NULL, &safe_charge_switch },
         { TR("LED charge indicator"), PILL_ACCESSORY_TOGGLE,
@@ -404,7 +445,7 @@ void settings_power_teardown_screens(void) {
     idle_action_section = NULL;
     idle_action_poweroff_row = idle_action_suspend_row = NULL;
     idle_action_poweroff_check = idle_action_suspend_check = NULL;
-    settings_usb_dac_charging_switch = settings_usb_dac_charging_row = NULL;
+    settings_usb_dac_charging_switch = settings_usb_dac_charging_row = charge_limit_menu = NULL;
     delete_screen(&settings_power_screen);
 }
 

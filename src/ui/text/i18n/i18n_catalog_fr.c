@@ -211,7 +211,7 @@ const i18n_entry_t i18n_entries_fr[] = {
     {"Case", (const char * const[]){"Boîtier"}, 1},
     {"Center", (const char * const[]){"Centre"}, 1},
     {"Channels", (const char * const[]){"Canaux"}, 1},
-    {"Charge limit (85%)", (const char * const[]){"Limite de charge (85 %)"}, 1},
+    {"Charge limit", (const char * const[]){"Limite de charge"}, 1},
     {"Charge to at least %d%% or connect power before updating.", (const char * const[]){"Chargez à au moins %d%% ou branchez l'alimentation avant la mise à jour."}, 1},
     {"Charge to at least 30%% or connect power before updating.", (const char * const[]){"Chargez à au moins 30%% ou branchez l’alimentation avant la mise à jour."}, 1},
     {"Charging", (const char * const[]){"Charge"}, 1},

@@ -38,8 +38,9 @@ const setting_desc_t settings_reg_device[] = {
                  IDLE_SHUTDOWN_STEP_COUNT, "min", SET_APPLY_LIVE),
     BOOL_ENTRY("idle_suspend_enabled", "power", "Suspend to RAM", idle_suspend_enabled,
                SET_APPLY_LIVE),
-    /* Charge settings are only the two booleans the device offers, never a level. */
-    BOOL_ENTRY("charge_limiter_enabled", "power", "Charge limit (85%)", charge_limiter_enabled, SET_APPLY_LIVE),
+    BOOL_ENTRY("charge_limiter_enabled", "power", "Charge limit", charge_limiter_enabled, SET_APPLY_LIVE),
+    PRESET_ENTRY("charge_limit_percent", "power", "Charge limit", charge_limit_percent, CHARGE_LIMIT_STEPS,
+                 CHARGE_LIMIT_STEP_COUNT, "%", SET_APPLY_LIVE),
     BOOL_ENTRY("safe_charging_enabled", "power", "Safe charging (500mA)", safe_charging_enabled, SET_APPLY_LIVE),
     BOOL_ENTRY("led_indicator_enabled", "power", "LED charge indicator", led_indicator_enabled, SET_APPLY_LIVE),
 

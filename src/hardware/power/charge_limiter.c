@@ -80,6 +80,8 @@ static baseline_t baseline;
 #endif
 static bool voltage_limited;
 #if CHARGE_LIMITER_ACTIVE
+static bool percent_held; /* charging is off because the battery reached its percent limit */
+static bool charging_maybe_off; /* the limit tried to switch charging off and has not confirmed it back on */
 /* REG18H is shared by the periodic charge limiter and the USB DAC session.
  * Keep the inhibit state and every REG18 read/modify/write under this lock so
  * a poll cannot undo the DAC's temporary charger disable. */
@@ -88,6 +90,7 @@ static bool dac_charger_inhibited;
 /* A DAC session captured its baseline and is still journaling it: polling must
  * not change the bit until begin or release. */
 static bool dac_charger_reserved;
+static bool powering_off;
 #if BOARD_R1_HARDWARE
 static bool dac_saved_charger_enabled;
 #endif
@@ -259,14 +262,82 @@ static bool set_axp_current_exact(uint8_t target) {
     return (v & AXP_CURRENT_MASK) == target;
 }
 /* The caller holds axp_charger_mutex. */
-static bool enable_axp_charger(void) {
+static bool set_axp_charger(bool on) {
     if (dac_charger_inhibited || dac_charger_reserved) return true;
     uint8_t v;
     if (!axp_read(AXP_REG_MODULE_EN, &v)) return false;
-    if (v & AXP_CHG_EN) return true;
-    v |= AXP_CHG_EN;
+    if (((v & AXP_CHG_EN) != 0) == on) return true;
+    v ^= AXP_CHG_EN;
     return axp_write(AXP_REG_MODULE_EN, v) && axp_read(AXP_REG_MODULE_EN, &v) &&
-           (v & AXP_CHG_EN) != 0;
+           ((v & AXP_CHG_EN) != 0) == on;
+}
+
+#if HAS_MP2731
+/* The MP2731 driver rewrites the chip's charge bit itself, so ask the driver:
+ * 0 stops charging and keeps the player running from the cable. */
+#define MP_CHARGING_PATH "/sys/class/power_supply/" MP2731_CHARGER_DEVICE "/step_charging_enabled"
+static bool percent_limit_supported(void) { return access(MP_CHARGING_PATH, W_OK) == 0; }
+static bool set_mp_charging(bool on) {
+    if (!percent_limit_supported()) return on;
+    int current;
+    FILE *f = fopen(MP_CHARGING_PATH, "r");
+    bool ok = f && fscanf(f, "%d", &current) == 1;
+    if (f) fclose(f);
+    if (!ok) return false;
+    if ((current != 0) == on) return true;
+    f = fopen(MP_CHARGING_PATH, "w");
+    if (!f) return false;
+    ok = fprintf(f, "%d\n", on) > 0;
+    return fclose(f) == 0 && ok;
+}
+#else
+static bool percent_limit_supported(void) { return true; }
+#endif
+
+/* The caller holds axp_charger_mutex. */
+static bool set_charging(bool on) {
+    if (!on) charging_maybe_off = true;
+#if HAS_MP2731
+    bool ok = set_axp_charger(true);
+    ok = set_mp_charging(on) && ok;
+#else
+    bool ok = set_axp_charger(on);
+#endif
+    if (on && ok) charging_maybe_off = false;
+    return ok;
+}
+
+/* 80% and 90% have no matching charge voltage, so charging is switched off at
+ * that level. The gauge falls a few percent once charging stops: charging
+ * starts again below the lowest level of the first minutes, not a fixed step
+ * below the limit, or it would switch on and off. Unplugging starts over. */
+#define PERCENT_RESUME_BELOW 3
+#define PERCENT_SETTLE_SECONDS 300
+#define PERCENT_SETTLE_DROP_MAX 10
+static bool percent_limit_reached(int limit) {
+    static struct { int limit, floor; bool reached; struct timespec settled_at; } state;
+    if (limit != state.limit) { state.limit = limit; state.reached = false; }
+    if (limit <= 0 || limit == CHARGE_LIMIT_VOLTAGE_PERCENT) return false;
+    int level = battery_get_percent();
+    if (!state.reached && level < limit) return false;
+    if (battery_get_external_power_state() == BATTERY_EXTERNAL_POWER_DISCONNECTED) return state.reached = false;
+    if (level < 0) return state.reached;
+
+    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    if (!state.reached) {
+        state.reached = true;
+        state.floor = level;
+        state.settled_at = plus_seconds(now, PERCENT_SETTLE_SECONDS);
+    }
+    if (before(&now, &state.settled_at)) {
+        if (level < state.floor) state.floor = level;
+        return true;
+    }
+    int floor = state.floor;
+    if (floor > limit) floor = limit;
+    if (floor < limit - PERCENT_SETTLE_DROP_MAX) floor = limit - PERCENT_SETTLE_DROP_MAX;
+    if (level <= floor - PERCENT_RESUME_BELOW) state.reached = false;
+    return state.reached;
 }
 
 /* The periodic polls never wait behind a DAC session's charger work, which
@@ -419,15 +490,19 @@ bool charge_limiter_extend_poweron_delay(void) {
 #endif
 }
 
-void charge_limiter_poll(bool enabled, bool force) {
+void charge_limiter_poll(int limit_percent, bool force) {
 #if !CHARGE_LIMITER_ACTIVE
-    (void)enabled; (void)force;
+    (void)limit_percent; (void)force;
 #else
     static struct timespec next_run, retry_deadline;
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
     if (!force && next_run.tv_sec && before(&now, &next_run) && (retry_deadline.tv_sec == 0 || before(&now, &retry_deadline))) return;
     next_run = plus_seconds(now, CHARGE_LIMITER_REEVALUATE_SECONDS);
+    /* Without the switch, hold the voltage cap instead of charging to full. */
+    if (limit_percent > 0 && !percent_limit_supported()) limit_percent = CHARGE_LIMIT_VOLTAGE_PERCENT;
+    bool reached = percent_limit_reached(limit_percent);
     if (!begin_periodic_charger_work(&retry_deadline)) return;
+    if (powering_off) reached = false;
 #if !HAS_MP2731
     /* A charge-voltage transition can change the status register; never let
      * a confirmation read reuse a value sampled before this programming pass. */
@@ -436,24 +511,32 @@ void charge_limiter_poll(bool enabled, bool force) {
     /* No capture_baseline() call here -- voltage restoration uses the known
      * per-board constants above, not a captured value (current-only, see
      * capture_baseline()'s own comment). */
-    bool ok;
-    if (enabled) {
-        ok = set_axp_voltage(3u); /* 4.2V cap */
+    bool capped = limit_percent > 0 && limit_percent <= CHARGE_LIMIT_VOLTAGE_PERCENT;
+    bool ok = set_axp_voltage(capped ? 3u : AXP_VOLTAGE_BASELINE); /* 3: 4.2V */
 #if HAS_MP2731
-        ok = set_mp_voltage(0xA0u) && ok; /* MP2731's matching 4.2V encoding */
+    ok = set_mp_voltage(capped ? 0xA0u : MP_VOLTAGE_BASELINE) && ok; /* 0xA0: 4.2V */
 #endif
-        if (ok) ok = enable_axp_charger();
-        voltage_limited = ok;
-    } else {
-        ok = set_axp_voltage(AXP_VOLTAGE_BASELINE);
-#if HAS_MP2731
-        ok = set_mp_voltage(MP_VOLTAGE_BASELINE) && ok;
-#endif
-        if (ok) ok = enable_axp_charger();
-        voltage_limited = false;
-    }
+    if (ok || reached) ok = set_charging(!reached) && ok;
+    voltage_limited = ok && capped;
+    percent_held = ok && reached;
     pthread_mutex_unlock(&axp_charger_mutex);
     if (ok) retry_deadline.tv_sec = 0; else retry_at(&retry_deadline);
+#endif
+}
+
+void charge_limiter_set_powering_off(bool pending) {
+#if CHARGE_LIMITER_ACTIVE
+    pthread_mutex_lock(&axp_charger_mutex);
+    powering_off = pending;
+    const struct timespec delay = { .tv_nsec = 50000000 };
+    for (int tries = 0; pending && charging_maybe_off && tries < 5; tries++) {
+        if (tries > 0) nanosleep(&delay, NULL);
+        (void)set_charging(true);
+    }
+    if (!charging_maybe_off) percent_held = false;
+    pthread_mutex_unlock(&axp_charger_mutex);
+#else
+    (void)pending;
 #endif
 }
 
@@ -461,6 +544,7 @@ bool charge_limiter_is_holding(void) { return voltage_limited; }
 
 bool charge_limiter_is_confirmed_off(void) {
 #if CHARGE_LIMITER_ACTIVE
+    if (percent_held) return true;
     if (!voltage_limited) return false;
 #if HAS_MP2731
     /* On R3 Pro II, the MP2731 -- not the AXP2101 -- is the chip actually

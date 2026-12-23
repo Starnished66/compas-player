@@ -1,5 +1,6 @@
 /* plugin.* bindings for LEDs, button lock, storage/secrets, HTTP, md5, HTML, text view, album covers and library refresh. */
 #include "../../../ui/application/gui.h"
+#include "../../../ui/settings/gui_settings.h"
 #include "../../../hardware/indicators/led_control.h"
 #include "../../../network/http/client/http_client.h"
 #include "../ui/plugin_text_view_bindings.h"
@@ -146,6 +147,19 @@ static int l_plugin_library_album_cover_async(lua_State * L) {
     slot->song_id = song_id;
     slot->size_px = size_px;
     lua_pushboolean(L, 1);
+    return 1;
+}
+
+/* plugin.get_charge_limit() -> 0 (off), 80, 85 or 90: Settings > Power > Charge limit */
+static int l_plugin_get_charge_limit(lua_State * L) {
+    lua_pushinteger(L, settings_charge_limit(&current_settings));
+    return 1;
+}
+
+/* plugin.set_charge_limit(percent) -> boolean, false for any other value; saved like Settings does */
+static int l_plugin_set_charge_limit(lua_State * L) {
+    lua_Integer percent = luaL_checkinteger(L, 1);
+    lua_pushboolean(L, percent >= 0 && percent <= 100 && gui_settings_set_charge_limit((int) percent));
     return 1;
 }
 
@@ -554,6 +568,8 @@ const luaL_Reg plugin_system_funcs[] = {
     { "md5",                       l_plugin_md5 },
     { "library_album_cover_async", l_plugin_library_album_cover_async },
     { "refresh_library",           l_plugin_refresh_library },
+    { "get_charge_limit",          l_plugin_get_charge_limit },
+    { "set_charge_limit",          l_plugin_set_charge_limit },
     { "configure_button_lock",     l_plugin_configure_button_lock },
     { "set_wake_screen_any_key",   l_plugin_set_wake_screen_any_key },
     { "get_wake_screen_any_key",   l_plugin_get_wake_screen_any_key },

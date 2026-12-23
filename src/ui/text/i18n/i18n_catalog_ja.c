@@ -211,7 +211,7 @@ const i18n_entry_t i18n_entries_ja[] = {
     {"Case", (const char * const[]){"ケース"}, 1},
     {"Center", (const char * const[]){"中央"}, 1},
     {"Channels", (const char * const[]){"チャンネル数"}, 1},
-    {"Charge limit (85%)", (const char * const[]){"充電上限（85%）"}, 1},
+    {"Charge limit", (const char * const[]){"充電上限"}, 1},
     {"Charge to at least %d%% or connect power before updating.", (const char * const[]){"更新するには、充電を%d%%以上にするか電源に接続してください。"}, 1},
     {"Charge to at least 30%% or connect power before updating.", (const char * const[]){"更新するには、充電を30%%以上にするか電源に接続してください。"}, 1},
     {"Charging", (const char * const[]){"充電"}, 1},

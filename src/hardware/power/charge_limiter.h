@@ -3,7 +3,15 @@
 
 #include <stdbool.h>
 
-/* Caps the AXP2101's charge-termination voltage to 4.2V (register 0x64,
+/* The limit served by the voltage cap below; the others stop at the battery level. */
+#define CHARGE_LIMIT_VOLTAGE_PERCENT 85
+
+/* limit_percent: 0 is no limit. 85 is the voltage cap described here. 80 and 90
+ * switch charging off when the battery gauge reaches them and on again a few
+ * percent lower; 80 also keeps the cap. Needs this process running: while the
+ * player is off, only the cap can hold.
+ *
+ * Caps the AXP2101's charge-termination voltage to 4.2V (register 0x64,
  * I2C bus 0 address 0x34) while enabled, extending battery longevity by
  * capping the target voltage the same way phone/laptop "80% battery
  * health" features typically do -- rather than literally disabling the
@@ -24,12 +32,18 @@
  * charge_limiter.c, pulled directly from each board's own stock firmware
  * boot script), not a guessed or live-captured value.
  *
- * charge_limiter_poll(enabled, false) is called periodically. It self-throttles
+ * charge_limiter_poll(limit, false) is called periodically. It self-throttles
  * I2C accesses via CHARGE_LIMITER_REEVALUATE_SECONDS and re-asserts the desired
  * state periodically.
  *
  * Pass force=true to bypass the interval and apply state immediately. */
-void charge_limiter_poll(bool enabled, bool force);
+void charge_limiter_poll(int limit_percent, bool force);
+
+/* Before a power-off: switches charging back on, since the chip keeps the off
+ * state and would ignore the next cable. false when the power-off failed.
+ * Best effort: a charger that keeps failing must not keep the player on, and
+ * its driver enables charging again at the next start. */
+void charge_limiter_set_powering_off(bool pending);
 
 /* R1 DAC session charger helpers serialize REG18 read/modify/write with
  * periodic limiter polling. Capture reads the baseline without disabling and
@@ -60,7 +74,7 @@ bool charge_limiter_extend_poweron_delay(void);
  * Suitable for callers tracking software intent (e.g. idle-shutdown checks). */
 bool charge_limiter_is_holding(void);
 
-/* True once the voltage cap is in effect AND charging has actually tapered
+/* True while charging is off at a percent limit, and once the voltage cap is in effect AND charging has actually tapered
  * off/completed under it (AXP2101 REG01 charge-done status on R1; on R3
  * Pro II, battery_is_full() instead, since the MP2731 -- not the AXP2101 --
  * is the chip actually driving the charge cycle there) -- i.e. "capped and

@@ -211,7 +211,7 @@ const i18n_entry_t i18n_entries_zh_CN[] = {
     {"Case", (const char * const[]){"充电盒"}, 1},
     {"Center", (const char * const[]){"居中"}, 1},
     {"Channels", (const char * const[]){"声道"}, 1},
-    {"Charge limit (85%)", (const char * const[]){"充电上限（85%）"}, 1},
+    {"Charge limit", (const char * const[]){"充电上限"}, 1},
     {"Charge to at least %d%% or connect power before updating.", (const char * const[]){"更新前请将电量充至至少 %d%% 或连接电源。"}, 1},
     {"Charge to at least 30%% or connect power before updating.", (const char * const[]){"更新前请将电量充至至少 30%% 或连接电源。"}, 1},
     {"Charging", (const char * const[]){"充电"}, 1},

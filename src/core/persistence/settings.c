@@ -149,6 +149,7 @@ static const pfield_t plain_fields[] = {
     PF("auto_update_check", PF_BOOL, auto_update_check),
     PF("screenshot_combo_enabled", PF_BOOL, screenshot_combo_enabled),
     PF("charge_limiter_enabled", PF_BOOL, charge_limiter_enabled),
+    PF("charge_limit_percent", PF_INT, charge_limit_percent),
     PF("safe_charging_enabled", PF_BOOL, safe_charging_enabled),
     PF("show_battery_percent", PF_BOOL, show_battery_percent),
     PF("show_artist_images", PF_BOOL, show_artist_images),
@@ -325,6 +326,7 @@ static bool parse_button_binding_key(const char *key, int *button, int *gesture)
 
 const int SCREEN_TIMEOUT_STEPS[SCREEN_TIMEOUT_STEP_COUNT] = { 15, 30, 60, 120, 300, 600, 1800 };
 const int SCREEN_DIM_DELAY_STEPS[SCREEN_DIM_DELAY_STEP_COUNT] = { 5, 10, 15, 30, 60, 120, 300 };
+const int CHARGE_LIMIT_STEPS[CHARGE_LIMIT_STEP_COUNT] = { 80, 85, 90 };
 const int IDLE_SHUTDOWN_STEPS[IDLE_SHUTDOWN_STEP_COUNT] = { 10, 15, 30, 60, 120 };
 const int SLEEP_TIMER_STEPS[SLEEP_TIMER_STEP_COUNT] = { 5, 10, 15, 20, 30, 45, 60, 90, 120, 180 };
 
@@ -516,7 +518,8 @@ static void set_defaults(player_settings_t * out) {
     out->led_indicator_enabled = true;
     out->db_logging_enabled = false; /* opt-in developer diagnostic, off by default */
     out->screenshot_combo_enabled = false;
-    out->charge_limiter_enabled = false; /* opt-in -- caps max charge voltage to 4.2V, a real behavior change the user should choose, not a default surprise */
+    out->charge_limiter_enabled = false; /* opt-in: a real behavior change the user should choose, not a default surprise */
+    out->charge_limit_percent = 85;
     out->safe_charging_enabled = false; /* off means leave the PMIC charge-current setting untouched */
     out->show_battery_percent = true; /* on by default -- matches every previous version's always-on behavior */
     out->show_artist_images = true;
@@ -682,6 +685,10 @@ static void migrate_music_cover_flow_default(player_settings_t * out) {
     out->music_cover_flow_default_migrated = true;
 }
 #undef LEGACY_MUSIC_ORDER
+
+int settings_charge_limit(const player_settings_t * settings) {
+    return settings->charge_limiter_enabled ? settings->charge_limit_percent : 0;
+}
 
 bool settings_load(player_settings_t * out) {
     set_defaults(out);
@@ -960,6 +967,7 @@ bool settings_load(player_settings_t * out) {
 
     out->screen_timeout_seconds = nearest_step(out->screen_timeout_seconds, SCREEN_TIMEOUT_STEPS, SCREEN_TIMEOUT_STEP_COUNT);
     out->screen_dim_delay_seconds = nearest_step(out->screen_dim_delay_seconds, SCREEN_DIM_DELAY_STEPS, SCREEN_DIM_DELAY_STEP_COUNT);
+    out->charge_limit_percent = nearest_step(out->charge_limit_percent, CHARGE_LIMIT_STEPS, CHARGE_LIMIT_STEP_COUNT);
     out->idle_shutdown_minutes = nearest_step(out->idle_shutdown_minutes, IDLE_SHUTDOWN_STEPS, IDLE_SHUTDOWN_STEP_COUNT);
     out->sleep_timer_minutes = nearest_step(out->sleep_timer_minutes, SLEEP_TIMER_STEPS, SLEEP_TIMER_STEP_COUNT);
 

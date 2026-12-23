@@ -211,7 +211,7 @@ const i18n_entry_t i18n_entries_fi[] = {
     {"Case", (const char * const[]){"Kotelo"}, 1},
     {"Center", (const char * const[]){"Keski"}, 1},
     {"Channels", (const char * const[]){"Kanavat"}, 1},
-    {"Charge limit (85%)", (const char * const[]){"Latausraja (85%)"}, 1},
+    {"Charge limit", (const char * const[]){"Latausraja"}, 1},
     {"Charge to at least %d%% or connect power before updating.", (const char * const[]){"Lataa vähintään %d%% tai kytke virta ennen päivittämistä."}, 1},
     {"Charge to at least 30%% or connect power before updating.", (const char * const[]){"Lataa vähintään 30%% tai kytke virta ennen päivittämistä."}, 1},
     {"Charging", (const char * const[]){"Lataus"}, 1},

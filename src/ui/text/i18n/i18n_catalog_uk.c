@@ -211,7 +211,7 @@ const i18n_entry_t i18n_entries_uk[] = {
     {"Case", (const char * const[]){"Футляр"}, 1},
     {"Center", (const char * const[]){"Центр"}, 1},
     {"Channels", (const char * const[]){"Канали"}, 1},
-    {"Charge limit (85%)", (const char * const[]){"Обмеження заряду (85%)"}, 1},
+    {"Charge limit", (const char * const[]){"Обмеження заряду"}, 1},
     {"Charge to at least %d%% or connect power before updating.", (const char * const[]){"Перед оновленням зарядіть пристрій щонайменше до %d%% або під’єднайте живлення."}, 1},
     {"Charge to at least 30%% or connect power before updating.", (const char * const[]){"Перед оновленням зарядіть пристрій щонайменше до 30%% або під’єднайте живлення."}, 1},
     {"Charging", (const char * const[]){"Заряджання"}, 1},

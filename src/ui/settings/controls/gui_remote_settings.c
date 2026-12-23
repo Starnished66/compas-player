@@ -132,7 +132,7 @@ static void apply_change(const setting_desc_t * d, int value) {
         else if (strcmp(key, "hw_seek_step_seconds") == 0) player_seek_input_set_hw_step_seconds(value);
         else if (strcmp(key, "volume_lock_screen_off") == 0) hw_buttons_set_volume_lock_screen_off(value != 0);
         else if (strcmp(key, "led_indicator_enabled") == 0) led_control_apply(value != 0);
-        else if (strcmp(key, "charge_limiter_enabled") == 0) charge_limiter_poll(value != 0, true);
+        else if (strncmp(key, "charge_limit", 12) == 0) charge_limiter_poll(settings_charge_limit(&current_settings), true);
         else if (strcmp(key, "safe_charging_enabled") == 0) safe_charging_poll(value != 0, true);
     }
 }
@@ -164,6 +164,7 @@ static void apply_job(const remote_settings_job_t * job) {
             DB_LOG("SETTINGS", "remote change key=screen_dim_delay_seconds old=%d new=%d via=%s (kept below timeout)",
                    before, current_settings.screen_dim_delay_seconds, job->via);
     }
+    gui_settings_sync_power();
     settings_save_async(&current_settings);
     settings_registry_note_save(&current_settings);
     if (job->count == 1) {

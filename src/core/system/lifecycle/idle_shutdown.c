@@ -1,5 +1,6 @@
 #include "idle_shutdown.h"
 #include "../../../hardware/power/charge_boot.h"
+#include "../../../hardware/power/charge_limiter.h"
 #include "../../updates/firmware_update.h"
 #include "../../persistence/settings.h"
 #include "../../../library/playlists/rating_writer.h"
@@ -113,6 +114,7 @@ static void shutdown_terminal(int action) {
     resume_crash_guard_clear(); /* a deliberate power-off is not a crash */
     layout_crash_guard_clean_exit();
     bt_control_debug_capture_release(true);
+    charge_limiter_set_powering_off(true);
     bool car_mode = shutdown_work.car_mode;
     if (charge_boot_request_shutdown(car_mode)) {
         /* The loader owns the final poweroff or charging restart. */
@@ -136,6 +138,7 @@ static void shutdown_terminal(int action) {
     (void)reboot(RB_POWER_OFF);
     /* Returning to the player cancels the pending poweroff mark. */
     (void)charge_boot_mark_running();
+    charge_limiter_set_powering_off(false);
     bt_control_debug_capture_resume(true);
 }
 

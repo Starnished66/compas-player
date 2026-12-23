@@ -19,6 +19,9 @@ extern const int SCREEN_TIMEOUT_STEPS[];
 extern const int SCREEN_DIM_DELAY_STEPS[];
 #define SCREEN_DIM_DELAY_STEP_COUNT 7
 
+extern const int CHARGE_LIMIT_STEPS[]; /* percent */
+#define CHARGE_LIMIT_STEP_COUNT 3
+
 /* Idle-shutdown choices, in minutes -- same discrete-steps reasoning as
  * SCREEN_TIMEOUT_STEPS above. This is a full poweroff (see idle_shutdown.h),
  * not a sleep, so the steps skew longer than the screen timeout. */
@@ -331,10 +334,10 @@ typedef struct {
      * in a pocket, and nobody who does not know it exists should find the
      * card filling with images. */
     bool screenshot_combo_enabled;
-    /* Caps the PMIC's charge-termination voltage to 4.2V to extend battery
-     * longevity, rather than a literal state-of-charge cutoff -- see
-     * charge_limiter.h for how this is actually enforced. */
+    /* Stops charging early to extend battery longevity; see charge_limiter.h.
+     * Read both through settings_charge_limit(). */
     bool charge_limiter_enabled;
+    int charge_limit_percent; /* one of CHARGE_LIMIT_STEPS */
 
     /* Caps the AXP2101 constant-current charging phase at 500mA. Turning
      * this off deliberately leaves the PMIC's current setting unchanged. */
@@ -549,6 +552,7 @@ bool settings_validate_subfolder(const char *value, char *out, size_t out_size);
  * can't be parsed, *out is populated with sensible defaults (volume 1.0, no
  * last track, auto-resume on) and false is returned. */
 bool settings_load(player_settings_t * out);
+int settings_charge_limit(const player_settings_t * settings); /* percent, 0 when off */
 
 /* Writes *settings to disk, overwriting any existing file. Writes to a
  * temporary file and renames it into place, so a crash or power loss

@@ -44,6 +44,7 @@ lv_obj_t * build_dac_home_screen(void);
 
 void gui_settings_sync_crossfade_toggle(void);
 void gui_settings_sync_gapless_toggle(void);
+bool gui_settings_set_charge_limit(int percent); /* 0 or one of CHARGE_LIMIT_STEPS; saves, applies, updates Settings */
 void gui_settings_set_auto_update_library(bool enabled); /* saves and updates the Settings toggle */
 void gui_settings_sync_brightness(int percent);
 void gui_settings_sync_sleep_timer_toggle(void);
@@ -51,6 +52,7 @@ void gui_settings_sync_car_mode(void);
 void gui_settings_open_car_mode(void);
 void gui_settings_sync_adb_toggle(void);
 void gui_settings_sync_usb_dac_charging_toggle(void);
+void gui_settings_sync_power(void); /* every control on the Power screen, after a change made elsewhere */
 void gui_display_apply_rotation(bool upside_down);
 
 void gui_settings_sleep_timer_row_cb(lv_event_t * e);

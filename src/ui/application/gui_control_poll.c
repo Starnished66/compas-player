@@ -237,7 +237,7 @@ static void poll_hardware_status(void) {
      * screen happened to be on last. charge_limiter_poll() throttles its
      * own actual sysfs work internally, so calling it every tick here is
      * cheap. */
-    charge_limiter_poll(current_settings.charge_limiter_enabled, false);
+    charge_limiter_poll(settings_charge_limit(&current_settings), false);
     PERF_MARK("charge_limit");
     safe_charging_poll(current_settings.safe_charging_enabled, false);
     PERF_MARK("safe_charge");
