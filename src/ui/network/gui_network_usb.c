@@ -63,6 +63,10 @@ static usb_mode_t usb_mode_switch_target;
 static bool usb_cable_state_initialized;
 static bool usb_cable_was_connected;
 static bool usb_storage_rebind_pending;
+/* Give a newly bound controller time to enumerate before one R1 retry. */
+#define USB_STORAGE_RETRY_MS 3000
+static bool usb_storage_retry_pending;
+static uint32_t usb_storage_retry_tick;
 static usb_storage_session_t usb_storage_session;
 static void flush_sd_view_after_usb_storage(void);
 static uint32_t usb_storage_host_check_tick;
@@ -177,6 +181,7 @@ bool start_usb_mode_switch(usb_mode_t target) {
     if (usb_mode_switch_queued && usb_mode_switch_target == USB_MODE_DAC && target != USB_MODE_DAC)
         gui_network_usb_dac_pause();
     if (usb_mode_switch_active) return false;
+    usb_storage_retry_pending = false;
     if (target == USB_MODE_ADB) {
         usb_dac_paused = true;
         usb_dac_restore_pending = false;
@@ -249,6 +254,7 @@ static bool adb_owns_usb_port(void) {
 }
 
 static void finish_usb_mode_switch(void) {
+    if (usb_storage_retry_pending) usb_storage_retry_tick = lv_tick_get();
     /* usb_mode_control_apply() only reports success once the target
      * gadget is actually verified bound, not just "the script ran" -- on
      * failure current_settings.usb_mode is deliberately left untouched
@@ -398,6 +404,8 @@ void poll_usb_storage_hotplug(void) {
     } else if (!connected && usb_cable_was_connected) {
         gui_network_usb_dac_pause();
     }
+    if (!connected || !usb_cable_was_connected || usb_storage_session.host_seen)
+        usb_storage_retry_pending = false;
     usb_cable_was_connected = connected;
     if (!storage_was_active && gui_network_usb_storage_session_active())
         gui_library_suspend_boot_prompt();
@@ -425,18 +433,26 @@ void poll_usb_storage_hotplug(void) {
         if (!usb_dac_paused) usb_storage_rebind_pending = false;
     }
 
-    if (!connected || !usb_storage_rebind_pending || usb_mode_switch_active ||
-        gui_library_scan_active() ||
+    if (!connected || (!usb_storage_rebind_pending && !usb_storage_retry_pending) ||
+        usb_mode_switch_active || gui_library_scan_active() ||
         usb_mode_control_storage_write_active()) return;
 
-    usb_mode_t live_mode;
-    bool have_live_mode = usb_mode_control_detect_current(&live_mode);
-    if (have_live_mode && (live_mode == USB_MODE_DAC || live_mode == USB_MODE_ADB)) {
+    bool retry = usb_storage_retry_pending && !usb_storage_rebind_pending;
+    if (retry && lv_tick_elaps(usb_storage_retry_tick) < USB_STORAGE_RETRY_MS) return;
+    usb_storage_retry_pending = false;
+    usb_mode_t live;
+    bool skip = BOARD_R1_HARDWARE
+        ? usb_storage_session.host_seen || !usb_mode_control_storage_can_rebind()
+        : usb_mode_control_detect_current(&live) && live != USB_MODE_STORAGE;
+    if (skip) {
         usb_storage_rebind_pending = false;
         return;
     }
 
-    if (start_usb_mode_switch(USB_MODE_STORAGE)) usb_storage_rebind_pending = false;
+    if (start_usb_mode_switch(USB_MODE_STORAGE)) {
+        usb_storage_rebind_pending = false;
+        usb_storage_retry_pending = BOARD_R1_HARDWARE && !retry;
+    }
 }
 
 bool gui_network_usb_storage_session_active(void) {
@@ -465,7 +481,15 @@ static void usb_mode_option_row_cb(lv_event_t * e) {
         gui_network_open_usb_dac();
         return;
     }
+    bool selected = current_settings.usb_mode == USB_MODE_STORAGE;
     disable_usb_dac_mode();
+    /* A saved Storage selection can outlive a failed bind. Only an explicit
+     * tap should retry here, not the other callers that disable DAC. */
+    if (BOARD_R1_HARDWARE && selected && !usb_mode_switch_active && !usb_dac_pause_pending &&
+        !adb_owns_usb_port() && !gui_library_scan_active() &&
+        !usb_storage_session.host_seen && !usb_mode_control_storage_write_active() &&
+        usb_mode_control_storage_can_rebind())
+        start_usb_mode_switch(USB_MODE_STORAGE);
 }
 
 void usb_mode_settings_row_cb(lv_event_t * e) {
