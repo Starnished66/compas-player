@@ -934,6 +934,14 @@ bool usb_mode_control_apply_with_status(usb_mode_t mode, bool * storage_busy) {
         fprintf(stderr, "usb_mode_control: mode switch rejected while SD write lease is active\n");
         return false;
     }
+    /* The host may have enumerated between hotplug polling and this worker.
+     * Keep a live Storage session intact, including while suspended. */
+    usb_mode_t live;
+    if (BOARD_R1_HARDWARE && mode == USB_MODE_STORAGE && usb_mode_control_detect_current(&live) &&
+        live == USB_MODE_STORAGE && !usb_mode_control_storage_can_rebind()) {
+        pthread_mutex_unlock(&usb_mode_mutex);
+        return true;
+    }
     /* One adbd at a time: the TCP one steps aside before USB ADB starts and
      * comes back after any other outcome, a failed ADB switch included. */
     if (mode == USB_MODE_ADB && !wireless_adb_usb_adb_claim(true)) {
@@ -1198,7 +1206,7 @@ bool usb_mode_control_storage_write_active(void) {
     return active;
 }
 
-bool usb_mode_control_storage_host_configured(void) {
+static bool storage_host_state(char * state, size_t size) {
     usb_mode_t mode;
     if (!usb_mode_control_detect_current(&mode) || mode != USB_MODE_STORAGE) return false;
 
@@ -1215,7 +1223,23 @@ bool usb_mode_control_storage_host_configured(void) {
 
     char path[300];
     snprintf(path, sizeof(path), "%s/%s/state", USB_MODE_CONTROL_UDC_STATE_DIR, controller);
+    return read_storage_host_value(path, state, size);
+}
+
+bool usb_mode_control_storage_host_configured(void) {
     char state[32];
-    return read_storage_host_value(path, state, sizeof(state)) &&
-           strcmp(state, "configured") == 0;
+    return storage_host_state(state, sizeof(state)) && strcmp(state, "configured") == 0;
+}
+
+bool usb_mode_control_storage_can_rebind(void) {
+    if (udc_is_bound(ADB_DEMO_UDC_PATH)) return false;
+    if (!path_exists(ANDROID0_DIR)) return true;
+    char controller[256];
+    udc_value_kind_t kind;
+    if (!read_udc_value(ANDROID0_UDC_PATH, controller, sizeof(controller), &kind)) return false;
+    if (kind == UDC_VALUE_UNBOUND) return true;
+
+    char state[32];
+    return storage_host_state(state, sizeof(state)) &&
+           (!strcmp(state, "not attached") || !strcmp(state, "attached") || !strcmp(state, "powered"));
 }

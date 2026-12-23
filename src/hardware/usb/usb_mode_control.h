@@ -59,6 +59,8 @@ bool usb_mode_control_detect_current(usb_mode_t * out_mode);
  * Binding or cable power alone is insufficient. Missing/unreadable state,
  * invalid controller names, and DAC/ADB modes return false; no legacy fallback. */
 bool usb_mode_control_storage_host_configured(void);
+/* Only rebind an absent gadget or Storage with no enumeration in progress. */
+bool usb_mode_control_storage_can_rebind(void);
 /* Conservative write guard: suspended or unknown bound Storage is also busy. */
 bool usb_mode_control_storage_write_blocked(void);
 
