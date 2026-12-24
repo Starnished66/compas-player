@@ -10,8 +10,6 @@
 #include <stdio.h>
 #include <string.h>
 
-extern player_settings_t current_settings;
-
 static lv_obj_t * subsonic_settings_screen;
 static lv_obj_t * subsonic_settings_list;
 static lv_obj_t * subsonic_quality_screen;

@@ -7,17 +7,8 @@
 #include "gui_network_internal.h"
 
 
-/* ---- Wi-Fi settings screen ----
- *
- * Enable/disable toggle at top; everything else (info/manual entry/DNS,
- * memorized networks, available networks) only appears once Wi-Fi is on,
- * rebuilt into the one dynamic wifi_list container by populate_wifi_screen()
- * -- reachable both from the Wireless submenu's Wi-Fi tile and from a
- * long-press on the quick-access drawer's wifi icon (see
- * quick_drawer_wifi_long_press_cb near build_quick_drawer). Scan/connect/
- * disconnect/forget all share the same background-thread-plus-polled-flag
- * shape; connect and connect-saved show the shared gui_busy overlay while
- * they run. */
+/* Wi-Fi settings screen: enable toggle at top; info/DNS/saved/available rows populate dynamically into wifi_list
+ * when enabled. Scan/connect/disconnect/forget run on background threads with polled flags (connect shows gui_busy). */
 
 /* Screens owned by this module */
 lv_obj_t * wifi_screen;

@@ -32,19 +32,10 @@ typedef struct {
     int count;
 } lyrics_doc_t;
 
-/* Parses LRC-format text already resident in memory -- no file I/O here,
- * see lyrics_load_sidecar() below for that. `buf` need not be
- * NUL-terminated; `len` bounds it. Recognizes [mm:ss.xx]/[mm:ss.xxx]
- * (multiple leading timestamps on one line each produce their own entry
- * sharing that line's text), a single [offset:+/-N] tag applied as a bias
- * to every timestamp in the file then clamped to >= 0, and skips metadata
- * tags ([ti:...], [ar:...], [al:...], [by:...], etc. -- 2-3 letters then a
- * colon) without emitting them as lines. Strips a leading UTF-8 BOM.
- * Truncates a line's text at the first invalid UTF-8 byte rather than
- * rejecting the whole file over one bad line. Returns false (leaving *out
- * unset) only if `buf`/`len` describe nothing parseable at all (e.g. over
- * LYRICS_MAX_FILE_BYTES, or zero usable lines) -- caller owns *out on
- * success and must lyrics_doc_free() it. */
+/* Parses in-memory LRC text (`buf` of length `len`, need not be NUL-terminated; no file I/O) and strips UTF-8 BOM.
+ * Supports multiple leading [mm:ss.xx]/[mm:ss.xxx] tags per line and [offset:+/-N] (clamped >= 0), skips metadata
+ * tags ([xx:...]), and truncates individual lines at invalid UTF-8 instead of rejecting the file.
+ * Returns false (leaving *out unset) if over LYRICS_MAX_FILE_BYTES or zero usable lines; caller must lyrics_doc_free(*out). */
 bool lyrics_parse_buffer(const char * buf, size_t len, lyrics_doc_t * out);
 
 void lyrics_doc_free(lyrics_doc_t * doc);

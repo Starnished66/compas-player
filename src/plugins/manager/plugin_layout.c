@@ -535,20 +535,8 @@ static int l_plugin_restore_player_layout(lua_State * L) {
     return 1;
 }
 
-/* plugin.reload_ui() -- rebuilds every screen/style in the same process
- * (see gui_reload.h/.c) so a plugin.set_icon()/set_background_color()/
- * set_text_color()/set_home_layout() call takes full effect without
- * needing the player killed and relaunched. Never touches audio playback
- * or any network/Bluetooth/D-Bus connection -- see gui_reload.c's own top
- * comment for the exact scope.
- *
- * Deliberately does NOT call gui_soft_reload() directly: this binding runs
- * via plugin_call() on the calling plugin's own lua_State, still live on
- * the C stack inside lua_pcall() -- gui_soft_reload() closes every plugin's
- * L, including this one, which would be undefined behavior if done while
- * that same L is still executing. gui_reload_request() only schedules the
- * real reload for the next main-loop pass, strictly after this call (and
- * the whole plugin_call() it's part of) has returned. */
+/* plugin.reload_ui(): schedules an in-process UI reload via gui_reload_request() instead of calling gui_soft_reload()
+ * directly, because gui_soft_reload() closes this executing lua_State while it is still on the C stack. */
 static int l_plugin_reload_ui(lua_State * L) {
     (void) L;
     gui_reload_request();

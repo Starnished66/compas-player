@@ -88,16 +88,8 @@ typedef struct {
     bool has_replaygain_peak;
     double replaygain_peak;
 
-    /* ReplayGain ALBUM gain/peak -- same tag families as track gain/peak
-     * above, just the ALBUM_ variant (VORBIS_COMMENT REPLAYGAIN_ALBUM_GAIN/
-     * _PEAK, ID3v2 TXXX "REPLAYGAIN_ALBUM_GAIN"/"REPLAYGAIN_ALBUM_PEAK").
-     * Lets Settings -> Playback -> ReplayGain's "Per Album" mode preserve
-     * intentional relative loudness differences between tracks on the same
-     * album, rather than normalizing every track to the same perceived
-     * loudness like Per Track mode does. Not every tagger writes album-
-     * level tags (most single/track-at-a-time rips only ever get track
-     * tags) -- has_replaygain_album false in that case, callers should fall
-     * back to track gain (see gui.c's own resolve_replaygain()). */
+    /* Album-level ReplayGain gain/peak (Vorbis REPLAYGAIN_ALBUM_* / ID3v2 TXXX) for Per Album loudness mode.
+     * When has_replaygain_album is false (tag absent), callers should fall back to track gain. */
     bool has_replaygain_album;
     double replaygain_album_gain_db;
     bool has_replaygain_album_peak;
@@ -134,16 +126,10 @@ void metadata_normalize_text_tags(track_metadata_t * out);
 /* Like metadata_read(), but retains embedded lyrics while omitting artwork. */
 void metadata_read_lyrics_without_artwork(const char * path, track_metadata_t * out);
 
-/* Library-scan tag read. MP3/AAC (our own bounded ID3 parser) run
- * in-process. Formats that feed vendored/unbounded decoders (FLAC and
- * the other container walkers) go to one persistent parser worker per scan,
- * which is SIGKILLed and replaced if a file does not finish within
- * timeout_ms. Reaping is nonblocking: a worker stuck in uninterruptible SD
- * I/O is remembered and retried later rather than freezing the scanner.
- * Returns true only when parsing completed. On timeout or worker crash it
- * returns false and *out is zeroed, allowing the scanner to preserve an older
- * cached row instead of replacing it with placeholders.
- * picture_data/picture_size/lyrics always come back NULL/0. */
+/* Library-scan tag read: MP3/AAC run in-process; other formats use a persistent parser worker killed and replaced
+ * on timeout_ms (nonblocking reap so stuck SD I/O does not freeze the scan).
+ * Returns true only on completion; on timeout/crash returns false with *out zeroed so cached rows can be kept.
+ * picture_data/picture_size/lyrics are always NULL/0. */
 bool metadata_read_isolated(const char * path, track_metadata_t * out, int timeout_ms);
 
 /* Stops the persistent parser worker used by metadata_read_isolated(). Call
@@ -162,19 +148,9 @@ typedef enum {
     METADATA_ARTWORK_TOO_LARGE,
 } metadata_artwork_result_t;
 
-/* Artwork-only metadata read with embedded cover bytes, contained in a child
- * process. Unlike metadata_read_isolated(), this intentionally transfers
- * picture_data back to the caller (lyrics are not decoded). Parser address
- * space is bounded and the parent admits the actual picture-copy size --
- * using `prio`, the caller's own real priority (matching the
- * artwork_coordinator_acquire()/release() call already wrapping this at
- * every call site), not a fixed worst-case reserve: an interactive
- * PRIO_PLAYER extraction should not be held to the background warmer's own
- * stricter 8MiB reserve just because this happens to share code with it.
- * The result distinguishes a completed read with no picture from transient
- * process, timeout, I/O, and allocation failures; oversized recognized art is
- * reported separately so sync clients do not cache it as absent. Caller owns
- * out->picture_data. */
+/* Subprocess-isolated artwork extraction returning embedded cover bytes in caller-owned out->picture_data (no lyrics).
+ * Bounds parser address space and admits picture_data using the caller's actual `prio` reserve tier (not always WARMER).
+ * Distinguishes absent art from transient process/timeout/I/O/alloc errors and from oversized art (not cached as absent). */
 metadata_artwork_result_t metadata_read_artwork_isolated(const char * path,
                                                          track_metadata_t * out,
                                                          int timeout_ms,

@@ -529,28 +529,9 @@ void gui_player_handle_playback_error_ex(audio_error_t err, uint64_t err_generat
     if (err == AUDIO_ERROR_NONE) return;
     if (player_queue_model_current() < 0) return;
 
-    /* Stale-vs-race generation check: only reject an error OLDER than what
-     * this function has last synced to -- playback_generation only ever
-     * increases, so err_generation < current_playback_generation
-     * unambiguously means this error is about a track already moved past.
-     *
-     * A plain != check is wrong here: the audio thread also bumps
-     * playback_generation on its OWN via a crossfade/gapless promotion
-     * (audio.c's track_advanced=true sites), which the GUI only learns
-     * about by consuming audio_consume_track_advanced() -- and gui.c's
-     * poll checks for an error FIRST, in a single if/else-if chain, so
-     * that consume never runs this tick if an error is also pending. If
-     * the newly-promoted track then fails within the same ~500ms poll
-     * gap (easily possible -- the audio thread runs far more iterations
-     * than that per poll), the error's generation is NEWER than what this
-     * function has seen, not stale -- but a plain != check can't tell
-     * "newer" from "older" and would silently drop a real failure while
-     * audio_consume_error_ex() has already cleared it for good, leaving
-     * the UI believing a track that never actually played is still
-     * playing. Catch up to that pending promotion first (the same call
-     * gui.c's own else-if branch would have made this tick, had the error
-     * not taken priority) so the failure is attributed to the track it
-     * actually happened on. */
+    /* Reject only older generations (err_generation < current_playback_generation).
+     * A newer generation means the audio thread promoted a track via crossfade/gapless before the GUI polled
+     * track_advanced; catch up via gui_player_handle_auto_advance() first so the error attributes to the right track. */
     if (err_generation != 0 && current_playback_generation != 0 &&
         err_generation != current_playback_generation) {
         if (err_generation < current_playback_generation) return;

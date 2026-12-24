@@ -1,16 +1,11 @@
 #ifndef BT_RC_TRUST_H
 #define BT_RC_TRUST_H
 
-/* Bluetooth devices trusted to use Remote Control without the PIN. BlueZ
- * pairing alone proves nothing here (a Just Works pairing is auto-accepted),
- * so a device is trusted only after the user tapped Pair on the player's own
- * numeric-comparison popup or after it sent the valid PIN. Each entry is bound
- * to a fingerprint (SHA-256) of the bond's link key as bluetoothd stored it:
- * a bond made again, by anyone and through any agent, has a new key and so
- * loses the trust, and a device with no readable bond is never trusted. The
- * list is bounded (oldest evicted), keyed by upper-case "AA:BB:CC:DD:EE:FF", and
- * thread-safe: the RFCOMM workers, the UI thread, the pairing agent thread
- * and the link key watcher all use it. Persistence lives in bt_rc_trust_settings.h. */
+/* Devices trusted for PIN-free Remote Control, granted only after on-device
+ * numeric-comparison Pair or valid PIN (never Just Works). Each entry binds an
+ * uppercase MAC to the SHA-256 of bluetoothd's link key (rebonding revokes
+ * trust; missing bond is untrusted). Bounded (oldest evicted) and thread-safe
+ * across RFCOMM, UI, pairing-agent, and link-key watcher threads. */
 
 #include <stdbool.h>
 #include <stddef.h>

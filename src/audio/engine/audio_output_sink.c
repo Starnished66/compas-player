@@ -314,17 +314,8 @@ write_result_t write_device_with_retry_s32_ex(int32_t * buf, uint64_t frames, fl
         } else if (audio_output_is_s24_active()) {
             ok = audio_output_write_s24(cur_buf, remaining_frames, channels, &written_this_call);
         } else {
-            /* ensure_device_format() above only REQUESTED S24_LE -- this is the
-             * ground truth for what actually opened. An S24_LE hw_params
-             * negotiation failure that fell back to S16_LE (open_device()'s own
-             * fallback) can leave this false even though the request above
-             * just returned true. audio_output_write_s24() itself now refuses
-             * this combination rather than corrupting samples (see its own
-             * guard), so retrying it here would only exhaust the budget and
-             * fail the whole track for no reason. Narrow this remaining portion
-             * to S16 and deliver it through the ordinary, already-correct path
-             * instead -- checked fresh on every attempt, not just once, so a
-             * route/format change mid-retry is caught too. */
+            /* S24_LE may have fallen back to S16_LE during hw_params (audio_output_write_s24() refuses writes when S24 is inactive).
+             * Check audio_output_is_s24_active() on every retry so mid-retry route/format changes narrow remaining samples to S16. */
             size_t sample_count = (size_t) remaining_frames * channels;
             for (size_t i = 0; i < sample_count; i++) {
                 fallback_buf[i] = (int16_t) (cur_buf[i] >> 8);

@@ -27,8 +27,6 @@
 #include <time.h>
 #include <unistd.h>
 
-extern player_settings_t current_settings;
-
 #define APP_LABEL_MAX 112
 #define APP_ICON_PATH_MAX 320
 #define APP_FALLBACK_ICON "submenu/plugins.png"

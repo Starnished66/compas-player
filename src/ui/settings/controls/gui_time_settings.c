@@ -75,21 +75,9 @@ static void timezone_city_row_click_cb(int row_index) {
     nav_pop(); /* City -> Clock -- picking a leaf city completes the choice */
 }
 
-/* Rebuilt (delete + rebuild, same idiom as gui_library_get_all_songs_screen() after a library
- * rescan -- see poll_library_rescan()) every time a region is opened,
- * filtered down to just that region's entries, rather than built once --
- * needed both because the region changes on every open and so the
- * "(current)" marker always reflects current_settings.timezone as of the
- * most recent selection. Cheap even at TIMEZONE_TABLE_COUNT entries since
- * build_compact_list_screen is virtualized (screen_builders.h) -- only a
- * small pool of row widgets actually gets created, not one per entry.
- * `labels` is this function's own long-lived backing array for the
- * "(current)"-suffixed copy build_compact_list_screen's own doc comment
- * requires (label pointers must outlive the screen, not just this call) --
- * previous generation's entries are freed up to prev_count (the region
- * filter means the count varies per open, unlike a fixed-size table) right
- * before this rebuild, once the previous screen holding those pointers has
- * already been deleted by the caller. */
+/* Populates items[] for one region, rebuilding each time so the "(current)" marker reflects current_settings.timezone.
+ * `labels` is the long-lived backing store required by build_compact_list_screen(); caller must delete the previous
+ * city screen before calling so freeing up to prev_count is safe. */
 static void build_timezone_city_screen_items(compact_list_item_t * items, const char * region) {
     static char * labels[TIMEZONE_TABLE_COUNT];
     static int prev_count = 0;

@@ -62,24 +62,9 @@ static void cancel_unregister_and_close(struct http_cancel_token * cancel, int f
     pthread_mutex_unlock(&cancel->mutex);
 }
 
-/* getaddrinfo() has no timeout parameter of its own and is not interruptible
- * mid-call -- on a Wi-Fi network where DNS packets are silently dropped
- * (association succeeds, so the radio-level guard callers already run
- * passes, but the resolver never gets a reply) it can block far longer than
- * connect_timeout_ms, or effectively forever, with no way for a caller's
- * cancel token to take effect (real-device report: Subsonic's "Connecting
- * to server..." busy overlay never dismissing). Run it on its own thread and
- * bound the WAIT with pthread_timedjoin_np instead of bounding the call
- * itself, which can't be done for a blocking libc function.
- *
- * Ownership handoff on timeout: the resolver thread is still running when
- * the caller gives up, so the caller must not free/touch ctx or ctx->result
- * -- the thread itself takes over that responsibility (checked via
- * ctx->abandoned under ctx->mutex) once getaddrinfo() finally returns,
- * detaching itself so the OS reclaims its resources without anyone having
- * to join it. This deliberately leaks a small ctx struct and one thread
- * stack until that eventually-returning call completes -- an accepted
- * tradeoff for turning an unbounded hang into a bounded one. */
+/* getaddrinfo() has no timeout and is uninterruptible, so it runs on a helper thread bounded by pthread_timedjoin_np.
+ * On timeout the caller sets ctx->abandoned under ctx->mutex and stops touching ctx; the thread frees ctx/addrinfo
+ * and detaches itself once getaddrinfo() eventually returns. */
 typedef struct {
     char host[256];
     char port[16];

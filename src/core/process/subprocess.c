@@ -69,16 +69,9 @@ int subprocess_close_inherited_fds_action(posix_spawn_file_actions_t * fa) {
 #define SUBPROCESS_STDIN_INHERIT (-1)
 #define SUBPROCESS_STDIN_DEVNULL (-2)
 
-/* Common spawn path: stdin comes from stdin_fd (or is inherited / /dev/null),
- * stdout from stdout_fd (-1 = /dev/null), stderr is always /dev/null, then
- * every other inheritable fd is closed. The pipe fds passed in should be
- * O_CLOEXEC so the dup2 copies are the only ones the child keeps. posix_spawnp() searches PATH exactly
- * like the execvp() the fork versions used, with the same environ.
- *
- * Unlike fork(), clone(CLONE_VM|CLONE_VFORK) inside posix_spawn does not
- * copy the 20 MiB player address space, which on this 56 MiB no-swap device
- * both spikes memory and costs page-table copying on a slow CPU. Returns 0
- * or an errno value; on failure *pid is not valid. */
+/* Common posix_spawnp() helper (avoids fork()'s address-space copy on 56 MiB
+ * no-swap hardware): wires stdin/stdout, routes stderr to /dev/null, closes
+ * other fds (pass O_CLOEXEC pipes). Returns 0 or errno (*pid invalid on error). */
 static int subprocess_spawn(char * const argv[], int stdin_fd, int stdout_fd, pid_t * pid, bool process_group) {
     posix_spawn_file_actions_t fa;
     int rc = posix_spawn_file_actions_init(&fa);

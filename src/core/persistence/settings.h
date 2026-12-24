@@ -128,16 +128,9 @@ typedef struct {
     bool titlebar_icon_tint;   /* Breeze title-bar icons take the accent instead of the text color. */
     bool crossfade_enabled;    /* if true, fade into the next queued track near the current one's end */
 
-    /* Default true -- gapless is this pipeline's normal behavior, not an
-     * opt-in. Turning it off makes arm_next_track_for_audio() (gui_player.c)
-     * stop arming the next track, so the playback thread reaches a true EOF
-     * and the track finishes before the next one is opened, reopening the
-     * output device between them. That is the same path a queue already
-     * takes at its end, so nothing in audio.c changes.
-     *
-     * Crossfade needs an armed next track, so it cannot work while this is
-     * off; turning this off turns crossfade off too, the same mutual
-     * exclusion the DAC-mode toggles use. */
+    /* Default true. Disabling stops arming the next track so playback reaches
+     * EOF and reopens audio between tracks. Also disables crossfade, which
+     * requires an armed next track. */
     bool gapless_enabled;
 
     /* Settings -> Playback -> ReplayGain. 0 = Off (no gain applied), 1 = Per
@@ -371,18 +364,9 @@ typedef struct {
     bool album_artist_albums_sort_reverse;
     int genre_view_mode; /* Inside a genre: 0 All Songs, 1 Artists, 2 Album Artist, 3 Albums. */
 
-    /* Idle action after a long stretch idle (screen off, not playing, not
-     * charging) -- either power_suspend_now() (suspend-to-RAM, see
-     * idle_suspend_enabled below) or a full poweroff (idle_shutdown.h; the
-     * same thing the stock firmware's own "Idle shutdown" setting does,
-     * confirmed via strings on the stock binary: /sbin/poweroff,
-     * power_save_shutdown_timer). On by default (10 minutes): real-world
-     * feedback found users who never open Settings at all reporting
-     * overnight battery drain, since a device left screen-off otherwise
-     * just sits at full power indefinitely with nothing opted in. Existing
-     * installs' saved settings are untouched by this default -- only a
-     * fresh settings.txt (settings_load() finding none, see set_defaults())
-     * picks it up. */
+    /* Idle power-save action when screen is off, not playing, and not charging
+     * (suspend-to-RAM if idle_suspend_enabled, else full poweroff). Defaults on
+     * at 10 minutes for fresh settings to avoid overnight battery drain. */
     bool idle_shutdown_enabled;
     int idle_shutdown_minutes;
 
@@ -404,17 +388,9 @@ typedef struct {
      * start false and are moved to the new default once if untouched. */
     bool music_cover_flow_default_migrated;
 
-    /* USB gadget mode (Storage/USB DAC/ADB): see usb_mode_control.h for
-     * usb_mode_t and how each is actually applied. Plain int here (values
-     * matching usb_mode_t), not the enum itself, so this header does not
-     * need to depend on usb_mode_control.h, same reasoning as bt_codec
-     * above being a plain string rather than pulling in an enum from
-     * bluetooth_control.h.
-     *
-     * Startup behavior: if the user enabled ADB, it persists and is
-     * re-applied on boot because it lives behind Developer Options as an
-     * explicit opt-in. Other modes start as Storage; usb_dac_mode_enabled
-     * independently restores DAC only after host enumeration. */
+    /* USB gadget mode as plain int matching usb_mode_t (avoids header coupling).
+     * Only ADB persists across reboot; other modes boot into Storage, while
+     * usb_dac_mode_enabled independently restores DAC after host enumeration. */
     int usb_mode;
     /* Wireless ADB (adbd on TCP 5555), off by default; see wireless_adb.h. */
     bool wireless_adb_enabled;

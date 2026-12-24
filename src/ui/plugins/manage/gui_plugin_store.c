@@ -1244,12 +1244,8 @@ void gui_plugin_store_row_cb(lv_event_t * e) {
     (void) start_catalog_refresh(STORE_VIEW_PLUGINS);
 }
 
-void poll_plugin_store(void) {
-    /* Home can drop the store from the navigation stack without unloading it.
-     * A setup flow keeps its catalog until that setup screen leaves too. */
-    if (store_left() && !store_open_when_ready && !store_push_pending &&
-        !setup_catalog_in_use())
-        release_store_rows();
+/* Forgets a picker whose origin screen is gone. */
+static void drop_abandoned_pickers(void) {
     if (store_picker_mode && !store_picker_pending && store_picker_origin &&
         !gui_navigation_is_top(store_picker_origin)) {
         gui_popup_hide(&picker_popup);
@@ -1262,6 +1258,9 @@ void poll_plugin_store(void) {
     if (store_layout_picker_pending && store_layout_picker_origin &&
         !gui_navigation_is_top(store_layout_picker_origin))
         clear_layout_picker_request();
+}
+
+static void poll_layout_picker(void) {
     if (store_layout_picker_pending && origin_on_top(store_layout_picker_origin)) {
         plugin_store_status_t layout_status;
         plugin_store_get_status(&layout_status, NULL, 0);
@@ -1274,6 +1273,9 @@ void poll_plugin_store(void) {
                 show_error_toast(layout_status.error);
         }
     }
+}
+
+static void poll_plugin_picker(void) {
     /* A setup screen may poll catalog readiness before this module's poll.
      * Readiness must still complete a waiting More request even if that poll
      * already consumed store_setup_catalog_pending. */
@@ -1287,6 +1289,9 @@ void poll_plugin_store(void) {
             show_error_toast(pending_status.error[0] ? pending_status.error : TR("Could not load the plugin catalog."));
         }
     }
+}
+
+static void poll_setup_catalog(void) {
     if (store_setup_catalog_pending) {
         plugin_store_status_t setup_status;
         plugin_store_get_status(&setup_status, NULL, 0);
@@ -1311,66 +1316,61 @@ void poll_plugin_store(void) {
             }
         }
     }
-    if (store_picker_refresh_pending) {
-        store_picker_refresh_pending = false;
-        if (gui_popup_is_visible(&picker_popup)) populate_picker_popup(true);
-    }
-    /* Home drops a covered store from the stack without unloading it. */
-    if (store_changed_dirty && !store_ui_active && !store_push_pending && store_left()) apply_changes();
-    if (store_open_when_ready && store_ui_active && store_is_refresh &&
-        !gui_navigation_is_top(gui_busy_get_screen())) {
-        /* The user backed out of the loading screen. Let the catalog worker
-         * finish, but do not later open the store. */
-        store_open_when_ready = false;
-        store_open_origin = NULL;
-        store_auto_update_all = false;
+}
+
+/* Opens the store, unless the screen that asked for it is gone. */
+static void push_store_screen(void) {
+    /* Pushing while the busy screen still slides away would let that
+     * animation load Plugin Manager over the store. */
+    if (gui_navigation_transition_in_progress()) return;
+    store_push_pending = false;
+    if (store_picker_pending &&
+        !origin_on_top(store_picker_origin)) {
         clear_picker_request();
-    }
-    if (store_push_pending) {
-        /* Pushing while the busy screen still slides away would let that
-         * animation load Plugin Manager over the store. */
-        if (gui_navigation_transition_in_progress()) return;
-        store_push_pending = false;
-        if (store_picker_pending &&
-            !origin_on_top(store_picker_origin)) {
-            clear_picker_request();
-            store_open_origin = NULL;
-            return;
-        }
-        if (store_layout_picker_pending &&
-            !origin_on_top(store_layout_picker_origin)) {
-            clear_layout_picker_request();
-            store_open_origin = NULL;
-            return;
-        }
-        if (store_open_origin && !gui_navigation_is_top(store_open_origin)) {
-            store_open_origin = NULL;
-            return;
-        }
         store_open_origin = NULL;
-        nav_push(store_screen);
-        store_picker_pending = false;
-        store_layout_picker_pending = false;
         return;
     }
+    if (store_layout_picker_pending &&
+        !origin_on_top(store_layout_picker_origin)) {
+        clear_layout_picker_request();
+        store_open_origin = NULL;
+        return;
+    }
+    if (store_open_origin && !gui_navigation_is_top(store_open_origin)) {
+        store_open_origin = NULL;
+        return;
+    }
+    store_open_origin = NULL;
+    nav_push(store_screen);
+    store_picker_pending = false;
+    store_layout_picker_pending = false;
+}
+
+/* True when Update All was started. */
+static bool poll_auto_update_all(void) {
     if (store_auto_update_all && !store_ui_active && !store_push_pending && !store_open_when_ready &&
         store_view == STORE_VIEW_UPDATES && gui_navigation_is_top(store_screen) &&
         !gui_navigation_transition_in_progress()) {
         store_auto_update_all = false;
         start_update_all();
-        return;
+        return true;
     }
     if (store_auto_update_all && !store_ui_active && !store_push_pending && !store_open_when_ready &&
         store_left())
         store_auto_update_all = false; /* the user left before the view opened */
-    if (store_confirm_pending) {
-        /* Replace starts a new busy screen, which is not pushed while the
-         * old one is still sliding away: ask only once it is gone. */
-        if (gui_navigation_transition_in_progress()) return;
-        store_confirm_pending = false;
-        gui_popup_show(&confirm_popup);
-        return;
-    }
+    return false;
+}
+
+static void show_replace_confirm(void) {
+    /* Replace starts a new busy screen, which is not pushed while the
+     * old one is still sliding away: ask only once it is gone. */
+    if (gui_navigation_transition_in_progress()) return;
+    store_confirm_pending = false;
+    gui_popup_show(&confirm_popup);
+}
+
+/* True when new previews redrew the list. */
+static bool poll_store_previews(void) {
     if ((store_view == STORE_VIEW_LAYOUTS || store_view == STORE_VIEW_THEMES) && store_can_prepare_previews()) {
         plugin_store_status_t preview_status;
         plugin_store_get_status(&preview_status, NULL, 0);
@@ -1379,10 +1379,59 @@ void poll_plugin_store(void) {
             uint64_t generation = plugin_store_preview_generation();
             if (generation != store_preview_generation_seen) {
                 populate_store_screen(true);
-                return;
+                return true;
             }
         }
     }
+    return false;
+}
+
+static void operation_needs_confirm(const plugin_store_status_t * status) {
+    gui_busy_hide(store_busy);
+    store_ui_active = false;
+    note_changed(status->changed);
+    lv_label_set_text(confirm_title, TR("Some plugin files were changed on the card. Replace them?"));
+    /* Update All cannot force a batch: offer "Update individually"
+     * instead of Replace. Both rows are set each time. */
+    lv_obj_t * replace = lv_obj_get_child(confirm_popup.popup, 1);
+    lv_obj_t * individual = lv_obj_get_child(confirm_popup.popup, 2);
+    if (replace) lv_obj_set_flag(replace, LV_OBJ_FLAG_HIDDEN, store_pending_update_all);
+    if (individual) lv_obj_set_flag(individual, LV_OBJ_FLAG_HIDDEN, !store_pending_update_all);
+    store_confirm_pending = true;
+}
+
+static void operation_failed(const plugin_store_status_t * status) {
+    gui_busy_hide(store_busy);
+    store_ui_active = false;
+    store_open_when_ready = false;
+    store_pending_update_all = false;
+    store_auto_update_all = false;
+    store_setup_catalog_ready = false;
+    store_setup_catalog_pending = false;
+    clear_picker_request();
+    note_changed(status->changed); /* Update All may have updated some before failing */
+    populate_store_screen(false);
+    show_error_toast(status->error[0] ? status->error : TR("Plugin operation failed"));
+}
+
+static void operation_done(const plugin_store_status_t * status) {
+    gui_busy_hide(store_busy);
+    store_ui_active = false;
+    store_setup_catalog_pending = false;
+    store_setup_catalog_ready = store_is_refresh;
+    if (!store_is_refresh) note_changed(status->changed);
+    populate_store_screen(false);
+    if (status->error[0]) show_error_toast(status->error); /* damaged installed record */
+    if (store_open_when_ready) {
+        store_open_when_ready = false;
+        store_push_pending = true;
+    }
+    store_is_refresh = false;
+    store_pending_update_all = false;
+}
+
+/* Follows the refresh, install, update or removal in progress. */
+static void poll_store_operation(void) {
     if (!store_ui_active) return;
     plugin_store_status_t status;
     plugin_store_get_status(&status, NULL, 0);
@@ -1402,49 +1451,47 @@ void poll_plugin_store(void) {
         gui_busy_set_progress(store_busy, status.percent);
         return;
     }
-    if (status.state == PLUGIN_STORE_NEEDS_CONFIRM) {
-        gui_busy_hide(store_busy);
-        store_ui_active = false;
-        note_changed(status.changed);
-        lv_label_set_text(confirm_title, TR("Some plugin files were changed on the card. Replace them?"));
-        /* Update All cannot force a batch: offer "Update individually"
-         * instead of Replace. Both rows are set each time. */
-        lv_obj_t * replace = lv_obj_get_child(confirm_popup.popup, 1);
-        lv_obj_t * individual = lv_obj_get_child(confirm_popup.popup, 2);
-        if (replace) lv_obj_set_flag(replace, LV_OBJ_FLAG_HIDDEN, store_pending_update_all);
-        if (individual) lv_obj_set_flag(individual, LV_OBJ_FLAG_HIDDEN, !store_pending_update_all);
-        store_confirm_pending = true;
-        return;
+    if (status.state == PLUGIN_STORE_NEEDS_CONFIRM) operation_needs_confirm(&status);
+    else if (status.state == PLUGIN_STORE_FAILED) operation_failed(&status);
+    else if (status.state == PLUGIN_STORE_READY) operation_done(&status);
+}
+
+void poll_plugin_store(void) {
+    /* Home can drop the store from the navigation stack without unloading it.
+     * A setup flow keeps its catalog until that setup screen leaves too. */
+    if (store_left() && !store_open_when_ready && !store_push_pending &&
+        !setup_catalog_in_use())
+        release_store_rows();
+    drop_abandoned_pickers();
+    poll_layout_picker();
+    poll_plugin_picker();
+    poll_setup_catalog();
+    if (store_picker_refresh_pending) {
+        store_picker_refresh_pending = false;
+        if (gui_popup_is_visible(&picker_popup)) populate_picker_popup(true);
     }
-    if (status.state == PLUGIN_STORE_FAILED) {
-        gui_busy_hide(store_busy);
-        store_ui_active = false;
+    /* Home drops a covered store from the stack without unloading it. */
+    if (store_changed_dirty && !store_ui_active && !store_push_pending && store_left()) apply_changes();
+    if (store_open_when_ready && store_ui_active && store_is_refresh &&
+        !gui_navigation_is_top(gui_busy_get_screen())) {
+        /* The user backed out of the loading screen. Let the catalog worker
+         * finish, but do not later open the store. */
         store_open_when_ready = false;
-        store_pending_update_all = false;
+        store_open_origin = NULL;
         store_auto_update_all = false;
-        store_setup_catalog_ready = false;
-        store_setup_catalog_pending = false;
         clear_picker_request();
-        note_changed(status.changed); /* Update All may have updated some before failing */
-        populate_store_screen(false);
-        show_error_toast(status.error[0] ? status.error : TR("Plugin operation failed"));
+    }
+    if (store_push_pending) {
+        push_store_screen();
         return;
     }
-    if (status.state == PLUGIN_STORE_READY) {
-        gui_busy_hide(store_busy);
-        store_ui_active = false;
-        store_setup_catalog_pending = false;
-        store_setup_catalog_ready = store_is_refresh;
-        if (!store_is_refresh) note_changed(status.changed);
-        populate_store_screen(false);
-        if (status.error[0]) show_error_toast(status.error); /* damaged installed record */
-        if (store_open_when_ready) {
-            store_open_when_ready = false;
-            store_push_pending = true;
-        }
-        store_is_refresh = false;
-        store_pending_update_all = false;
+    if (poll_auto_update_all()) return;
+    if (store_confirm_pending) {
+        show_replace_confirm();
+        return;
     }
+    if (poll_store_previews()) return;
+    poll_store_operation();
 }
 
 void gui_plugin_store_init(void) {

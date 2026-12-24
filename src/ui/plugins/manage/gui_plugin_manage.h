@@ -3,16 +3,9 @@
 
 #include <lvgl/lvgl.h>
 
-/* "Plugins" -- a native settings screen listing every *.lua file
- * under <SD card>/.plugins/ (plugin_manager_scan_available()) with a
- * per-file enable/disable toggle, plus a "Refresh plugins" row. Each
- * toggle is persisted immediately; leaving the screen coalesces any
- * changed toggles into one full plugin/UI reload (the same path plugin.
- * reload_ui() uses) rather than rebuilding once per toggle, while
- * "Refresh plugins" always triggers that same reload immediately (useful
- * even with nothing toggled, e.g. right after copying a new plugin file
- * onto the SD card -- plugin_manager_init() re-scans .plugins/ from disk
- * every time it runs). */
+/* Settings -> System -> Plugins screen: lists all *.lua files in <SD>/.plugins/ with immediate-persist toggles
+ * and a "Refresh plugins" action. Leaving the screen coalesces any toggle changes into one UI/plugin reload;
+ * "Refresh plugins" triggers that reload immediately to pick up newly added files. */
 lv_obj_t * gui_plugin_manage_build_screen(void);
 lv_obj_t * gui_plugin_manage_get_screen(void);
 

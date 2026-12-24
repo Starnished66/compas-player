@@ -56,17 +56,10 @@ void gui_themes_reset_state(void);
  */
 void gui_themes_init(void);
 
-/**
- * Applies the currently selected native theme onto the fresh plugin baseline.
- * Must be called after plugin_manager_init() on boot or full UI reload.
- *
- * Requirements:
- * - Default or omitted theme home/launcher preserves full independent plugin configuration.
- * - When a theme defines home fields, overlays only provided fields onto baseline.
- * - Preserves HomeBackground image if theme omits it.
- * - Default preserves fresh plugin colors.
- * - Missing/invalid file falls back without mutating saved user intent.
- */
+/* Applies the active native theme onto the fresh plugin baseline; call after
+ * plugin_manager_init() on boot or full UI reload. Overlays only fields the
+ * theme defines (preserving plugin colors, layout, and HomeBackground when
+ * omitted) and falls back without mutating saved intent on invalid files. */
 void gui_themes_apply_active(void);
 
 /**
@@ -81,17 +74,10 @@ void gui_themes_open_picker(void);
  */
 void gui_themes_teardown(void);
 
-/**
- * Resolves an icon relative path against the active native theme layer.
- *
- * Resolution order:
- * 1. Explicit theme icon.* override (falls through if unreadable)
- * 2. Theme drawer_root for "pull_down/..." assets ("theme2" chooses stock drawer before icon_root)
- * 3. Theme icon_root (if defined, and != "theme2")
- * 4. Stock fallback (returns false)
- *
- * Safe allowed roots are strictly checked.
- */
+/* Resolves an icon relpath against the active native theme within allowed
+ * roots: 1. explicit icon.* override (falls through if unreadable),
+ * 2. drawer_root for "pull_down/..." ("theme2" uses stock before icon_root),
+ * 3. icon_root (if != "theme2"), 4. stock fallback (returns false). */
 bool gui_themes_resolve_icon_layer(const char *relpath, char *out_path, size_t out_size);
 
 /**

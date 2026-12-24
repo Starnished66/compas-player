@@ -41,28 +41,9 @@ bool bluealsa_parse_selected_codec(const char * info_out, char * out, size_t out
     return i != 0;
 }
 
-/* Applies the user's codec preference to a live PCM.
- *
- * Without this, the preference only ever reached BlueALSA through the
- * bluealsa:CODEC=... PCM name that audio_output.c opens (see
- * bt_control_get_playback_pcm()), so a freshly connected accessory kept
- * whatever BlueALSA negotiated on its own -- usually AAC -- until the next
- * time playback happened to reopen that PCM, i.e. a track change a couple
- * of songs later. That is GitHub issue #94's remaining half: manual
- * selection appeared to work only because changing it restarts the daemon
- * and the user then presses play.
- *
- * `bluealsactl codec` terminates the PCM if it is currently running (its
- * own documented behavior), which is exactly why this runs at PCMAdded --
- * the PCM exists but nothing has opened it for playback yet. A codec change
- * can itself cycle the PCM; that is already tolerated, since PCMRemoved
- * starts BT_OUTPUT_RECONFIGURE_GRACE_MS rather than reporting a disconnect,
- * and the re-add carries the same path (BlueALSA paths key on device and
- * profile, not codec), so the latch below suppresses a re-apply loop.
- *
- * Purely additive: if this fails, the PCM-name path still applies the codec
- * on the next open exactly as before, so the worst case is today's
- * behavior. */
+/* Applies the user's codec preference at PCMAdded before playback opens the PCM, since `bluealsactl codec`
+ * terminates an active PCM. Re-adding the same device/profile path after a codec switch is tolerated via
+ * BT_OUTPUT_RECONFIGURE_GRACE_MS, and bt_codec_applied_path prevents a re-apply loop. */
 static char bt_codec_applied_path[256];
 static pthread_mutex_t bt_codec_applied_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -105,20 +86,9 @@ static void bt_rate_remember_refusal(const char * path, const char * codec, unsi
     pthread_mutex_unlock(&bt_rate_applied_mutex);
 }
 
-/* Applies an explicit transport rate other than 44.1 kHz, which the daemon
- * has no argument for. This goes through SelectCodec, and in BlueALSA 5 that
- * recreates the A2DP transport rather than reconfiguring it, so it costs a
- * brief re-handshake and the accessory is free to refuse it outright.
- *
- * Attempted at most once per PCM path per run, and deliberately NOT reset on
- * disconnect the way the codec preference is: a refusal can itself tear the
- * transport down, and retrying on every reconnect would turn that into an
- * endless connect/refuse/drop cycle.
- *
- * cancel (optional) is checked between its two subprocesses. Returns true
- * when it ran a rate reconfiguration (`codec -r`), successful or not: that
- * can replace the PCM and fall back to another codec, so the caller has to
- * verify the codec again. */
+/* Applies an explicit transport rate via SelectCodec (recreates the A2DP transport in BlueALSA 5; may be refused).
+ * Refusals are kept across disconnects to avoid a reconnect/refuse/drop loop. `cancel` is checked between subprocesses;
+ * returns true if `codec -r` ran (even on failure) so the caller re-verifies the codec. */
 bool bluealsa_apply_rate_preference_cancellable(const char * path, const atomic_bool * cancel) {
     /* Automatic SSC negotiates from the profile selected by the daemon. An
      * explicit 44.1 kHz choice still needs a live transport check because

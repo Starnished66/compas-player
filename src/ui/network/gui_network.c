@@ -116,16 +116,8 @@ int rotate_to_front(int position, int front) {
     return position <= front ? position - 1 : position;
 }
 
-/* ---- Shared Wi-Fi dependency guard for AirPlay/DLNA --
- * these require the Wi-Fi radio/interface to be enabled
- * (NOT association with an access point; individual screens keep showing
- * their own existing "connect first" state for that). Checks gui_shell_wifi.c's
- * effective state (an in-flight disable counts as already off, see that
- * function's own comment) rather than wifi_control_is_enabled() directly,
- * shows the exact required toast, and returns false -- callers must bail
- * out without navigating, touching a setting, or starting anything. Shared
- * by the tile taps below (screen not open yet) and each feature's own
- * enable/toggle path (screen may already be open when Wi-Fi goes away). */
+/* Wi-Fi radio guard for AirPlay/DLNA (checks radio enabled via gui_shell_wifi_effective_enabled(), not AP association;
+ * an in-flight disable counts as off). Shows a toast and returns false so callers abort navigation/toggles. */
 bool wifi_feature_guard(void) {
     if (gui_shell_wifi_effective_enabled()) return true;
     show_error_toast(TR("Enable Wi-Fi to access"));

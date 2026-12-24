@@ -60,22 +60,9 @@ void fb_flush(void);
 /* Compact RGB565 back buffer, stride FB_WIDTH. Valid after fb_open(). */
 const uint16_t * fb_back_pixels(void);
 
-/* Decodes a JPEG file straight into the off-screen drawing buffer at
- * (0,0), pixel for pixel, via tjpgd (already vendored for the main
- * player's own cover-art decode, lvgl/src/libs/tjpgd/ -- fully
- * standalone, no other LVGL dependency). Deliberately does NOT scale or
- * crop: this only exists to
- * draw the boot splash asset, expected to be exactly FB_WIDTH x FB_HEIGHT
- * already -- a
- * general-purpose image-fit pipeline is exactly the kind of scope this
- * bootloader's own design deliberately avoids pulling in. Returns false
- * (caller should fall back to a plain fb_fill()) if the file can't be
- * opened, isn't a JPEG tjpgd can parse, or its dimensions don't match the
- * screen exactly -- never scales/crops to fit as a fallback.
- *
- * On success, also caches the decoded frame (a plain heap copy, no
- * padding) so fb_restore_background() below can redraw it without
- * decoding the JPEG again. */
+/* Decodes a JPEG straight into the off-screen buffer at (0,0) via standalone tjpgd without scaling or cropping.
+ * Returns false (caller falls back to fb_fill()) if the file is unreadable, unparseable, or not exactly
+ * FB_WIDTH x FB_HEIGHT. On success, caches a heap copy for fb_restore_background() to reuse without re-decoding. */
 bool fb_draw_background_jpeg(const char * path);
 
 /* Draws a valid configured Compás RGB565 startup image, falling back to the

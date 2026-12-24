@@ -6,6 +6,7 @@
 #include "../../text/i18n/i18n.h"
 
 #include "../../application/gui.h"
+#include "../../shell/gui_navigation.h"
 #include "../../appearance/gui_theme.h"
 #include "../../widgets/builders/screen_builders.h"
 
@@ -20,8 +21,6 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
-
-extern void nav_push(lv_obj_t * screen);
 
 static lv_obj_t * info_screen;
 static lv_obj_t * info_list;

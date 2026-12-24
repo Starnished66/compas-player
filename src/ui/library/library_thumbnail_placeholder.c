@@ -9,20 +9,9 @@
 
 #define PLACEHOLDER_ASSET "touch_list/list_default_album.png"
 
-/* One buffer per distinct source path, kept for the life of the process. A
- * bound list row may still show a buffer long after the theme changed, so a
- * buffer of a path still in use is never freed before shutdown (a path's buffer is retired when another
- * path comes into use, and freed once no row shows it). The set is bounded by the theme and
- * override asset paths; if it ever fills, callers draw the stock picture.
- * When the assets' path cache is invalidated (theme apply, overrides, soft
- * reload) the next request renders the picture again, and the old buffer is
- * retired instead of freed (rows may still show it). Each retirement first sweeps
- * the retired list: a buffer no image widget of any screen shows any more is freed,
- * so the list holds only what a live row (a screen further down the stack) still
- * points at. The list grows as needed, so an invalidation is never skipped; if the new picture or the list
- * entry cannot be allocated the entry stays out of date and the next request
- * tries again (a failed render waits PLACEHOLDER_RETRY_MS first, so a missing
- * asset is not decoded on every row bind). */
+/* Caches one buffer per source path (up to PLACEHOLDER_MAX; overflow falls back to stock draw).
+ * Invalidated buffers move to `retired[]` (swept when no live image widget references them) so stacked screens
+ * never read freed pixels; failed renders back off for PLACEHOLDER_RETRY_MS. */
 #define PLACEHOLDER_MAX 16
 #define PLACEHOLDER_RETRY_MS 1000
 static struct {

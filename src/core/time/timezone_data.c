@@ -1,15 +1,6 @@
-/* Generated offline from the stock HiBy R1 firmware's own city-name list
- * (/usr/resource/str/english/zones.txt, ICU CLDR resource-bundle format),
- * cross-checked against this device's /usr/share/zoneinfo tree to confirm
- * every id here is a real, selectable zoneinfo file (see
- * timezone_apply.c). UTC offsets are a static hint computed once at
- * generation time from this same device's tzdata, not live -- actual
- * behavior after selection comes from the real zoneinfo file via tzset(),
- * DST included. Not regenerated on-device or at app build time -- same
- * offline-conversion precedent as assets/fonts/cjk_cyrillic.ttf. Sorted by
- * UTC offset ascending, then city name, matching standard timezone-picker
- * order. Regenerate with the script this comment describes if the source
- * firmware's zones.txt ever changes. */
+/* Offline-generated from stock zones.txt and verified against /usr/share/zoneinfo,
+ * sorted by UTC offset then city. Stored offsets are static display hints;
+ * actual DST and offsets come from zoneinfo via tzset(). */
 #include "timezone_data.h"
 
 const timezone_entry_t TIMEZONE_TABLE[TIMEZONE_TABLE_COUNT] = {

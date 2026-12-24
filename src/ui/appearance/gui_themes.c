@@ -25,24 +25,14 @@
 #include "../home/launcher_layout.h"
 #include "../text/i18n/i18n.h"
 #include "../shell/gui_notifications.h"
+#include "../application/gui.h"
+#include "../plugins/manage/gui_plugin_store.h"
 #ifndef HOST_BUILD
 #include "../library/browse/gui_library.h"
 #endif
 
 /* Mandatory mbedtls SHA256 */
 #include "mbedtls/sha256.h"
-
-/* Setters implemented in gui_plugins.c */
-extern void gui_plugin_set_background_color(const char * slot, uint32_t rgb);
-extern void gui_plugin_set_text_color(const char * slot, uint32_t rgb);
-extern void gui_plugin_set_home_layout(const home_layout_config_t * config);
-extern void gui_plugin_reset_home_layout(void);
-extern void gui_plugin_set_launcher_layout(const launcher_layout_config_t * config);
-extern void gui_plugin_reset_launcher_layout(void);
-
-/* Forward declaration for forward-compatible plugin store themes opener */
-extern bool gui_plugin_store_open_themes(void);
-extern bool gui_plugin_store_operation_active(void);
 
 #ifdef HOST_BUILD
 #define DEFAULT_NATIVE_SD_ROOT "./music"

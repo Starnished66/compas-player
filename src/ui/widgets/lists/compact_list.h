@@ -43,19 +43,8 @@ typedef struct {
  * time the way a one-widget-per-item list could. */
 typedef void (*compact_list_click_cb_t)(int index);
 
-/* Titled screen: real back-arrow button and a vertically scrollable,
- * virtualized list of compact shared-height rows (no icon, no accessory -- just a
- * label). Virtualized because a flat list can contain thousands of songs:
- * only a small pool of row widgets exists at once, repositioned and
- * relabeled as the list scrolls, avoiding the memory and layout overhead
- * of allocating an LVGL object per song. `items` (and the strings its `label`
- * pointers reference) must stay valid for the screen's entire lifetime --
- * this function keeps its own copy of the `items` array itself (freed
- * automatically when the screen is deleted), but not of the label strings
- * themselves, matching how every existing caller already sources labels
- * from long-lived backing arrays (song tags, artist/album group names)
- * that only go away alongside a full library rescan, at which point these
- * screens get torn down and rebuilt too. */
+/* Builds a titled screen with a back button and a virtualized compact list (fixed recycled row pool for large lists).
+ * Copies the `items` array (freed on screen delete), but `items[i].label` strings are borrowed and must outlive the screen. */
 /* on_long_press: fired on LV_EVENT_LONG_PRESSED, same index-resolution
  * shape as on_click -- NULL for a list whose rows aren't individual songs
  * (Artists/Albums/Album Artist name rows, the Time Zone city list), so
@@ -72,20 +61,9 @@ lv_obj_t * build_compact_list_screen(const char * title, lv_event_cb_t back_btn_
                                       lv_obj_t ** out_list, lv_obj_t ** out_title_label, int32_t row_width,
                                       bool enable_now_playing, lv_style_t * now_playing_style);
 
-/* The virtualized list widget itself (what build_compact_list_screen()
- * builds internally), with no screen/back-button/title wrapper -- for a
- * caller that already has its own screen and wants to attach a compact
- * list directly onto it (e.g. a search-results overlay layered on top of
- * an existing screen's own UI). Returns the list object directly (not a
- * screen) -- caller owns positioning it via lv_obj_align()/lv_obj_set_size().
- * row_width overrides list_row_style's own LIST_ROW_WIDTH per-instance (pass
- * LIST_ROW_WIDTH for the shared default, or LIST_ROW_WIDTH_WIDE to match a
- * widened parent screen -- e.g. the Files search overlay matching Files'
- * own now-wider rows). enable_now_playing/now_playing_style: pass true and
- * a shared style when the list needs a now-playing marker, or false/NULL
- * when it does not (e.g. the Files search overlay or timezone city list).
- * The style pointer is attached to the marker and can remain live as its
- * properties change; compact_list.c never resolves its color itself. */
+/* Builds the virtualized compact list widget alone (no screen/header); caller positions and sizes the returned object.
+ * `row_width` overrides LIST_ROW_WIDTH per instance. When `enable_now_playing` is true, `now_playing_style` is attached
+ * directly to the marker so live style mutations apply automatically; pass false/NULL to disable the marker. */
 lv_obj_t * build_compact_list_widget(lv_obj_t * parent, const compact_list_item_t * items, int item_count,
                                       compact_list_click_cb_t on_click, compact_list_click_cb_t on_long_press,
                                       int32_t row_width, bool enable_now_playing, lv_style_t * now_playing_style);
@@ -125,18 +103,10 @@ void compact_list_set_items(lv_obj_t * list, const compact_list_item_t * items, 
  * virtualization as eager mode), but now the underlying DATA is bounded
  * too, not just the widget count. ---- */
 
-/* Fills out_labels[0..count) with the display label for logical rows
- * [offset, offset+count) (0-indexed into the full, currently-sorted/
- * filtered result set) -- e.g. a thin wrapper around metadata_db_get_
- * songs_page()/get_groups_page() that formats each row's own display
- * title/name into the fixed COMPACT_LIST_LABEL_MAX-sized buffer. Returns
- * the number of rows actually written (less than `count` only at the very
- * end of the result set -- ctx knows its own real total already via
- * whatever populated it, this isn't how the list learns the total; see
- * compact_list_set_paged_provider()'s own total_count argument for that).
- * Called on a background worker. ctx must remain valid until completion;
- * use compact_list_set_provider_lifetime for owned contexts. Never call LVGL
- * or read mutable UI state here. */
+/* Populates out_rows[0..count) for 0-indexed logical rows [offset, offset+count) and returns the number written
+ * (less than `count` only at end of results; total size comes from compact_list_set_paged_provider()).
+ * Runs on a background worker: never call LVGL or read mutable UI state. `ctx` must stay valid until completion
+ * (use compact_list_set_provider_lifetime() for owned contexts). */
 typedef int (*compact_list_fetch_page_cb_t)(void * ctx, int offset, int count,
                                              compact_list_page_row_t out_rows[]);
 

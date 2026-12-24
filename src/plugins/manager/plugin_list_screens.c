@@ -414,311 +414,353 @@ static int l_plugin_is_settings_showing(lua_State * L) {
     return 1;
 }
 
-static int l_plugin_show_settings_list(lua_State * L) {
-    const char * title = luaL_checkstring(L, 1);
-    luaL_checktype(L, 2, LUA_TTABLE);
-
-    bool update_existing = false;
-    bool has_preview = false;
-    bool has_dashboard = false;
-    bool has_status = false;
-    bool has_faders = false;
-    plugin_status_options_t status = {0};
-    plugin_control_dashboard_options_t dashboard = {0};
-    dashboard.accent_first = true;
+typedef struct {
+    bool update_existing;
+    bool has_preview;
+    bool has_dashboard;
+    bool has_status;
+    bool has_faders;
+    plugin_status_options_t status;
+    plugin_control_dashboard_options_t dashboard;
     gui_lock_screen_options_t preview_options;
-    if (!lua_isnoneornil(L, 3)) {
-        luaL_checktype(L, 3, LUA_TTABLE);
-        lua_getfield(L, 3, "update");
-        if (!lua_isnil(L, -1)) {
-            luaL_checktype(L, -1, LUA_TBOOLEAN);
-            update_existing = lua_toboolean(L, -1);
-        }
-        lua_pop(L, 1);
+} settings_list_options_t;
 
-        lua_getfield(L, 3, "layout");
-        if (!lua_isnil(L, -1)) {
-            const char * layout = luaL_checkstring(L, -1);
-            if (strcmp(layout, "dashboard") == 0) has_dashboard = true;
-            else if (strcmp(layout, "status") == 0) has_status = true;
-            else if (strcmp(layout, "faders") == 0) has_faders = true;
-            else if (strcmp(layout, "list") != 0)
-                return luaL_error(L, "plugin.show_settings_list: unknown layout");
-        }
-        lua_pop(L, 1);
-        if (has_dashboard) {
-            lua_getfield(L, 3, "markers");
-            lua_Integer markers = luaL_optinteger(L, -1, 0);
-            if (markers < 0 || markers > 12)
-                return luaL_error(L, "plugin.show_settings_list: markers must be between 0 and 12");
-            dashboard.markers = (int) markers;
-            lua_pop(L, 1);
-            lua_getfield(L, 3, "accent_first");
-            if (!lua_isnil(L, -1)) {
-                luaL_checktype(L, -1, LUA_TBOOLEAN);
-                dashboard.accent_first = lua_toboolean(L, -1);
-            }
-            lua_pop(L, 1);
-            lua_getfield(L, 3, "active");
-            if (!lua_isnil(L, -1)) luaL_checktype(L, -1, LUA_TBOOLEAN);
-            dashboard.active = lua_toboolean(L, -1);
-            lua_pop(L, 1);
-            lua_getfield(L, 3, "detail");
-            const char * detail = luaL_optstring(L, -1, "");
-            plugin_copy_label(dashboard.detail, sizeof(dashboard.detail), detail);
-            lua_pop(L, 1);
-            lua_getfield(L, 3, "unit");
-            plugin_copy_label(dashboard.unit, sizeof(dashboard.unit), luaL_optstring(L, -1, ""));
-            lua_pop(L, 1);
-            lua_getfield(L, 3, "value_text");
-            plugin_copy_label(dashboard.value_text, sizeof(dashboard.value_text), luaL_optstring(L, -1, ""));
-            lua_pop(L, 1);
-            lua_getfield(L, 3, "readonly");
-            if (!lua_isnil(L, -1)) luaL_checktype(L, -1, LUA_TBOOLEAN);
-            dashboard.readonly = lua_toboolean(L, -1);
-            lua_pop(L, 1);
-        }
+/* Row data for the screen being built, too big for the stack. The UI copies
+ * it, so one set serves every call. */
+static struct {
+    char label_bufs[PLUGIN_SETTINGS_LIST_MAX_ROWS][512];
+    bool wrap_labels[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    const char * labels[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    int row_types[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    bool toggle_initial[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    int slider_min[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    int slider_max[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    int slider_value[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    char icon_bufs[PLUGIN_SETTINGS_LIST_MAX_ROWS][256];
+    const char * icon_paths[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    int32_t heights[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    int32_t widths[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    char text_size_bufs[PLUGIN_SETTINGS_LIST_MAX_ROWS][8];
+    const char * text_sizes[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    char value_bufs[PLUGIN_SETTINGS_LIST_MAX_ROWS][32];
+    const char * values[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    int bars[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+} settings_rows;
 
-        lua_getfield(L, 3, "preview");
-        if (!lua_isnil(L, -1)) {
-            const char * preview_error = NULL;
-            if (!plugin_parse_lock_screen_options(L, -1, &preview_options, &preview_error)) {
-                return luaL_error(L, "plugin.show_settings_list: invalid preview options: %s",
-                                  preview_error ? preview_error : "invalid options");
-            }
-            has_preview = true;
+static void parse_dashboard_options(lua_State * L, plugin_control_dashboard_options_t * dashboard) {
+    lua_getfield(L, 3, "markers");
+    lua_Integer markers = luaL_optinteger(L, -1, 0);
+    if (markers < 0 || markers > 12)
+        luaL_error(L, "plugin.show_settings_list: markers must be between 0 and 12");
+    dashboard->markers = (int) markers;
+    lua_pop(L, 1);
+    lua_getfield(L, 3, "accent_first");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TBOOLEAN);
+        dashboard->accent_first = lua_toboolean(L, -1);
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, 3, "active");
+    if (!lua_isnil(L, -1)) luaL_checktype(L, -1, LUA_TBOOLEAN);
+    dashboard->active = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, 3, "detail");
+    const char * detail = luaL_optstring(L, -1, "");
+    plugin_copy_label(dashboard->detail, sizeof(dashboard->detail), detail);
+    lua_pop(L, 1);
+    lua_getfield(L, 3, "unit");
+    plugin_copy_label(dashboard->unit, sizeof(dashboard->unit), luaL_optstring(L, -1, ""));
+    lua_pop(L, 1);
+    lua_getfield(L, 3, "value_text");
+    plugin_copy_label(dashboard->value_text, sizeof(dashboard->value_text), luaL_optstring(L, -1, ""));
+    lua_pop(L, 1);
+    lua_getfield(L, 3, "readonly");
+    if (!lua_isnil(L, -1)) luaL_checktype(L, -1, LUA_TBOOLEAN);
+    dashboard->readonly = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+}
+
+static void parse_settings_list_options(lua_State * L, settings_list_options_t * opts) {
+    opts->dashboard.accent_first = true;
+    if (lua_isnoneornil(L, 3)) return;
+    luaL_checktype(L, 3, LUA_TTABLE);
+    lua_getfield(L, 3, "update");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TBOOLEAN);
+        opts->update_existing = lua_toboolean(L, -1);
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, 3, "layout");
+    if (!lua_isnil(L, -1)) {
+        const char * layout = luaL_checkstring(L, -1);
+        if (strcmp(layout, "dashboard") == 0) opts->has_dashboard = true;
+        else if (strcmp(layout, "status") == 0) opts->has_status = true;
+        else if (strcmp(layout, "faders") == 0) opts->has_faders = true;
+        else if (strcmp(layout, "list") != 0)
+            luaL_error(L, "plugin.show_settings_list: unknown layout");
+    }
+    lua_pop(L, 1);
+    if (opts->has_dashboard) parse_dashboard_options(L, &opts->dashboard);
+
+    lua_getfield(L, 3, "preview");
+    if (!lua_isnil(L, -1)) {
+        const char * preview_error = NULL;
+        if (!plugin_parse_lock_screen_options(L, -1, &opts->preview_options, &preview_error)) {
+            luaL_error(L, "plugin.show_settings_list: invalid preview options: %s",
+                              preview_error ? preview_error : "invalid options");
+        }
+        opts->has_preview = true;
+    }
+    lua_pop(L, 1);
+
+    if (opts->has_faders && opts->has_preview)
+        luaL_error(L, "plugin.show_settings_list: faders cannot include a preview");
+    if (opts->has_status) {
+        if (opts->has_preview) luaL_error(L, "status cannot include a preview");
+        parse_status(L, &opts->status);
+    }
+}
+
+/* Checks the fixed dashboard shape: a slider in row 2 and six action rows. */
+static void validate_dashboard_rows(lua_State * L) {
+    for (int i = 1; i <= 7; i++) {
+        lua_rawgeti(L, 2, i);
+        luaL_checktype(L, -1, LUA_TTABLE);
+        lua_getfield(L, -1, "type");
+        const char * type = luaL_checkstring(L, -1);
+        if (strcmp(type, i == 2 ? "slider" : "row") != 0)
+            luaL_error(L, "plugin.show_settings_list: dashboard row 2 must be a slider; other rows must be actions");
+        lua_pop(L, 1);
+        if (i == 2) {
+            lua_getfield(L, -1, "min");
+            lua_Integer min = luaL_checkinteger(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "max");
+            lua_Integer max = luaL_checkinteger(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "value");
+            lua_Integer value = luaL_checkinteger(L, -1);
+            lua_pop(L, 1);
+            if (min < INT16_MIN || max > INT16_MAX || min >= max || value < min || value > max)
+                luaL_error(L, "plugin.show_settings_list: dashboard slider requires an ordered int16 range and an in-range value");
         }
         lua_pop(L, 1);
     }
+}
 
-    if (has_faders && has_preview)
-        return luaL_error(L, "plugin.show_settings_list: faders cannot include a preview");
-    if (has_status) {
-        if (has_preview) return luaL_error(L, "status cannot include a preview");
-        parse_status(L, &status);
+static int parse_settings_row_type(lua_State * L, const settings_list_options_t * opts, int i) {
+    lua_getfield(L, -1, "type");
+    const char * type = lua_tostring(L, -1);
+    int row_type = -1;
+    if (type) {
+        if (strcmp(type, "text") == 0) row_type = PLUGIN_SETTINGS_ROW_TEXT;
+        else if (strcmp(type, "row") == 0) row_type = PLUGIN_SETTINGS_ROW_TAP;
+        else if (strcmp(type, "toggle") == 0) row_type = PLUGIN_SETTINGS_ROW_TOGGLE;
+        else if (strcmp(type, "slider") == 0) row_type = PLUGIN_SETTINGS_ROW_SLIDER;
+        else if (strcmp(type, "header") == 0) row_type = PLUGIN_SETTINGS_ROW_HEADER;
     }
-    lua_Unsigned raw_n = lua_rawlen(L, 2);
-    /* Validate the bounded dashboard shape before taking any Lua callback
-     * references, so rejected input cannot leak registry ownership. */
-    if (has_dashboard) {
-        if (has_preview || raw_n != 7)
-            return luaL_error(L, "plugin.show_settings_list: dashboard requires seven rows and no preview");
-        for (int i = 1; i <= 7; i++) {
-            lua_rawgeti(L, 2, i);
-            luaL_checktype(L, -1, LUA_TTABLE);
-            lua_getfield(L, -1, "type");
-            const char * type = luaL_checkstring(L, -1);
-            if (strcmp(type, i == 2 ? "slider" : "row") != 0)
-                return luaL_error(L, "plugin.show_settings_list: dashboard row 2 must be a slider; other rows must be actions");
-            lua_pop(L, 1);
-            if (i == 2) {
-                lua_getfield(L, -1, "min");
-                lua_Integer min = luaL_checkinteger(L, -1);
-                lua_pop(L, 1);
-                lua_getfield(L, -1, "max");
-                lua_Integer max = luaL_checkinteger(L, -1);
-                lua_pop(L, 1);
-                lua_getfield(L, -1, "value");
-                lua_Integer value = luaL_checkinteger(L, -1);
-                lua_pop(L, 1);
-                if (min < INT16_MIN || max > INT16_MAX || min >= max || value < min || value > max)
-                    return luaL_error(L, "plugin.show_settings_list: dashboard slider requires an ordered int16 range and an in-range value");
-            }
-            lua_pop(L, 1);
+    if (opts->has_dashboard && row_type == PLUGIN_SETTINGS_ROW_HEADER)
+        luaL_error(L, "plugin.show_settings_list: dashboard rows cannot be headers");
+    if (opts->has_status && row_type == PLUGIN_SETTINGS_ROW_SLIDER)
+        luaL_error(L, "status rows must be text, row or toggle");
+    if (row_type < 0) {
+        luaL_error(L, "plugin.show_settings_list: row %d has an unknown or missing type (expected \"text\", \"row\", \"toggle\", \"slider\", or \"header\")", i + 1);
+    }
+    lua_pop(L, 1); /* type string */
+    return row_type;
+}
+
+/* The label and the callback, which is parked in the callbacks table. */
+static void parse_settings_row_label(lua_State * L, int callbacks, int i, int at, int row_type) {
+    lua_getfield(L, -1, "wrap");
+    if (!lua_isnil(L, -1)) luaL_checktype(L, -1, LUA_TBOOLEAN);
+    settings_rows.wrap_labels[at] = row_type != PLUGIN_SETTINGS_ROW_SLIDER && lua_toboolean(L, -1);
+    lua_pop(L, 1);
+
+    lua_getfield(L, -1, "label");
+    const char * label = lua_tostring(L, -1);
+    snprintf(settings_rows.label_bufs[at], settings_rows.wrap_labels[at] ? sizeof(settings_rows.label_bufs[at]) : 96,
+             "%s", label ? label : "");
+    lua_pop(L, 1); /* label string */
+
+    const char * cb_field = (row_type == PLUGIN_SETTINGS_ROW_TAP) ? "on_select" : "on_change";
+    bool passive = row_type == PLUGIN_SETTINGS_ROW_TEXT || row_type == PLUGIN_SETTINGS_ROW_HEADER;
+    if (passive) lua_pushnil(L);
+    else lua_getfield(L, -1, cb_field);
+    if (!passive && !lua_isfunction(L, -1)) {
+        luaL_error(L, "plugin.show_settings_list: row %d ('%s') missing %s function", i + 1, label ? label : "", cb_field);
+    }
+    lua_rawseti(L, callbacks, at + 1); /* pops the function */
+}
+
+static void parse_settings_row_control(lua_State * L, int at, int row_type) {
+    settings_rows.toggle_initial[at] = false;
+    settings_rows.slider_min[at] = 0;
+    settings_rows.slider_max[at] = 100;
+    settings_rows.slider_value[at] = 0;
+    if (row_type == PLUGIN_SETTINGS_ROW_TOGGLE) {
+        lua_getfield(L, -1, "value");
+        settings_rows.toggle_initial[at] = lua_toboolean(L, -1);
+        lua_pop(L, 1);
+    } else if (row_type == PLUGIN_SETTINGS_ROW_SLIDER) {
+        settings_rows.slider_min[at] = (int) plugin_lua_opt_integer_field(L, -1, "min", 0);
+        settings_rows.slider_max[at] = (int) plugin_lua_opt_integer_field(L, -1, "max", 100);
+        settings_rows.slider_value[at] = (int) plugin_lua_opt_integer_field(L, -1, "value", settings_rows.slider_min[at]);
+    }
+}
+
+static void parse_settings_row_look(lua_State * L, int i, int at) {
+    settings_rows.icon_bufs[at][0] = '\0';
+    settings_rows.icon_paths[at] = NULL;
+    lua_getfield(L, -1, "icon");
+    const char * icon = lua_tostring(L, -1);
+    if (icon) {
+        snprintf(settings_rows.icon_bufs[at], sizeof(settings_rows.icon_bufs[at]), "%s", icon);
+        settings_rows.icon_paths[at] = settings_rows.icon_bufs[at];
+    }
+    lua_pop(L, 1);
+
+    settings_rows.heights[at] = (int32_t) plugin_lua_opt_integer_field(L, -1, "height", 0);
+
+    settings_rows.widths[at] = (int32_t) plugin_lua_opt_integer_field(L, -1, "width", 0);
+
+    settings_rows.text_size_bufs[at][0] = '\0';
+    settings_rows.text_sizes[at] = NULL;
+    lua_getfield(L, -1, "text_size");
+    const char * text_size = lua_tostring(L, -1);
+    if (text_size) {
+        if (!is_valid_text_size(text_size)) {
+            luaL_error(L, "plugin.show_settings_list: row %d has an unknown text_size '%s' (expected \"small\", \"medium\", \"large\", or \"mono\")",
+                               i + 1, text_size);
         }
+        snprintf(settings_rows.text_size_bufs[at], sizeof(settings_rows.text_size_bufs[at]), "%s", text_size);
+        settings_rows.text_sizes[at] = settings_rows.text_size_bufs[at];
     }
-    int n = (raw_n > (lua_Unsigned) PLUGIN_SETTINGS_LIST_MAX_ROWS) ? PLUGIN_SETTINGS_LIST_MAX_ROWS : (int) raw_n;
+    lua_pop(L, 1);
+}
 
-    if (has_status && raw_n > PLUGIN_SETTINGS_LIST_MAX_ROWS - status.tab_count)
-        return luaL_error(L, "too many status rows and tabs");
+/* Right-hand value and a 0-100 bar under the label, for tap and text rows. */
+static void parse_settings_row_value(lua_State * L, int i, int at, int row_type) {
+    bool plain = row_type == PLUGIN_SETTINGS_ROW_TAP || row_type == PLUGIN_SETTINGS_ROW_TEXT;
+    lua_getfield(L, -1, "value");
+    settings_rows.value_bufs[at][0] = '\0';
+    /* Strings only: older plugins may carry other "value" fields on plain rows. */
+    if (plain && lua_type(L, -1) == LUA_TSTRING)
+        plugin_copy_label(settings_rows.value_bufs[at], sizeof(settings_rows.value_bufs[at]), lua_tostring(L, -1));
+    settings_rows.values[at] = settings_rows.value_bufs[at];
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "bar");
+    settings_rows.bars[at] = -1;
+    if (plain && !lua_isnil(L, -1)) {
+        lua_Integer bar = luaL_checkinteger(L, -1);
+        if (bar < 0 || bar > 100)
+            luaL_error(L, "plugin.show_settings_list: row %d bar must be 0 to 100", i + 1);
+        settings_rows.bars[at] = (int) bar;
+    }
+    lua_pop(L, 1);
+}
 
-    static char label_bufs[PLUGIN_SETTINGS_LIST_MAX_ROWS][512];
-    static bool wrap_labels[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static const char * labels[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static int row_types[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static bool toggle_initial[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static int slider_min[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static int slider_max[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static int slider_value[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static char icon_bufs[PLUGIN_SETTINGS_LIST_MAX_ROWS][256];
-    static const char * icon_paths[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static int32_t heights[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static int32_t widths[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static char text_size_bufs[PLUGIN_SETTINGS_LIST_MAX_ROWS][8];
-    static const char * text_sizes[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static char value_bufs[PLUGIN_SETTINGS_LIST_MAX_ROWS][32];
-    static const char * values[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    static int bars[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-    int new_refs[PLUGIN_SETTINGS_LIST_MAX_ROWS];
-
+/* Reads up to n rows into settings_rows and returns how many were kept. */
+static int parse_settings_rows(lua_State * L, const settings_list_options_t * opts, int callbacks, int n) {
     int count = 0;
     int slider_count = 0;
-    /* Callbacks wait in this table (collected by the GC if a later row
-     * raises) and only become registry refs once every row has validated. */
-    lua_newtable(L);
-    const int callbacks = lua_gettop(L);
-    /* Held before the rows: their fields can run plugin code that changes options.tabs. */
-    if (status.tab_count > 0) lua_getfield(L, 3, "tabs");
-    else lua_pushnil(L);
-    const int tabs = lua_gettop(L);
-    if (status.tab_count > 0 && !lua_istable(L, tabs))
-        return luaL_error(L, "plugin.show_settings_list: options.tabs changed while reading the status");
     for (int i = 0; i < n; i++) {
         lua_rawgeti(L, 2, i + 1); /* row table -> stack top */
         if (!lua_istable(L, -1)) {
             lua_pop(L, 1);
             continue;
         }
-
-        lua_getfield(L, -1, "type");
-        const char * type = lua_tostring(L, -1);
-        int row_type = -1;
-        if (type) {
-            if (strcmp(type, "text") == 0) row_type = PLUGIN_SETTINGS_ROW_TEXT;
-            else if (strcmp(type, "row") == 0) row_type = PLUGIN_SETTINGS_ROW_TAP;
-            else if (strcmp(type, "toggle") == 0) row_type = PLUGIN_SETTINGS_ROW_TOGGLE;
-            else if (strcmp(type, "slider") == 0) row_type = PLUGIN_SETTINGS_ROW_SLIDER;
-            else if (strcmp(type, "header") == 0) row_type = PLUGIN_SETTINGS_ROW_HEADER;
-        }
-        if (has_dashboard && row_type == PLUGIN_SETTINGS_ROW_HEADER)
-            return luaL_error(L, "plugin.show_settings_list: dashboard rows cannot be headers");
-        if (has_status && row_type == PLUGIN_SETTINGS_ROW_SLIDER)
-            return luaL_error(L, "status rows must be text, row or toggle");
-        if (row_type < 0) {
-            return luaL_error(L, "plugin.show_settings_list: row %d has an unknown or missing type (expected \"text\", \"row\", \"toggle\", \"slider\", or \"header\")", i + 1);
-        }
-        lua_pop(L, 1); /* type string */
-
+        int row_type = parse_settings_row_type(L, opts, i);
         if (row_type == PLUGIN_SETTINGS_ROW_SLIDER && slider_count >= PLUGIN_SETTINGS_LIST_MAX_SLIDERS) {
             lua_pop(L, 1); /* row table */
             continue;
         }
-
-        lua_getfield(L, -1, "wrap");
-        if (!lua_isnil(L, -1)) luaL_checktype(L, -1, LUA_TBOOLEAN);
-        wrap_labels[count] = row_type != PLUGIN_SETTINGS_ROW_SLIDER && lua_toboolean(L, -1);
-        lua_pop(L, 1);
-
-        lua_getfield(L, -1, "label");
-        const char * label = lua_tostring(L, -1);
-        snprintf(label_bufs[count], wrap_labels[count] ? sizeof(label_bufs[count]) : 96,
-                 "%s", label ? label : "");
-        lua_pop(L, 1); /* label string */
-
-        const char * cb_field = (row_type == PLUGIN_SETTINGS_ROW_TAP) ? "on_select" : "on_change";
-        bool passive = row_type == PLUGIN_SETTINGS_ROW_TEXT || row_type == PLUGIN_SETTINGS_ROW_HEADER;
-        if (passive) lua_pushnil(L);
-        else lua_getfield(L, -1, cb_field);
-        if (!passive && !lua_isfunction(L, -1)) {
-            return luaL_error(L, "plugin.show_settings_list: row %d ('%s') missing %s function", i + 1, label ? label : "", cb_field);
-        }
-        lua_rawseti(L, callbacks, count + 1); /* pops the function */
-
-        toggle_initial[count] = false;
-        slider_min[count] = 0;
-        slider_max[count] = 100;
-        slider_value[count] = 0;
-        if (row_type == PLUGIN_SETTINGS_ROW_TOGGLE) {
-            lua_getfield(L, -1, "value");
-            toggle_initial[count] = lua_toboolean(L, -1);
-            lua_pop(L, 1);
-        } else if (row_type == PLUGIN_SETTINGS_ROW_SLIDER) {
-            slider_min[count] = (int) plugin_lua_opt_integer_field(L, -1, "min", 0);
-            slider_max[count] = (int) plugin_lua_opt_integer_field(L, -1, "max", 100);
-            slider_value[count] = (int) plugin_lua_opt_integer_field(L, -1, "value", slider_min[count]);
-        }
-
-        icon_bufs[count][0] = '\0';
-        icon_paths[count] = NULL;
-        lua_getfield(L, -1, "icon");
-        const char * icon = lua_tostring(L, -1);
-        if (icon) {
-            snprintf(icon_bufs[count], sizeof(icon_bufs[count]), "%s", icon);
-            icon_paths[count] = icon_bufs[count];
-        }
-        lua_pop(L, 1);
-
-        heights[count] = (int32_t) plugin_lua_opt_integer_field(L, -1, "height", 0);
-
-        widths[count] = (int32_t) plugin_lua_opt_integer_field(L, -1, "width", 0);
-
-        text_size_bufs[count][0] = '\0';
-        text_sizes[count] = NULL;
-        lua_getfield(L, -1, "text_size");
-        const char * text_size = lua_tostring(L, -1);
-        if (text_size) {
-            if (!is_valid_text_size(text_size)) {
-                return luaL_error(L, "plugin.show_settings_list: row %d has an unknown text_size '%s' (expected \"small\", \"medium\", \"large\", or \"mono\")",
-                                   i + 1, text_size);
-            }
-            snprintf(text_size_bufs[count], sizeof(text_size_bufs[count]), "%s", text_size);
-            text_sizes[count] = text_size_bufs[count];
-        }
-        lua_pop(L, 1);
-
-        /* Right-hand value and a 0-100 bar under the label, for tap and text rows. */
-        bool plain = row_type == PLUGIN_SETTINGS_ROW_TAP || row_type == PLUGIN_SETTINGS_ROW_TEXT;
-        lua_getfield(L, -1, "value");
-        value_bufs[count][0] = '\0';
-        /* Strings only: older plugins may carry other "value" fields on plain rows. */
-        if (plain && lua_type(L, -1) == LUA_TSTRING)
-            plugin_copy_label(value_bufs[count], sizeof(value_bufs[count]), lua_tostring(L, -1));
-        values[count] = value_bufs[count];
-        lua_pop(L, 1);
-        lua_getfield(L, -1, "bar");
-        bars[count] = -1;
-        if (plain && !lua_isnil(L, -1)) {
-            lua_Integer bar = luaL_checkinteger(L, -1);
-            if (bar < 0 || bar > 100)
-                return luaL_error(L, "plugin.show_settings_list: row %d bar must be 0 to 100", i + 1);
-            bars[count] = (int) bar;
-        }
-        lua_pop(L, 1);
-
-        labels[count] = label_bufs[count];
-        row_types[count] = row_type;
+        parse_settings_row_label(L, callbacks, i, count, row_type);
+        parse_settings_row_control(L, count, row_type);
+        parse_settings_row_look(L, i, count);
+        parse_settings_row_value(L, i, count, row_type);
+        settings_rows.labels[count] = settings_rows.label_bufs[count];
+        settings_rows.row_types[count] = row_type;
         if (row_type == PLUGIN_SETTINGS_ROW_SLIDER) slider_count++;
         count++;
-
         lua_pop(L, 1); /* row table */
     }
-    for (int i = 0; i < status.tab_count; i++) {
+    return count;
+}
+
+/* Gives a shown screen its callbacks, releasing those the slot held before. */
+static void adopt_settings_rows(lua_State * L, int slot, const int * refs, int ref_count) {
+    for (int i = 0; i < plugin_settings_list_row_counts[slot]; i++) {
+        plugin_unref(plugin_settings_list_rows[slot][i].L, plugin_settings_list_rows[slot][i].callback_ref);
+    }
+    for (int i = 0; i < ref_count; i++) {
+        plugin_settings_list_rows[slot][i].L = plugin_lua_main_state(L);
+        plugin_settings_list_rows[slot][i].callback_ref = refs[i];
+    }
+    plugin_settings_list_row_counts[slot] = ref_count;
+    settings_handles[slot] = plugin_list_next_handle++;
+    settings_owners[slot] = plugin_lua_main_state(L);
+}
+
+static int l_plugin_show_settings_list(lua_State * L) {
+    const char * title = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+
+    settings_list_options_t opts = {0};
+    parse_settings_list_options(L, &opts);
+    lua_Unsigned raw_n = lua_rawlen(L, 2);
+    /* Validate the bounded dashboard shape before taking any Lua callback
+     * references, so rejected input cannot leak registry ownership. */
+    if (opts.has_dashboard) {
+        if (opts.has_preview || raw_n != 7)
+            return luaL_error(L, "plugin.show_settings_list: dashboard requires seven rows and no preview");
+        validate_dashboard_rows(L);
+    }
+    int n = (raw_n > (lua_Unsigned) PLUGIN_SETTINGS_LIST_MAX_ROWS) ? PLUGIN_SETTINGS_LIST_MAX_ROWS : (int) raw_n;
+
+    if (opts.has_status && raw_n > PLUGIN_SETTINGS_LIST_MAX_ROWS - opts.status.tab_count)
+        return luaL_error(L, "too many status rows and tabs");
+
+    int new_refs[PLUGIN_SETTINGS_LIST_MAX_ROWS];
+    /* Callbacks wait in this table (collected by the GC if a later row
+     * raises) and only become registry refs once every row has validated. */
+    lua_newtable(L);
+    const int callbacks = lua_gettop(L);
+    /* Held before the rows: their fields can run plugin code that changes options.tabs. */
+    if (opts.status.tab_count > 0) lua_getfield(L, 3, "tabs");
+    else lua_pushnil(L);
+    const int tabs = lua_gettop(L);
+    if (opts.status.tab_count > 0 && !lua_istable(L, tabs))
+        return luaL_error(L, "plugin.show_settings_list: options.tabs changed while reading the status");
+    int count = parse_settings_rows(L, &opts, callbacks, n);
+    for (int i = 0; i < opts.status.tab_count; i++) {
         lua_rawgeti(L, tabs, i + 1);
         lua_getfield(L, -1, "on_select");
         lua_rawseti(L, callbacks, count + i + 1);
         lua_pop(L, 1);
-        status.tabs[i].row = count + i;
+        opts.status.tabs[i].row = count + i;
     }
-    int ref_count = count + status.tab_count;
+    int ref_count = count + opts.status.tab_count;
     for (int i = 0; i < ref_count; i++) {
         lua_rawgeti(L, callbacks, i + 1);
         new_refs[i] = luaL_ref(L, LUA_REGISTRYINDEX);
     }
 
-    int slot = gui_plugin_show_settings_list(title, row_types, labels, toggle_initial, slider_min, slider_max,
-                                              slider_value, icon_paths, heights, widths, text_sizes, wrap_labels, values, bars, count,
-                                              update_existing, has_preview ? &preview_options : NULL,
-                                              has_dashboard ? &dashboard : NULL, has_status ? &status : NULL,
-                                              has_faders);
+    int slot = gui_plugin_show_settings_list(
+        title, settings_rows.row_types, settings_rows.labels, settings_rows.toggle_initial,
+        settings_rows.slider_min, settings_rows.slider_max, settings_rows.slider_value,
+        settings_rows.icon_paths, settings_rows.heights, settings_rows.widths, settings_rows.text_sizes,
+        settings_rows.wrap_labels, settings_rows.values, settings_rows.bars, count, opts.update_existing,
+        opts.has_preview ? &opts.preview_options : NULL, opts.has_dashboard ? &opts.dashboard : NULL,
+        opts.has_status ? &opts.status : NULL, opts.has_faders);
     if (slot < 0 || slot >= PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE) {
         /* A failed native allocation did not take ownership of callbacks. */
         for (int i = 0; i < ref_count; i++) luaL_unref(L, LUA_REGISTRYINDEX, new_refs[i]);
         return 0;
     }
 
-    /* Release whatever the reused slot held from its previous population
-     * before overwriting -- see plugin_settings_list_rows[]'s own comment on
-     * why this is per-slot storage rather than one shared "current" ref. */
-    for (int i = 0; i < plugin_settings_list_row_counts[slot]; i++) {
-        plugin_unref(plugin_settings_list_rows[slot][i].L, plugin_settings_list_rows[slot][i].callback_ref);
-    }
-    for (int i = 0; i < ref_count; i++) {
-        plugin_settings_list_rows[slot][i].L = plugin_lua_main_state(L);
-        plugin_settings_list_rows[slot][i].callback_ref = new_refs[i];
-    }
-    plugin_settings_list_row_counts[slot] = ref_count;
-    settings_handles[slot] = plugin_list_next_handle++;
-    settings_owners[slot] = plugin_lua_main_state(L);
+    adopt_settings_rows(L, slot, new_refs, ref_count);
     lua_pushinteger(L, settings_handles[slot]);
     return 1;
 }

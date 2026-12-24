@@ -4,18 +4,9 @@
 static void gui_shell_resume_fast_timers(void);
 
 
-/* Handle stashed by gui_init() at creation time -- see poll_quick_drawer_
- * drag()'s own comment on why this timer runs at LV_DEF_REFR_PERIOD (~60fps)
- * instead of update_timer_cb's shared 500ms one. Paused by poll_quick_
- * drawer_drag() itself the instant nothing's pressed (so a ~60fps timer
- * doesn't sit registered forever, capping how long main()'s own idle
- * usleep() between lv_timer_handler() calls can ever be -- real cost even
- * though each individual idle tick barely does anything) and resumed by
- * resume_fast_gesture_timers_cb() (registered on the pointer indev, next to
- * this timer's own creation in gui_init()) the instant a new press begins
- * anywhere -- LV_EVENT_PRESSED is the one indev event LVGL dispatches
- * regardless of hit target (see poll_quick_drawer_drag()'s own doc comment
- * on why that's reliable here but LV_EVENT_PRESSING isn't). */
+/* ~60fps drag-polling timer, paused when idle so it does not cap main()'s
+ * idle sleep. Resumed on any pointer LV_EVENT_PRESSED (which LVGL dispatches
+ * regardless of hit target). */
 static lv_timer_t * quick_drawer_drag_timer = NULL;
 bool quick_drawer_drag_tracking = false;
 static bool quick_drawer_drag_claimed = false;
@@ -223,18 +214,9 @@ void register_swipe_dead_zone(lv_obj_t * obj) {
     if (swipe_dead_zone_count < SWIPE_DEAD_ZONE_MAX) swipe_dead_zones[swipe_dead_zone_count++] = obj;
 }
 
-/* Compact-remove by pointer identity -- pairs with register_swipe_dead_zone()
- * above for objects that DON'T live forever (unlike every native slider
- * card, which registers once at startup and never needs to unregister). A
- * plugin.show_settings_list() pool slot's slider cards are deleted and
- * recreated on every call that reuses that slot (lv_obj_clean(), see
- * gui_plugin_show_settings_list()) -- calling this for each of a slot's own
- * previously-registered cards BEFORE that lv_obj_clean() runs is required,
- * not just tidy: point_in_swipe_dead_zone()'s own lv_obj_get_screen(obj) !=
- * lv_screen_active() guard still needs `obj` to be a live pointer to
- * dereference, so leaving a freed card's pointer in this array would be a
- * use-after-free on the next swipe check, not a graceful skip. No-op if obj
- * isn't currently registered. */
+/* Removes a dynamic widget before deletion (e.g. reused plugin settings slots).
+ * Required before lv_obj_clean() because point_in_swipe_dead_zone() dereferences
+ * registered pointers via lv_obj_get_screen(). No-op if not registered. */
 void unregister_swipe_dead_zone(lv_obj_t * obj) {
     for (int i = 0; i < swipe_dead_zone_count; i++) {
         if (swipe_dead_zones[i] == obj) {
@@ -245,17 +227,8 @@ void unregister_swipe_dead_zone(lv_obj_t * obj) {
     }
 }
 
-/* For gui_reload.c's in-process UI reload -- every native slider card
- * registers itself here once at startup and, per register_swipe_dead_zone()'s
- * own comment, is never expected to unregister because it "lives forever."
- * A reload breaks that assumption: it deletes every native slider and
- * builds fresh ones, but without this, the OLD (now-freed) pointers stay in
- * the array forever -- point_in_swipe_dead_zone() would dereference freed
- * memory on the very next swipe check, and every reload would also append
- * the NEW cards on top without ever clearing the old slots, filling
- * SWIPE_DEAD_ZONE_MAX permanently after just a few reloads. Only clears the
- * array (these are borrowed pointers, not owned -- nothing here to free);
- * every screen rebuilt after this call re-registers its own sliders fresh. */
+/* Clears borrowed dead-zone pointers during in-process UI reload before native
+ * sliders are deleted and rebuilt, preventing use-after-free and table overflow. */
 void reset_swipe_dead_zones(void) {
     swipe_dead_zone_count = 0;
 }
@@ -332,18 +305,9 @@ static bool quick_drawer_brightness_hit_test(lv_point_t point) {
     return quick_drawer_slider_hit(quick_drawer_brightness_track, point);
 }
 
-/* quick_drawer_brightness_hit_test()'s own twin for the volume slider --
- * this one was missing entirely, which was the real cause of "dragging the
- * volume slider sometimes stops tracking / triggers a swipe": without it,
- * drag_adjust_press_owned below fell back to active_object_is_drag_adjust_
- * widget() alone, which reads lv_indev_get_active_obj() -- state LVGL's own
- * indev processing updates independently of this timer's own 16ms poll, so
- * on some press-downs (this timer racing ahead of that update, more likely
- * under a fast repeated drag) it read stale state and saw no slider owning
- * the press. Ownership then fell through to quick_drawer_drag_tracking /
- * the swipe detectors instead, at which point the slider stopped
- * following the finger and the drawer itself (or a swipe-up) took over.
- * A direct, coordinate-based check has no such race. */
+/* Direct coordinate hit-test for the drawer volume slider, avoiding races with
+ * lv_indev_get_active_obj() updates that would otherwise let drawer or swipe
+ * detectors steal the drag. */
 static bool quick_drawer_volume_hit_test(lv_point_t point) {
     if (!quick_drawer_open || !ui_customization_drawer_volume_visible() ||
         !quick_drawer_volume_track) return false;

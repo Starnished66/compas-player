@@ -1,14 +1,7 @@
 #pragma once
-/* Tilt tables and the warp for cover flow covers. No LVGL objects, so it
- * builds and tests on the host.
- *
- * A cover tilts in COVER_FLOW_TILT_STEPS steps, 0 (flat) to the last (fully
- * tilted). For each step the tables hold, per destination column, the source
- * column, the top row, the height, a shade and the vertical source step, plus the
- * rows of the reflection that hangs under the column. The columns are listed
- * from the near edge, the one that faces the viewer. A warp is then a walk down
- * each column: one source read and one shade multiply per destination pixel,
- * no divisions. */
+/* Host-testable (no LVGL objects) tilt tables and column-walk warp for cover flow covers.
+ * Precomputes per-column source x, top, height, shade, vertical step, and reflection rows across
+ * COVER_FLOW_TILT_STEPS (0 = flat to last = fully tilted), ordered from the near edge, with no per-pixel divisions. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

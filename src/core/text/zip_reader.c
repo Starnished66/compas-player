@@ -334,6 +334,175 @@ zip_status zip_read_entry(const char * path, const char * entry_name,
                                   out, out_len, info);
 }
 
+/* One central directory record. */
+typedef struct {
+    uint16_t flags;
+    uint16_t method;
+    uint32_t crc;
+    uint32_t compressed;
+    uint32_t uncompressed;
+    uint16_t name_len;
+    const unsigned char * name; /* inside the archive's cd_buf */
+    uint32_t local_offset;
+    bool zip64;
+} zip_record;
+
+static bool flags_encrypted(uint16_t flags) {
+    return (flags & (0x0001u | 0x0040u)) != 0;
+}
+
+/* Walks the extra fields; false when one runs past the end. */
+static bool scan_extra_fields(const unsigned char * extra, size_t len, bool * zip64) {
+    size_t pos = 0;
+    while (pos < len) {
+        if (len - pos < 4) return false;
+        uint16_t id = read_le16(extra + pos);
+        uint16_t size = read_le16(extra + pos + 2);
+        pos += 4;
+        if ((size_t) size > len - pos) return false;
+        if (id == 0x0001u) *zip64 = true;
+        pos += size;
+    }
+    return true;
+}
+
+/* Reads the record at *pos and moves past it. */
+static bool next_record(const zip_archive * arch, uint64_t * pos, zip_record * rec) {
+    uint64_t left = (uint64_t) arch->cd_size - *pos;
+    if (left < 46ULL) return false;
+    const unsigned char * h = &arch->cd_buf[*pos];
+    if (read_le32(h) != 0x02014b50u) return false;
+    rec->flags = read_le16(h + 8);
+    rec->method = read_le16(h + 10);
+    rec->crc = read_le32(h + 16);
+    rec->compressed = read_le32(h + 20);
+    rec->uncompressed = read_le32(h + 24);
+    rec->name_len = read_le16(h + 28);
+    rec->name = h + 46;
+    rec->local_offset = read_le32(h + 42);
+    uint16_t extra_len = read_le16(h + 30);
+    uint16_t comment_len = read_le16(h + 32);
+
+    uint64_t size = 46ULL + (uint64_t) rec->name_len + (uint64_t) extra_len + (uint64_t) comment_len;
+    if (size > left) return false;
+    rec->zip64 = rec->compressed == 0xFFFFFFFFu || rec->uncompressed == 0xFFFFFFFFu ||
+                 rec->local_offset == 0xFFFFFFFFu;
+    if (!scan_extra_fields(rec->name + rec->name_len, extra_len, &rec->zip64)) return false;
+    *pos += size;
+    return true;
+}
+
+/* Finds the first record with this name. The whole directory is still checked. */
+static zip_status find_record(const zip_archive * arch, const char * name, zip_record * match) {
+    size_t name_len = strlen(name);
+    uint64_t pos = 0;
+    bool found = false;
+    for (size_t i = 0; i < arch->total_entries; i++) {
+        zip_record rec;
+        if (!next_record(arch, &pos, &rec)) return ZIP_ERR_CORRUPT;
+        if (!found && (size_t) rec.name_len == name_len && memcmp(rec.name, name, name_len) == 0) {
+            *match = rec;
+            found = true;
+        }
+    }
+    if (pos != (uint64_t) arch->cd_size) return ZIP_ERR_CORRUPT;
+    return found ? ZIP_OK : ZIP_ERR_NOT_FOUND;
+}
+
+static zip_status check_record(const zip_record * rec, uint32_t max_compressed, uint32_t max_uncompressed) {
+    if (flags_encrypted(rec->flags)) return ZIP_ERR_ENCRYPTED;
+    if (rec->zip64) return ZIP_ERR_ZIP64;
+    if (rec->method != 0 && rec->method != 8) return ZIP_ERR_UNSUPPORTED_METHOD;
+    if (rec->uncompressed > max_uncompressed || rec->compressed > max_compressed) return ZIP_ERR_TOO_LARGE;
+    return ZIP_OK;
+}
+
+/* Checks the local header against the directory record and finds the data. */
+static zip_status locate_data(const zip_archive * arch, const zip_record * rec, uint64_t * data_offset) {
+    uint64_t offset = (uint64_t) rec->local_offset;
+    if (offset > arch->file_size || 30ULL > arch->file_size - offset) return ZIP_ERR_CORRUPT;
+    unsigned char h[30];
+    if (!read_all(arch->fd, h, sizeof(h), offset)) return ZIP_ERR_IO;
+    if (read_le32(h) != 0x04034b50u) return ZIP_ERR_CORRUPT;
+
+    uint16_t flags = read_le16(h + 6);
+    uint16_t name_len = read_le16(h + 26);
+    uint16_t extra_len = read_le16(h + 28);
+    if (name_len != rec->name_len || read_le16(h + 8) != rec->method) return ZIP_ERR_CORRUPT;
+    /* With bit 3 the sizes and CRC follow the data, and are not in this header. */
+    if ((flags & 0x0008u) == 0 &&
+        (read_le32(h + 14) != rec->crc || read_le32(h + 18) != rec->compressed ||
+         read_le32(h + 22) != rec->uncompressed)) return ZIP_ERR_CORRUPT;
+
+    uint64_t name_offset = offset + 30ULL;
+    if ((uint64_t) name_len > arch->file_size - name_offset) return ZIP_ERR_CORRUPT;
+    if (name_len > 0) {
+        unsigned char * name = malloc(name_len);
+        if (!name) return ZIP_ERR_NOMEM;
+        zip_status st = !read_all(arch->fd, name, name_len, name_offset) ? ZIP_ERR_IO :
+                        memcmp(name, rec->name, name_len) != 0 ? ZIP_ERR_CORRUPT : ZIP_OK;
+        free(name);
+        if (st != ZIP_OK) return st;
+    }
+
+    uint64_t data = name_offset + (uint64_t) name_len + (uint64_t) extra_len;
+    if (data > arch->file_size || (uint64_t) rec->compressed > arch->file_size - data) return ZIP_ERR_CORRUPT;
+    *data_offset = data;
+    return flags_encrypted(flags) ? ZIP_ERR_ENCRYPTED : ZIP_OK;
+}
+
+/* Reads size bytes into a new buffer. */
+static zip_status read_block(int fd, uint32_t size, uint64_t offset, unsigned char ** out) {
+    unsigned char * buf = malloc(size);
+    if (!buf) return ZIP_ERR_NOMEM;
+    if (!read_all(fd, buf, size, offset)) {
+        free(buf);
+        return ZIP_ERR_IO;
+    }
+    *out = buf;
+    return ZIP_OK;
+}
+
+/* Inflates raw deflate data that must produce exactly out_size bytes. */
+static zip_status inflate_block(const unsigned char * in, size_t in_size, unsigned char * out, size_t out_size,
+                                uint32_t max_uncompressed) {
+    tinfl_decompressor * decomp = malloc(sizeof(*decomp));
+    if (!decomp) return ZIP_ERR_NOMEM;
+    tinfl_init(decomp);
+    size_t produced = out_size;
+    tinfl_status status = tinfl_decompress(decomp, in, &in_size, out, out, &produced,
+                                           TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    free(decomp);
+    if (status == TINFL_STATUS_DONE && produced == out_size) return ZIP_OK;
+    /* More output than declared, at the caller's limit: too large, not damaged. */
+    if (status == TINFL_STATUS_HAS_MORE_OUTPUT && out_size > 0 && out_size == max_uncompressed)
+        return ZIP_ERR_TOO_LARGE;
+    return ZIP_ERR_CORRUPT;
+}
+
+/* Reads and unpacks the entry's data. An empty entry leaves *out NULL. */
+static zip_status read_data(int fd, const zip_record * rec, uint64_t offset, uint32_t max_uncompressed,
+                            unsigned char ** out) {
+    if (rec->method == 0) {
+        if (rec->compressed != rec->uncompressed) return ZIP_ERR_CORRUPT;
+        return rec->uncompressed == 0 ? ZIP_OK : read_block(fd, rec->uncompressed, offset, out);
+    }
+    if (rec->compressed == 0) return rec->uncompressed == 0 ? ZIP_OK : ZIP_ERR_CORRUPT;
+
+    unsigned char * packed = NULL;
+    zip_status st = read_block(fd, rec->compressed, offset, &packed);
+    if (st != ZIP_OK) return st;
+    unsigned char empty = 0;
+    unsigned char * unpacked = rec->uncompressed ? malloc(rec->uncompressed) : &empty;
+    st = unpacked ? inflate_block(packed, rec->compressed, unpacked, rec->uncompressed, max_uncompressed)
+                  : ZIP_ERR_NOMEM;
+    free(packed);
+    if (unpacked == &empty) return st;
+    if (st == ZIP_OK) *out = unpacked;
+    else free(unpacked);
+    return st;
+}
+
 zip_status zip_read_entry_limited(const char * path, const char * entry_name,
                                   uint32_t max_compressed, uint32_t max_uncompressed,
                                   unsigned char ** out, size_t * out_len, zip_entry_info * info) {
@@ -348,318 +517,29 @@ zip_status zip_read_entry_limited(const char * path, const char * entry_name,
     zip_status st = open_and_read_cd(path, &arch);
     if (st != ZIP_OK) return st;
 
-    size_t query_len = strlen(entry_name);
-    uint64_t cd_pos = 0;
-    uint64_t cd_sz = (uint64_t) arch.cd_size;
-    bool found = false;
+    zip_record rec = {0};
+    uint64_t offset = 0;
+    st = find_record(&arch, entry_name, &rec);
+    if (st == ZIP_OK) st = check_record(&rec, max_compressed, max_uncompressed);
+    if (st == ZIP_OK) st = locate_data(&arch, &rec, &offset);
+    if (st != ZIP_OK) return close_with_status(&arch, st);
 
-    uint16_t match_flags = 0;
-    uint16_t match_method = 0;
-    uint32_t match_crc = 0;
-    uint32_t match_comp = 0;
-    uint32_t match_uncomp = 0;
-    uint16_t match_name_len = 0;
-    uint32_t match_local_off = 0;
-    bool match_zip64 = false;
-    uint64_t match_cd_pos = 0;
-
-    for (size_t i = 0; i < arch.total_entries; i++) {
-        if (cd_sz - cd_pos < 46ULL) {
-            return close_with_status(&arch, ZIP_ERR_CORRUPT);
-        }
-        const unsigned char * h = &arch.cd_buf[cd_pos];
-        if (read_le32(h) != 0x02014b50u) {
-            return close_with_status(&arch, ZIP_ERR_CORRUPT);
-        }
-        uint16_t flags = read_le16(h + 8);
-        uint16_t method = read_le16(h + 10);
-        uint32_t crc = read_le32(h + 16);
-        uint32_t comp_size = read_le32(h + 20);
-        uint32_t uncomp_size = read_le32(h + 24);
-        uint16_t name_len = read_le16(h + 28);
-        uint16_t extra_len = read_le16(h + 30);
-        uint16_t comm_len = read_le16(h + 32);
-        uint32_t local_header_offset = read_le32(h + 42);
-
-        uint64_t rec_len = 46ULL + (uint64_t) name_len + (uint64_t) extra_len + (uint64_t) comm_len;
-        if (rec_len > cd_sz - cd_pos) {
-            return close_with_status(&arch, ZIP_ERR_CORRUPT);
-        }
-
-        bool is_zip64 = (comp_size == 0xFFFFFFFFu || uncomp_size == 0xFFFFFFFFu ||
-                         local_header_offset == 0xFFFFFFFFu);
-
-        const unsigned char * extra_ptr = h + 46 + name_len;
-        size_t extra_idx = 0;
-        while (extra_idx < extra_len) {
-            if (extra_len - extra_idx < 4) {
-                return close_with_status(&arch, ZIP_ERR_CORRUPT);
-            }
-            uint16_t extra_id = read_le16(extra_ptr + extra_idx);
-            uint16_t extra_sz = read_le16(extra_ptr + extra_idx + 2);
-            extra_idx += 4;
-            if ((size_t) extra_sz > extra_len - extra_idx) {
-                return close_with_status(&arch, ZIP_ERR_CORRUPT);
-            }
-            if (extra_id == 0x0001u) {
-                is_zip64 = true;
-            }
-            extra_idx += extra_sz;
-        }
-
-        if (!found && (size_t) name_len == query_len && memcmp(h + 46, entry_name, query_len) == 0) {
-            found = true;
-            match_flags = flags;
-            match_method = method;
-            match_crc = crc;
-            match_comp = comp_size;
-            match_uncomp = uncomp_size;
-            match_name_len = name_len;
-            match_local_off = local_header_offset;
-            match_zip64 = is_zip64;
-            match_cd_pos = cd_pos;
-        }
-
-        cd_pos += rec_len;
-    }
-
-    if (cd_pos != cd_sz) {
-        return close_with_status(&arch, ZIP_ERR_CORRUPT);
-    }
-
-    if (!found) {
-        return close_with_status(&arch, ZIP_ERR_NOT_FOUND);
-    }
-
-    if ((match_flags & 0x0001u) || (match_flags & 0x0040u)) {
-        return close_with_status(&arch, ZIP_ERR_ENCRYPTED);
-    }
-    if (match_zip64) {
-        return close_with_status(&arch, ZIP_ERR_ZIP64);
-    }
-    if (match_method != 0 && match_method != 8) {
-        return close_with_status(&arch, ZIP_ERR_UNSUPPORTED_METHOD);
-    }
-    if (match_uncomp > max_uncompressed) {
-        return close_with_status(&arch, ZIP_ERR_TOO_LARGE);
-    }
-    if (match_comp > max_compressed) {
-        return close_with_status(&arch, ZIP_ERR_TOO_LARGE);
-    }
-
-    uint64_t loc_off = (uint64_t) match_local_off;
-    if (loc_off > arch.file_size || 30ULL > arch.file_size - loc_off) {
-        return close_with_status(&arch, ZIP_ERR_CORRUPT);
-    }
-    unsigned char loc_hdr[30];
-    if (!read_all(arch.fd, loc_hdr, 30, loc_off)) {
-        return close_with_status(&arch, ZIP_ERR_IO);
-    }
-    if (read_le32(loc_hdr) != 0x04034b50u) {
-        return close_with_status(&arch, ZIP_ERR_CORRUPT);
-    }
-
-    uint16_t loc_flags = read_le16(loc_hdr + 6);
-    uint16_t loc_method = read_le16(loc_hdr + 8);
-    uint32_t loc_crc = read_le32(loc_hdr + 14);
-    uint32_t loc_comp = read_le32(loc_hdr + 18);
-    uint32_t loc_uncomp = read_le32(loc_hdr + 22);
-    uint16_t loc_name_len = read_le16(loc_hdr + 26);
-    uint16_t loc_extra_len = read_le16(loc_hdr + 28);
-
-    if (loc_name_len != match_name_len || loc_method != match_method) {
-        return close_with_status(&arch, ZIP_ERR_CORRUPT);
-    }
-    /* Bit 3 sets data descriptor; otherwise local sizes and CRC must equal CD values. */
-    if ((loc_flags & 0x0008u) == 0) {
-        if (loc_crc != match_crc || loc_comp != match_comp || loc_uncomp != match_uncomp) {
-            return close_with_status(&arch, ZIP_ERR_CORRUPT);
-        }
-    }
-
-    uint64_t loc_name_off = loc_off + 30ULL;
-    if (loc_name_off > arch.file_size || (uint64_t) loc_name_len > arch.file_size - loc_name_off) {
-        return close_with_status(&arch, ZIP_ERR_CORRUPT);
-    }
-    if (loc_name_len > 0) {
-        unsigned char * loc_name = malloc(loc_name_len);
-        if (!loc_name) {
-            return close_with_status(&arch, ZIP_ERR_NOMEM);
-        }
-        if (!read_all(arch.fd, loc_name, loc_name_len, loc_name_off)) {
-            free(loc_name);
-            return close_with_status(&arch, ZIP_ERR_IO);
-        }
-        if (memcmp(loc_name, arch.cd_buf + match_cd_pos + 46, loc_name_len) != 0) {
-            free(loc_name);
-            return close_with_status(&arch, ZIP_ERR_CORRUPT);
-        }
-        free(loc_name);
-    }
-
-    uint64_t data_off = loc_off + 30ULL + (uint64_t) loc_name_len + (uint64_t) loc_extra_len;
-    if (data_off > arch.file_size || (uint64_t) match_comp > arch.file_size - data_off) {
-        return close_with_status(&arch, ZIP_ERR_CORRUPT);
-    }
-
+    /* The directory can be large: free it before allocating for the data. */
     int fd = arch.fd;
     arch.fd = -1;
     close_archive(&arch);
-
-    if ((loc_flags & 0x0001u) || (loc_flags & 0x0040u)) {
-        close(fd);
-        *out = NULL;
-        return ZIP_ERR_ENCRYPTED;
-    }
-
-    if (match_method == 0) {
-        if (match_comp != match_uncomp) {
-            close(fd);
-            return ZIP_ERR_CORRUPT;
-        }
-        if (match_uncomp == 0) {
-            close(fd);
-            if (match_crc != 0) return ZIP_ERR_CRC;
-            /* Empty entry: return NULL with out_len 0. */
-            *out = NULL;
-            *out_len = 0;
-            info->method = 0;
-            info->compressed = 0;
-            info->uncompressed = 0;
-            return ZIP_OK;
-        }
-        unsigned char * payload = malloc(match_uncomp);
-        if (!payload) {
-            close(fd);
-            return ZIP_ERR_NOMEM;
-        }
-        if (!read_all(fd, payload, match_uncomp, data_off)) {
-            free(payload);
-            close(fd);
-            return ZIP_ERR_IO;
-        }
-        close(fd);
-        uint32_t calc_crc = zip_crc32(0, payload, match_uncomp);
-        if (calc_crc != match_crc) {
-            free(payload);
-            return ZIP_ERR_CRC;
-        }
-        *out = payload;
-        *out_len = match_uncomp;
-        info->method = 0;
-        info->compressed = match_comp;
-        info->uncompressed = match_uncomp;
-        return ZIP_OK;
-    }
-
-    /* match_method == 8 (raw deflate) */
-    if (match_uncomp == 0) {
-        if (match_comp == 0) {
-            close(fd);
-            if (match_crc != 0) return ZIP_ERR_CRC;
-            /* Empty entry: return NULL with out_len 0. */
-            *out = NULL;
-            *out_len = 0;
-            info->method = 8;
-            info->compressed = 0;
-            info->uncompressed = 0;
-            return ZIP_OK;
-        }
-        unsigned char * comp_buf = malloc(match_comp);
-        if (!comp_buf) {
-            close(fd);
-            return ZIP_ERR_NOMEM;
-        }
-        if (!read_all(fd, comp_buf, match_comp, data_off)) {
-            free(comp_buf);
-            close(fd);
-            return ZIP_ERR_IO;
-        }
-        close(fd);
-
-        tinfl_decompressor * decomp = malloc(sizeof(tinfl_decompressor));
-        if (!decomp) {
-            free(comp_buf);
-            return ZIP_ERR_NOMEM;
-        }
-        tinfl_init(decomp);
-
-        unsigned char dummy = 0;
-        size_t in_bytes = match_comp;
-        size_t out_bytes = 0;
-        tinfl_status status = tinfl_decompress(decomp, comp_buf, &in_bytes, &dummy, &dummy, &out_bytes,
-                                               TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-        free(decomp);
-        free(comp_buf);
-
-        if (status == TINFL_STATUS_DONE && out_bytes == 0) {
-            if (match_crc != 0) return ZIP_ERR_CRC;
-            /* Empty entry: return NULL with out_len 0. */
-            *out = NULL;
-            *out_len = 0;
-            info->method = 8;
-            info->compressed = match_comp;
-            info->uncompressed = 0;
-            return ZIP_OK;
-        }
-        return ZIP_ERR_CORRUPT;
-    }
-
-    if (match_comp == 0) {
-        close(fd);
-        return ZIP_ERR_CORRUPT;
-    }
-    unsigned char * comp_buf = malloc(match_comp);
-    if (!comp_buf) {
-        close(fd);
-        return ZIP_ERR_NOMEM;
-    }
-    if (!read_all(fd, comp_buf, match_comp, data_off)) {
-        free(comp_buf);
-        close(fd);
-        return ZIP_ERR_IO;
-    }
+    unsigned char * data = NULL;
+    st = read_data(fd, &rec, offset, max_uncompressed, &data);
     close(fd);
-
-    tinfl_decompressor * decomp = malloc(sizeof(tinfl_decompressor));
-    if (!decomp) {
-        free(comp_buf);
-        return ZIP_ERR_NOMEM;
+    if (st != ZIP_OK) return st;
+    if (zip_crc32(0, data, rec.uncompressed) != rec.crc) {
+        free(data);
+        return ZIP_ERR_CRC;
     }
-    tinfl_init(decomp);
-
-    unsigned char * out_buf = malloc(match_uncomp);
-    if (!out_buf) {
-        free(decomp);
-        free(comp_buf);
-        return ZIP_ERR_NOMEM;
-    }
-
-    size_t in_bytes = match_comp;
-    size_t out_bytes = match_uncomp;
-    tinfl_status status = tinfl_decompress(decomp, comp_buf, &in_bytes, out_buf, out_buf, &out_bytes,
-                                           TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-    free(decomp);
-    free(comp_buf);
-
-    if (status == TINFL_STATUS_DONE && out_bytes == match_uncomp) {
-        uint32_t calc_crc = zip_crc32(0, out_buf, match_uncomp);
-        if (calc_crc != match_crc) {
-            free(out_buf);
-            return ZIP_ERR_CRC;
-        }
-        *out = out_buf;
-        *out_len = match_uncomp;
-        info->method = 8;
-        info->compressed = match_comp;
-        info->uncompressed = match_uncomp;
-        return ZIP_OK;
-    }
-
-    free(out_buf);
-    if (status == TINFL_STATUS_HAS_MORE_OUTPUT) {
-        if (match_uncomp == max_uncompressed) return ZIP_ERR_TOO_LARGE;
-        return ZIP_ERR_CORRUPT;
-    }
-    return ZIP_ERR_CORRUPT;
+    *out = data;
+    *out_len = rec.uncompressed;
+    info->method = rec.method;
+    info->compressed = rec.compressed;
+    info->uncompressed = rec.uncompressed;
+    return ZIP_OK;
 }

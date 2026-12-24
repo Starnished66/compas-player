@@ -33,19 +33,8 @@ void reload_diag_log(const char * fmt, ...) {
     close(fd);
 }
 
-/* A full library scan can emit thousands of lines (two-plus per song). A
- * write()/fsync-equivalent syscall to the SD card on every single line would
- * add real, measurable I/O overhead (and flash wear) to something a user may
- * leave enabled for normal use, not just a one-off debug session -- so this
- * batches DB_LOG_FLUSH_INTERVAL lines through libc's own buffering into one
- * real write instead of one per line, at the cost of losing at most that
- * many not-yet-flushed lines on a hard crash/power loss. That's an
- * acceptable loss for a diagnostic log -- real crash forensics (the file
- * being parsed when a crash happens) already has its own durable path via
- * g_scan_last_path + main.c's crash handler, which fsyncs reload_diag.log
- * independently of this module. db_log_set_enabled(false) flushes and
- * closes immediately so nothing buffered is lost and no stale handle
- * lingers. */
+/* Batch this many lines via libc buffering before flushing to avoid per-line SD card I/O and flash wear
+ * (crash forensics use reload_diag.log separately). db_log_set_enabled(false) flushes and closes immediately. */
 #define DB_LOG_FLUSH_INTERVAL 20
 
 /* Current log file size at which it's rotated to .log.1 (overwriting any

@@ -1205,9 +1205,7 @@ static void eq_graph_grid_draw_cb(lv_event_t * e) {
     }
 }
 
-static lv_obj_t * build_eq_screen(void) {
-    lv_obj_t * scr = lv_obj_create(NULL);
-    lv_obj_add_style(scr, &style_theme_screen_bg, 0);
+static void eq_build_header(lv_obj_t * scr) {
     lv_obj_t * title = build_screen_header(scr, TR("Equalizer"), generic_back_cb, NULL, NULL);
     eq_bypass_switch = lv_switch_create(scr);
     align_screen_header_action(eq_bypass_switch, 16);
@@ -1223,10 +1221,12 @@ static lv_obj_t * build_eq_screen(void) {
     lv_obj_align_to(eq_bypass_state_label, eq_bypass_switch, LV_ALIGN_OUT_LEFT_MID, -12, 0);
     eq_title_label = title;
     reserve_title_width_before(title, eq_bypass_state_label);
+}
+
+static lv_obj_t * eq_build_content(lv_obj_t * scr, int32_t footer_h) {
     lv_obj_t * content = lv_obj_create(scr);
     eq_main_content = content;
     int32_t screen_h = lv_display_get_vertical_resolution(lv_display_get_default());
-    int32_t footer_h = BOARD_SCALE_PX(112);
     int32_t content_top = STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT;
     lv_obj_set_size(content, lv_pct(100), screen_h - content_top - footer_h - HOME_INDICATOR_BAND_HEIGHT);
     lv_obj_align(content, LV_ALIGN_TOP_MID, 0, content_top);
@@ -1238,12 +1238,20 @@ static lv_obj_t * build_eq_screen(void) {
     lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(content, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_gap(content, GUI_ROW_GAP, 0);
-    eq_mseb_note_label = lv_label_create(content);
-    lv_label_set_text(eq_mseb_note_label, TR("Paused while MSEB is on"));
-    lv_obj_set_width(eq_mseb_note_label, ui_list_row_width());
-    lv_label_set_long_mode(eq_mseb_note_label, LV_LABEL_LONG_WRAP);
-    lv_obj_add_style(eq_mseb_note_label, &style_theme_text_muted, 0);
-    lv_obj_set_style_text_font(eq_mseb_note_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+    return content;
+}
+
+static void eq_build_band_arrow(lv_obj_t * parent, const char * symbol, int step) {
+    lv_obj_t * arrow = lv_label_create(parent);
+    lv_label_set_text(arrow, symbol);
+    lv_obj_add_style(arrow, &style_theme_text_primary, 0);
+    lv_obj_set_style_text_font(arrow, gui_theme_font(GUI_FONT_ROLE_TITLE), 0);
+    lv_obj_add_flag(arrow, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(arrow, 14);
+    lv_obj_add_event_cb(arrow, eq_band_step_cb, LV_EVENT_CLICKED, (void *)(intptr_t)step);
+}
+
+static void eq_build_band_nav(lv_obj_t * content) {
     lv_obj_t * bandnav = lv_obj_create(content);
     lv_obj_set_size(bandnav, ui_list_row_width(), BOARD_SCALE_PX(50));
     lv_obj_set_style_bg_opa(bandnav, LV_OPA_TRANSP, 0);
@@ -1254,25 +1262,13 @@ static lv_obj_t * build_eq_screen(void) {
     lv_obj_set_flex_flow(bandnav, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(bandnav, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(bandnav, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t * prev = lv_label_create(bandnav);
-    lv_label_set_text(prev, LV_SYMBOL_LEFT);
-    lv_obj_add_style(prev, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(prev, gui_theme_font(GUI_FONT_ROLE_TITLE), 0);
-    lv_obj_add_flag(prev, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(prev, 14);
-    lv_obj_add_event_cb(prev, eq_band_step_cb, LV_EVENT_CLICKED, (void *)(intptr_t)-1);
+    eq_build_band_arrow(bandnav, LV_SYMBOL_LEFT, -1);
     eq_band_number_label = lv_label_create(bandnav);
     lv_obj_add_style(eq_band_number_label, &style_theme_text_primary, 0);
     lv_obj_set_style_text_font(eq_band_number_label, gui_theme_font(GUI_FONT_ROLE_TITLE), 0);
     lv_obj_add_flag(eq_band_number_label, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(eq_band_number_label, eq_band_options_open_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t * next = lv_label_create(bandnav);
-    lv_label_set_text(next, LV_SYMBOL_RIGHT);
-    lv_obj_add_style(next, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(next, gui_theme_font(GUI_FONT_ROLE_TITLE), 0);
-    lv_obj_add_flag(next, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(next, 14);
-    lv_obj_add_event_cb(next, eq_band_step_cb, LV_EVENT_CLICKED, (void *)(intptr_t)1);
+    eq_build_band_arrow(bandnav, LV_SYMBOL_RIGHT, 1);
     eq_band_options_row = lv_label_create(content);
     lv_obj_t * options = eq_band_options_row;
     lv_label_set_text_fmt(options, "%s  " LV_SYMBOL_RIGHT, TR("Band options"));
@@ -1281,6 +1277,9 @@ static lv_obj_t * build_eq_screen(void) {
     lv_obj_set_style_pad_ver(options, BOARD_SCALE_PX(2), 0);
     lv_obj_add_flag(options, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(options, eq_band_options_open_cb, LV_EVENT_CLICKED, NULL);
+}
+
+static void eq_build_slider_cards(lv_obj_t * content) {
     eq_freq_card = eq_make_slider_card(content, EQ_FIELD_FREQ, TR("Frequency"), &eq_freq_value_label, &eq_freq_slider, 0, EQ_FREQ_SLIDER_MAX);
     eq_gain_card = eq_make_slider_card(content, EQ_FIELD_GAIN, TR("Gain"), &eq_gain_value_label, &eq_gain_slider, -120, 120);
     eq_q_card = eq_make_slider_card(content, EQ_FIELD_Q, "Q", &eq_q_value_label, &eq_q_slider, 1, 100);
@@ -1290,6 +1289,96 @@ static lv_obj_t * build_eq_screen(void) {
     lv_obj_set_style_border_width(below_q_spacer, 0, 0);
     lv_obj_remove_flag(below_q_spacer, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     eq_preamp_card = eq_make_slider_card(content, EQ_FIELD_PREAMP, TR("Pre-amp"), &eq_preamp_value_label, &eq_preamp_slider, -120, 120);
+}
+
+static void eq_build_graph_preamp_row(void) {
+    lv_obj_t * preamp_row = lv_obj_create(eq_graph_panel);
+    lv_obj_remove_style_all(preamp_row);
+    lv_obj_set_size(preamp_row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(preamp_row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(preamp_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(preamp_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t * preamp_label = lv_label_create(preamp_row);
+    lv_label_set_text(preamp_label, TR("Include preamp"));
+    lv_obj_set_style_text_font(preamp_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+    lv_obj_add_style(preamp_label, &style_theme_text_primary, 0);
+    eq_graph_preamp_switch = lv_switch_create(preamp_row);
+    lv_obj_add_style(eq_graph_preamp_switch, gui_theme_accent_style(), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    if (current_settings.peq_graph_include_preamp) lv_obj_add_state(eq_graph_preamp_switch, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(eq_graph_preamp_switch, eq_graph_preamp_switch_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+static lv_obj_t * eq_build_axis_label(lv_obj_t * parent, lv_style_t * style) {
+    lv_obj_t * label = lv_label_create(parent);
+    lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+    lv_obj_add_style(label, style, 0);
+    return label;
+}
+
+static void eq_build_graph_y_axis(lv_obj_t * graph_plot_row) {
+    lv_obj_t * graph_y_axis = lv_obj_create(graph_plot_row);
+    lv_obj_set_width(graph_y_axis, BOARD_SCALE_PX(60));
+    lv_obj_set_height(graph_y_axis, lv_pct(100));
+    lv_obj_set_style_bg_opa(graph_y_axis, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(graph_y_axis, 0, 0);
+    lv_obj_set_style_pad_all(graph_y_axis, 0, 0);
+    lv_obj_set_flex_flow(graph_y_axis, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(graph_y_axis, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
+    /* Zero is the only line drawn at full strength. */
+    eq_graph_max_label = eq_build_axis_label(graph_y_axis, &style_theme_text_muted);
+    eq_graph_high_label = eq_build_axis_label(graph_y_axis, &style_theme_text_muted);
+    eq_graph_zero_label = eq_build_axis_label(graph_y_axis, &style_theme_text_primary);
+    eq_graph_low_label = eq_build_axis_label(graph_y_axis, &style_theme_text_muted);
+    eq_graph_min_label = eq_build_axis_label(graph_y_axis, &style_theme_text_muted);
+}
+
+static void eq_build_graph_chart(lv_obj_t * graph_plot_row) {
+    eq_graph_chart = lv_chart_create(graph_plot_row);
+    lv_obj_set_height(eq_graph_chart, lv_pct(100));
+    lv_obj_set_style_pad_all(eq_graph_chart, 0, 0);
+    lv_obj_set_style_pad_ver(eq_graph_chart,
+        lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)) / 2, 0);
+    lv_obj_set_flex_grow(eq_graph_chart, 1);
+    lv_chart_set_type(eq_graph_chart, LV_CHART_TYPE_SCATTER);
+    lv_chart_set_point_count(eq_graph_chart, EQ_GRAPH_BASE_POINTS);
+    /* Draw the frequency grid in logarithmic coordinates behind the curve. */
+    lv_chart_set_div_line_count(eq_graph_chart, 0, 0);
+    lv_chart_set_range(eq_graph_chart, LV_CHART_AXIS_PRIMARY_Y, -1200, 1200);
+    lv_obj_set_style_bg_opa(eq_graph_chart, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(eq_graph_chart, 0, 0);
+    lv_obj_set_style_line_color(eq_graph_chart, lv_color_make(128, 128, 128), LV_PART_MAIN);
+    lv_obj_set_style_line_opa(eq_graph_chart, LV_OPA_20, LV_PART_MAIN);
+    lv_obj_set_style_line_color(eq_graph_chart, accent_lv_color(), LV_PART_ITEMS);
+    lv_obj_set_style_line_width(eq_graph_chart, BOARD_SCALE_PX(3), LV_PART_ITEMS);
+    lv_obj_set_style_size(eq_graph_chart, 0, 0, LV_PART_INDICATOR);
+    lv_obj_add_event_cb(eq_graph_chart, eq_graph_grid_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+    eq_graph_series = lv_chart_add_series(eq_graph_chart, accent_lv_color(), LV_CHART_AXIS_PRIMARY_Y);
+}
+
+static void eq_build_graph_x_axis(void) {
+    lv_obj_t * graph_x_axis = lv_obj_create(eq_graph_panel);
+    lv_obj_set_width(graph_x_axis, lv_pct(100));
+    lv_obj_set_height(graph_x_axis, lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)));
+    lv_obj_set_style_bg_opa(graph_x_axis, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(graph_x_axis, 0, 0);
+    lv_obj_set_style_pad_all(graph_x_axis, 0, 0);
+    lv_obj_set_style_pad_left(graph_x_axis, BOARD_SCALE_PX(60) + BOARD_SCALE_PX(4), 0);
+    lv_obj_remove_flag(graph_x_axis, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_style(graph_x_axis, &style_theme_text_muted, 0);
+    lv_obj_set_style_text_font(graph_x_axis, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+    /* Tick positions follow the same logarithmic mapping as the samples. */
+    static const struct { const char * text; lv_align_t align; int32_t x_pct; } ticks[] = {
+        { "20", LV_ALIGN_TOP_LEFT, 0 }, { "100", LV_ALIGN_TOP_MID, -27 },
+        { "1k", LV_ALIGN_TOP_MID, 7 }, { "20k Hz", LV_ALIGN_TOP_RIGHT, 0 },
+    };
+    for (size_t i = 0; i < sizeof(ticks) / sizeof(ticks[0]); i++) {
+        lv_obj_t * label = lv_label_create(graph_x_axis);
+        lv_label_set_text(label, ticks[i].text);
+        lv_obj_align(label, ticks[i].align, ticks[i].x_pct ? lv_pct(ticks[i].x_pct) : 0, 0);
+    }
+}
+
+static void eq_build_graph_panel(lv_obj_t * content) {
     eq_graph_panel = lv_obj_create(content);
     lv_obj_set_width(eq_graph_panel, ui_list_row_width());
     lv_obj_set_flex_grow(eq_graph_panel, 1);
@@ -1311,20 +1400,7 @@ static lv_obj_t * build_eq_screen(void) {
     lv_label_set_long_mode(eq_graph_reference, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(eq_graph_reference, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
     lv_obj_add_style(eq_graph_reference, &style_theme_text_muted, 0);
-    lv_obj_t * preamp_row = lv_obj_create(eq_graph_panel);
-    lv_obj_remove_style_all(preamp_row);
-    lv_obj_set_size(preamp_row, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(preamp_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(preamp_row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(preamp_row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t * preamp_label = lv_label_create(preamp_row);
-    lv_label_set_text(preamp_label, TR("Include preamp"));
-    lv_obj_set_style_text_font(preamp_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-    lv_obj_add_style(preamp_label, &style_theme_text_primary, 0);
-    eq_graph_preamp_switch = lv_switch_create(preamp_row);
-    lv_obj_add_style(eq_graph_preamp_switch, gui_theme_accent_style(), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    if (current_settings.peq_graph_include_preamp) lv_obj_add_state(eq_graph_preamp_switch, LV_STATE_CHECKED);
-    lv_obj_add_event_cb(eq_graph_preamp_switch, eq_graph_preamp_switch_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    eq_build_graph_preamp_row();
     lv_obj_t * graph_plot_row = lv_obj_create(eq_graph_panel);
     lv_obj_set_width(graph_plot_row, lv_pct(100));
     lv_obj_set_flex_grow(graph_plot_row, 1);
@@ -1335,97 +1411,29 @@ static lv_obj_t * build_eq_screen(void) {
     lv_obj_set_flex_flow(graph_plot_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(graph_plot_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(graph_plot_row, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t * graph_y_axis = lv_obj_create(graph_plot_row);
-    lv_obj_set_width(graph_y_axis, BOARD_SCALE_PX(60));
-    lv_obj_set_height(graph_y_axis, lv_pct(100));
-    lv_obj_set_style_bg_opa(graph_y_axis, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(graph_y_axis, 0, 0);
-    lv_obj_set_style_pad_all(graph_y_axis, 0, 0);
-    lv_obj_set_flex_flow(graph_y_axis, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(graph_y_axis, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER);
-    eq_graph_max_label = lv_label_create(graph_y_axis);
-    eq_graph_high_label = lv_label_create(graph_y_axis);
-    eq_graph_zero_label = lv_label_create(graph_y_axis);
-    eq_graph_low_label = lv_label_create(graph_y_axis);
-    eq_graph_min_label = lv_label_create(graph_y_axis);
-    lv_obj_set_style_text_font(eq_graph_max_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-    lv_obj_set_style_text_font(eq_graph_high_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-    lv_obj_set_style_text_font(eq_graph_zero_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-    lv_obj_set_style_text_font(eq_graph_low_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-    lv_obj_set_style_text_font(eq_graph_min_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-    lv_obj_add_style(eq_graph_max_label, &style_theme_text_muted, 0);
-    lv_obj_add_style(eq_graph_high_label, &style_theme_text_muted, 0);
-    lv_obj_add_style(eq_graph_zero_label, &style_theme_text_primary, 0);
-    lv_obj_add_style(eq_graph_low_label, &style_theme_text_muted, 0);
-    lv_obj_add_style(eq_graph_min_label, &style_theme_text_muted, 0);
-    eq_graph_chart = lv_chart_create(graph_plot_row);
-    lv_obj_set_height(eq_graph_chart, lv_pct(100));
-    lv_obj_set_style_pad_all(eq_graph_chart, 0, 0);
-    lv_obj_set_style_pad_ver(eq_graph_chart,
-        lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)) / 2, 0);
-    lv_obj_set_flex_grow(eq_graph_chart, 1);
-    lv_chart_set_type(eq_graph_chart, LV_CHART_TYPE_SCATTER);
-    lv_chart_set_point_count(eq_graph_chart, EQ_GRAPH_BASE_POINTS);
-    /* Draw the frequency grid in logarithmic coordinates behind the curve. */
-    lv_chart_set_div_line_count(eq_graph_chart, 0, 0);
-    lv_chart_set_range(eq_graph_chart, LV_CHART_AXIS_PRIMARY_Y, -1200, 1200);
-    lv_obj_set_style_bg_opa(eq_graph_chart, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(eq_graph_chart, 0, 0);
-    lv_obj_set_style_line_color(eq_graph_chart, lv_color_make(128, 128, 128), LV_PART_MAIN);
-    lv_obj_set_style_line_opa(eq_graph_chart, LV_OPA_20, LV_PART_MAIN);
-    lv_obj_set_style_line_color(eq_graph_chart, accent_lv_color(), LV_PART_ITEMS);
-    lv_obj_set_style_line_width(eq_graph_chart, BOARD_SCALE_PX(3), LV_PART_ITEMS);
-    lv_obj_set_style_size(eq_graph_chart, 0, 0, LV_PART_INDICATOR);
-    lv_obj_add_event_cb(eq_graph_chart, eq_graph_grid_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
-    eq_graph_series = lv_chart_add_series(eq_graph_chart, accent_lv_color(), LV_CHART_AXIS_PRIMARY_Y);
-    lv_obj_t * graph_x_axis = lv_obj_create(eq_graph_panel);
-    lv_obj_set_width(graph_x_axis, lv_pct(100));
-    lv_obj_set_height(graph_x_axis, lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)));
-    lv_obj_set_style_bg_opa(graph_x_axis, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(graph_x_axis, 0, 0);
-    lv_obj_set_style_pad_all(graph_x_axis, 0, 0);
-    lv_obj_set_style_pad_left(graph_x_axis, BOARD_SCALE_PX(60) + BOARD_SCALE_PX(4), 0);
-    lv_obj_remove_flag(graph_x_axis, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_style(graph_x_axis, &style_theme_text_muted, 0);
-    lv_obj_set_style_text_font(graph_x_axis, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-    /* Tick positions follow the same logarithmic mapping as the samples. */
-    lv_obj_t * xlab = lv_label_create(graph_x_axis);
-    lv_label_set_text(xlab, "20");
-    lv_obj_align(xlab, LV_ALIGN_TOP_LEFT, 0, 0);
-    xlab = lv_label_create(graph_x_axis);
-    lv_label_set_text(xlab, "100");
-    lv_obj_align(xlab, LV_ALIGN_TOP_MID, lv_pct(-27), 0);
-    xlab = lv_label_create(graph_x_axis);
-    lv_label_set_text(xlab, "1k");
-    lv_obj_align(xlab, LV_ALIGN_TOP_MID, lv_pct(7), 0);
-    xlab = lv_label_create(graph_x_axis);
-    lv_label_set_text(xlab, "20k Hz");
-    lv_obj_align(xlab, LV_ALIGN_TOP_RIGHT, 0, 0);
+    eq_build_graph_y_axis(graph_plot_row);
+    eq_build_graph_chart(graph_plot_row);
+    eq_build_graph_x_axis();
     lv_obj_add_flag(eq_graph_panel, LV_OBJ_FLAG_HIDDEN);
-    eq_footer = lv_obj_create(scr);
-    lv_obj_set_size(eq_footer, lv_pct(100), footer_h);
-    lv_obj_align(eq_footer, LV_ALIGN_BOTTOM_MID, 0, -HOME_INDICATOR_BAND_HEIGHT);
-    lv_obj_set_style_bg_opa(eq_footer, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(eq_footer, 0, 0);
-    lv_obj_set_style_pad_hor(eq_footer, GUI_LIST_SIDE_MARGIN, 0);
-    lv_obj_set_style_pad_ver(eq_footer, BOARD_SCALE_PX(12), 0);
-    lv_obj_set_style_pad_column(eq_footer, GUI_ROW_GAP, 0);
-    lv_obj_set_flex_flow(eq_footer, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(eq_footer, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(eq_footer, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t * flat = lv_btn_create(eq_footer);
-    lv_obj_set_width(flat, LV_SIZE_CONTENT);
-    lv_obj_set_height(flat, BOARD_SCALE_PX(66));
-    lv_obj_set_style_pad_hor(flat, BOARD_SCALE_PX(16), 0);
-    lv_obj_add_style(flat, &pill_row_bg_style, 0);
-    lv_obj_add_style(flat, &list_row_pressed_style, LV_STATE_PRESSED);
-    lv_obj_set_style_shadow_width(flat, 0, 0);
-    lv_obj_add_event_cb(flat, eq_flat_btn_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t * fl = lv_label_create(flat);
-    lv_label_set_text(fl, TR("Flat"));
-    lv_obj_add_style(fl, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(fl, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
-    lv_obj_center(fl);
+}
+
+static void eq_build_footer_button(lv_obj_t * parent, const char * text, lv_event_cb_t clicked_cb) {
+    lv_obj_t * button = lv_btn_create(parent);
+    lv_obj_set_width(button, LV_SIZE_CONTENT);
+    lv_obj_set_height(button, BOARD_SCALE_PX(66));
+    lv_obj_set_style_pad_hor(button, BOARD_SCALE_PX(16), 0);
+    lv_obj_add_style(button, &pill_row_bg_style, 0);
+    lv_obj_add_style(button, &list_row_pressed_style, LV_STATE_PRESSED);
+    lv_obj_set_style_shadow_width(button, 0, 0);
+    lv_obj_add_event_cb(button, clicked_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t * label = lv_label_create(button);
+    lv_label_set_text(label, text);
+    lv_obj_add_style(label, &style_theme_text_primary, 0);
+    lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
+    lv_obj_center(label);
+}
+
+static void eq_build_profile_button(void) {
     lv_obj_t * profiles = lv_btn_create(eq_footer);
     lv_obj_set_flex_grow(profiles, 1);
     lv_obj_set_height(profiles, BOARD_SCALE_PX(66));
@@ -1453,19 +1461,41 @@ static lv_obj_t * build_eq_screen(void) {
     lv_obj_t * profile_chevron = lv_label_create(profile_inner);
     lv_label_set_text(profile_chevron, LV_SYMBOL_DOWN);
     lv_obj_add_style(profile_chevron, &style_theme_text_primary, 0);
-    lv_obj_t * save = lv_btn_create(eq_footer);
-    lv_obj_set_width(save, LV_SIZE_CONTENT);
-    lv_obj_set_height(save, BOARD_SCALE_PX(66));
-    lv_obj_set_style_pad_hor(save, BOARD_SCALE_PX(16), 0);
-    lv_obj_add_style(save, &pill_row_bg_style, 0);
-    lv_obj_add_style(save, &list_row_pressed_style, LV_STATE_PRESSED);
-    lv_obj_set_style_shadow_width(save, 0, 0);
-    lv_obj_add_event_cb(save, eq_save_profile_btn_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t * sl = lv_label_create(save);
-    lv_label_set_text(sl, TR("Save"));
-    lv_obj_add_style(sl, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(sl, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
-    lv_obj_center(sl);
+}
+
+static void eq_build_footer(lv_obj_t * scr, int32_t footer_h) {
+    eq_footer = lv_obj_create(scr);
+    lv_obj_set_size(eq_footer, lv_pct(100), footer_h);
+    lv_obj_align(eq_footer, LV_ALIGN_BOTTOM_MID, 0, -HOME_INDICATOR_BAND_HEIGHT);
+    lv_obj_set_style_bg_opa(eq_footer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(eq_footer, 0, 0);
+    lv_obj_set_style_pad_hor(eq_footer, GUI_LIST_SIDE_MARGIN, 0);
+    lv_obj_set_style_pad_ver(eq_footer, BOARD_SCALE_PX(12), 0);
+    lv_obj_set_style_pad_column(eq_footer, GUI_ROW_GAP, 0);
+    lv_obj_set_flex_flow(eq_footer, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(eq_footer, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(eq_footer, LV_OBJ_FLAG_SCROLLABLE);
+    eq_build_footer_button(eq_footer, TR("Flat"), eq_flat_btn_cb);
+    eq_build_profile_button();
+    eq_build_footer_button(eq_footer, TR("Save"), eq_save_profile_btn_cb);
+}
+
+static lv_obj_t * build_eq_screen(void) {
+    lv_obj_t * scr = lv_obj_create(NULL);
+    lv_obj_add_style(scr, &style_theme_screen_bg, 0);
+    int32_t footer_h = BOARD_SCALE_PX(112);
+    eq_build_header(scr);
+    lv_obj_t * content = eq_build_content(scr, footer_h);
+    eq_mseb_note_label = lv_label_create(content);
+    lv_label_set_text(eq_mseb_note_label, TR("Paused while MSEB is on"));
+    lv_obj_set_width(eq_mseb_note_label, ui_list_row_width());
+    lv_label_set_long_mode(eq_mseb_note_label, LV_LABEL_LONG_WRAP);
+    lv_obj_add_style(eq_mseb_note_label, &style_theme_text_muted, 0);
+    lv_obj_set_style_text_font(eq_mseb_note_label, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+    eq_build_band_nav(content);
+    eq_build_slider_cards(content);
+    eq_build_graph_panel(content);
+    eq_build_footer(scr, footer_h);
     refresh_all_eq_widgets();
     lv_obj_add_event_cb(scr, eq_screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
     lv_obj_add_event_cb(eq_bypass_switch, eq_bypass_switch_event_cb, LV_EVENT_VALUE_CHANGED, NULL);

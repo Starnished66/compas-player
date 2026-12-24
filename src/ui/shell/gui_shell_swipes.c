@@ -63,42 +63,13 @@ static void swipe_settle(slide_transition_ctx_t * ctx, int32_t from, int32_t to)
     lv_anim_start(&a);
 }
 
-/* Swipe-left-to-player tracking -- same "raw indev polling, own dedicated
- * fast timer" reasoning as poll_quick_drawer_drag()'s own doc comment,
- * replacing the old LV_EVENT_GESTURE-based instant cut (see
- * screen_gesture_event_cb()'s own comment on why that couldn't just be
- * left running alongside this). Unlike the drawer's drag (claimed
- * instantly, by which zone the press started in) or the home-swipe
- * (claimed instantly, by starting inside a fixed band), this can start
- * ANYWHERE on screen -- matching the gesture it replaces -- so which
- * press this is can't be decided at press-down; it's provisional
- * (player_swipe.candidate) until enough movement accumulates to judge
- * direction, then either confirmed (player_swipe.tracking, the overlay
- * gets built and starts following the finger) or abandoned, letting the
- * press fall through as whatever else it actually was (a tap, a vertical
- * scroll, or a rightward back-swipe -- that one has its own live-tracking
- * state machine below. screen_gesture_event_cb()'s event-based right-swipe
- * remains the fallback for presses that state machine rejects). */
+/* Swipe-left-to-player uses raw indev polling from anywhere on screen: presses
+ * stay provisional in player_swipe.candidate until movement confirms direction,
+ * then either track the overlay or fall through to taps, scrolling, or back-swipe. */
 
-/* Swipe-right-to-go-back -- same live per-tick overlay as player_swipe_*
- * above, mirrored in sign. Provisional until NAV_SWIPE_DEADZONE_PX so a
- * leftward player-swipe or a vertical scroll can still claim the press.
- * screen_gesture_event_cb()'s LV_DIR_RIGHT -> nav_pop() path stays as
- * the fallback for presses this candidate rejects (excluded screens,
- * dead zones, depth == 1). Unlike player-swipe's own left-swipe (which has
- * no competing consumer -- screen_gesture_event_cb only ever acts on
- * LV_DIR_RIGHT), this candidate genuinely races LVGL's own native gesture
- * recognition for the exact same direction: on real hardware, a fast swipe
- * can cross LVGL's own internal gesture threshold and dispatch
- * LV_EVENT_GESTURE before this poll-based NAV_SWIPE_DEADZONE_PX confirms on
- * its own next tick, so wait_release() alone does not reliably win that
- * race (confirmed via on-device logging -- both fired for the same
- * continued drag, each independently acting on directory depth). back_swipe_
- * owns_press below is the actual mutual-exclusion mechanism: latched true
- * at press-down whenever this press is eligible at all (regardless of
- * whether the deadzone ever confirms a direction), and checked by
- * gui_shell_back_swipe_owns_press() so screen_gesture_event_cb can
- * unconditionally stand down for the whole press rather than trust timing. */
+/* Swipe-right-to-go-back mirrors player_swipe with provisional deadzone tracking.
+ * Fast swipes can trigger LVGL's LV_EVENT_GESTURE before the poll confirms, so
+ * back_swipe_owns_press latches at press-down to suppress screen_gesture_event_cb. */
 bool back_swipe_owns_press = false;
 static lv_obj_t * back_swipe_target_scr = NULL;
 bool gui_shell_back_swipe_owns_press(void) {
@@ -146,23 +117,9 @@ static void home_swipe_fill_config(gesture_home_config_t * home_cfg, int32_t h) 
     home_cfg->band_height = HOME_INDICATOR_BAND_HEIGHT + HOME_SWIPE_HIT_EXTRA_PX;
 }
 
-/* Home candidate: gesture_home_config_t's fields are shared with
- * gui_lock_screen.c's own independent use of gesture_home_state_is_eligible(),
- * which doesn't need these -- text-entry and the busy overlay skip
- * finalize_screen_navigation() because leaving them needs teardown
- * (in-progress input, modal ownership) that a stack-only reset to Home would
- * bypass.
- *
- * Deliberately NOT gated on drag_adjust_press_owned (unlike player-
- * swipe/back-swipe): home_indicator_band already sits on lv_layer_top(),
- * CLICKABLE, sized to this exact band, so nothing on the active screen can
- * genuinely receive a press inside this strip. point_in_swipe_dead_zone() is
- * purely coordinate-based with no z-order awareness, so it was vetoing this
- * gesture whenever some OTHER, actually-covered widget's registered dead zone
- * happened to overlap this band's coordinates -- e.g. a bottom-aligned EQ
- * screen or a plugin slider card extending into the last ~31px of the
- * screen. Keep this ungated so the indicator band's own hitbox keeps real
- * priority over whatever is positioned underneath it. */
+/* Excludes text-entry and busy screens whose teardown a stack reset would skip.
+ * Intentionally ungated on drag_adjust_press_owned/dead zones: the clickable
+ * home_indicator_band on lv_layer_top() sits above underlying widgets. */
 static bool home_swipe_candidate_at(lv_point_t p, int32_t h) {
     gesture_home_config_t home_cfg;
     home_swipe_fill_config(&home_cfg, h);
@@ -189,18 +146,9 @@ static bool player_swipe_candidate_at(lv_point_t p) {
            !player_swipe_press_excluded(p);
 }
 
-/* Back candidate: depth > 1 is the stack-pop precondition. Lyrics owns its
- * own right-swipe (lyrics_gesture_event_cb -> close_lyrics_screen). Lock,
- * text-entry, USB DAC overlay, and the busy overlay skip
- * finalize_screen_navigation() -- a live pop here would bypass their
- * leave-confirmation, teardown, or modal-ownership. Same drawer/dead-zone/
- * drag-adjust exclusions as player-swipe: a slider drag must never become a
- * back-swipe. Lyrics is NOT excluded -- it now uses this same live-tracking
- * swipe-back (reveal-style, exiting to Player) instead of its own
- * lyrics_gesture_event_cb()'s plain nav_pop(); that handler still exists for
- * the auto-close-on-track-change-with-no-lyrics path, but stands down for a
- * user swipe once this candidate owns the press (see
- * gui_shell_back_swipe_owns_press()). */
+/* Requires nav depth > 1, excludes screens that own their exit, and respects
+ * drawer/dead-zone/slider exclusions. Lyrics uses this live swipe-back too;
+ * its gesture handler stands down while back_swipe owns the press. */
 static bool back_swipe_candidate_at(lv_point_t p) {
     if (quick_drawer_drag_tracking || quick_drawer_open) return false;
     if (gui_popup_backdrop_visible()) return true; /* the swipe closes the popup, see back_swipe_confirm() */

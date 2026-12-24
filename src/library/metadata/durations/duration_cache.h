@@ -5,29 +5,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Per-track duration and format, kept on the card in one compact file
- * (<sd>/.compas/durations.bin) so album and artist pages show their totals
- * without probing every file again.
- *
- * A track is identified by a hash of its path plus the file's mtime and size,
- * the same identity the tagcache uses to decide that a file changed: a retagged
- * or replaced file simply misses and is probed again. Entries are RAM-resident
- * (sorted array, binary search), loaded lazily on a worker thread, and written
- * back atomically (temp file, fsync, rename), debounced and off the caller's
- * thread. A card that is read-only or full only loses persistence.
- *
- * Threading: lookups and puts take a short mutex and never do I/O or merge
- * work. A put is a bounded enqueue (it is dropped if the queue is full, and
- * the track is simply probed again); one background worker loads the file,
- * folds the queue into the sorted table and writes it back from an owned
- * snapshot, five seconds after the last put (and at the latest sixty seconds
- * after the first unwritten one). A card change calls
- * duration_cache_new_storage_epoch(): RAM records are dropped and any load or
- * write job of the old card is ignored.
- *
- * File: 16-byte header (magic "CDUR", version, entry count, header check) then
- * `count` 24-byte records sorted by key, each with its own check word. Any
- * mismatch discards the file; the next write replaces it. */
+/* Persistent per-track duration/format cache (<sd>/.compas/durations.bin), keyed by path hash + mtime + size.
+ * RAM-resident sorted array; get() and put() take a short mutex and never block on I/O or merges (bounded put queue
+ * drops on overflow). One background worker loads lazily, folds puts, and writes atomically (temp/fsync/rename)
+ * debounced 5 s after last put (max 60 s after first dirty put); read-only/full cards lose persistence only.
+ * duration_cache_new_storage_epoch() drops RAM records and invalidates in-flight jobs on card change.
+ * Format: 16-byte header ("CDUR", version, count, check) + `count` sorted 24-byte checked records; corruption discards file. */
 
 #define DURATION_CACHE_MAX_ENTRIES 100000u
 #define DURATION_CACHE_FLAG_DSD 1u

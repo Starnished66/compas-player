@@ -11,16 +11,9 @@
 #define EMULATOR_STORE_MAX_FILES 16
 #define EMULATOR_STORE_MAX_RESULTS 64 /* catalog entries plus installed ones no longer offered */
 
-/* GitHub emulator catalog and installer (compas-emulators contract). Mirrors
- * the Plugin Store: the catalog is the latest release's index.json, every
- * file is checked against its declared size and SHA-256, and network and
- * flash I/O run on one detached worker whose state the UI polls. The shared
- * validation, hashing and download helpers live in store_common.c.
- *
- * Unlike plugins, an emulator is a self-contained folder in EMULATOR_ROOT:
- * an install downloads into a hidden staging folder, validates it as an
- * emulator and renames it over the old folder. The manifest on disk is the
- * installed record, so there is no separate record file. */
+/* GitHub emulator catalog/installer (compas-emulators index.json): verifies declared size and SHA-256 on one
+ * detached worker polled by the UI (shared helpers in store_common.c). Each emulator installs into a staged
+ * folder under EMULATOR_ROOT, validates, and renames atomically; its on-disk manifest is the installed record. */
 
 typedef enum {
     EMULATOR_STORE_AVAILABLE,

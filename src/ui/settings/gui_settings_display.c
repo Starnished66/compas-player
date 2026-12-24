@@ -1,6 +1,7 @@
 #include "../application/gui.h"
 #include "gui_settings.h"
 #include "../shell/gui_shell.h"
+#include "../shell/gui_shell_internal.h"
 #include "../assets/assets.h"
 #include "../appearance/gui_accent.h"
 #include "../appearance/fonts/gui_custom_font.h"
@@ -291,8 +292,6 @@ static lv_obj_t * build_settings_personalize_screen(void) {
     finalize_screen_navigation(scr);
     return scr;
 }
-
-extern void quick_drawer_brightness_changed_cb(lv_event_t * e);
 
 void gui_settings_sync_brightness(int percent) {
     if (!brightness_ui.slider) return;

@@ -4,25 +4,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Three-stage DSD-to-PCM decimator.
- *
- * A: a fifth-order moving average (sinc^5) straight from the 1-bit stream
- *    to 8x the base rate (352.8 or 384 kHz), as a byte lookup-table FIR.
- *    Its zeros sit exactly on the frequencies that fold back onto the audio
- *    band, so it needs K x R bits of window for a decimation of R bits: 5,
- *    10 or 20 table lookups per output for DSD64, 128 and 256. The work per
- *    second therefore grows only with the DSD bit rate, and the tables
- *    (5 to 20 KiB) stay in cache.
- * B: a 23-tap half-band FIR to 4x the base rate.
- * C: a 39-tap FIR to 2x the base rate (88.2 or 96 kHz). It also undoes
- *    stage A's gentle passband droop.
- *
- * Designed response (44.1 kHz family; the 48 kHz family scales every
- * frequency by 48/44.1, and DSD128/256 keep the same response): flat within
- * 0.001 dB to 20 kHz and 0.002 dB to 24 kHz, and at least 110 dB down for
- * everything that would fold into 0-24 kHz. DC gain is exactly 1, so a
- * full-scale DSD signal maps to full-scale PCM and SACD 0 dB (50%
- * modulation) lands at -6 dBFS. */
+/* Three-stage DSD-to-PCM decimator:
+ * A: sinc^5 byte-LUT FIR from 1-bit DSD to 8x base rate (352.8/384 kHz; 5/10/20 lookups for DSD64/128/256).
+ * B: 23-tap half-band FIR to 4x base rate. C: 39-tap FIR to 2x base rate (88.2/96 kHz), compensating stage A droop.
+ * Response (44.1 kHz family; 48 kHz scales by 48/44.1): flat <= 0.001 dB to 20 kHz, <= 0.002 dB to 24 kHz,
+ * >= 110 dB stopband attenuation on folded bands; unity DC gain (SACD 0 dB / 50% modulation = -6 dBFS). */
 
 #define DSD_FILTER_A_MAX_GROUPS 20 /* DSD256: 156 taps in 20 bytes */
 #define DSD_FILTER_A_RING 32

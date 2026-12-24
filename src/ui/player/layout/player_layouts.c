@@ -131,8 +131,6 @@ static timeline_suppression_t timeline_suppressions[MAX_TIMELINE_SUPPRESSIONS];
 /* Timeline hook of the layout created last, for exported layouts. */
 static player_layout_timeline_fn active_timeline_fn;
 
-extern player_settings_t current_settings;
-
 /* The widget images every layout may name, as file stems of assets resolved
  * through asset_path() so theme overrides apply. The C builder references the
  * same files, so LVGL's image cache holds each of them once. */

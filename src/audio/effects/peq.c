@@ -19,19 +19,9 @@
 
 #define PEQ_MAX_CHANNELS 2
 
-/* Direct Form I biquad: y[n] = b0*x[n] + b1*x[n-1] + b2*x[n-2]
- *                              - a1*y[n-1] - a2*y[n-2]
- * (a0 already normalized to 1). float, not double -- this is the actual
- * per-sample hot path (peq_process()'s inner loop below, up to
- * PEQ_NUM_BANDS cascaded biquads per sample per channel, continuously for
- * the whole track whenever the user has any band enabled), and single-
- * precision float's ~144dB dynamic range is already far beyond 16-bit
- * audio's own ~96dB -- standard practice for audio biquad EQs (e.g. JUCE's
- * dsp module defaults to float for exactly this filter family), not a real
- * quality tradeoff on this content. compute_band_coeffs_for_band() below still does
- * its own setup math in double (pow/cos/sin, once per band per change, not
- * per sample) and only narrows to float in the one assignment into this
- * struct. */
+/* Direct Form I biquad (a0 normalized to 1): y[n] = b0*x[n] + b1*x[n-1] +
+ * b2*x[n-2] - a1*y[n-1] - a2*y[n-2]. Stored as float for the per-sample hot
+ * path (~144 dB range); coefficients are computed in double before narrowing. */
 typedef struct {
     float b0, b1, b2, a1, a2;
 } biquad_coeffs_t;
@@ -505,18 +495,9 @@ static inline void crossfeed_limit(float x0, float x1, float * y0, float * y1, f
     }
 }
 
-/* Strength s maps to k = s * PEQ_CROSSFEED_MAX_BLEND.
- * yL = xL + k * (lpR - lpL), with lp the one-pole low-pass of that channel
- * including the current sample. With a non-zero angle the opposite low-pass
- * is delayed before mixing. No-delay mono remains exact; delayed mono can
- * change phase/response, while steady DC stays at unity. k == 0 skips it.
- *
- * ceiling is the immediate stereo-linked peak limit used only while this
- * mix is active. A reversal can reach about 1+2k times the input before
- * the 1 ms limiter moves. Gain is ceiling/peak, or the pre-crossfeed peak
- * when that peak is already over the ceiling, so preamp headroom still
- * belongs to the existing limiter. Signals that do not exceed the ceiling
- * are left unchanged. */
+/* Crossfeed: k = s * PEQ_CROSSFEED_MAX_BLEND, yL = xL + k * (lpR - lpL) with
+ * optional delay on the opposite one-pole low-pass (k == 0 skips). ceiling
+ * stereo-limits active mix peaks above max(ceiling, pre-crossfeed peak). */
 /* The two formulas shared by the per-frame and per-chunk paths, so they cannot
  * drift apart: one low-pass step, and a sample plus k times the opposite
  * channel's (delayed) low-pass minus its own. */

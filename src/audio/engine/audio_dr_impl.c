@@ -13,22 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Faithful single-pass port of dr_mp3's own drmp3_calculate_seek_points()
- * (identical DRMP3_SEEK_LEADING_MP3_FRAMES-based reservoir priming via the
- * same sliding frame_info[] window and drmp3__accumulate_running_pcm_frame_
- * count() sample-rate-conversion accounting it already uses internally --
- * both reused directly rather than reimplemented, since dr_mp3's own
- * implementation is compiled into this same translation unit) with three
- * differences: (1) it's given total_pcm_frames instead of re-deriving both
- * that AND a separate MP3-frame count via drmp3_get_mp3_and_pcm_frame_
- * count()'s own full-file counting pass, so this reads the file once, not
- * twice; (2) it polls its `cancel` callback once per MP3 frame and
- * returns whatever prefix was already placed, via *out_cancelled, instead of
- * always running to completion; (3) since it only ever runs against
- * mp3_index_worker()'s own throwaway `scan` decoder (never the live playback
- * one), there is no original position to restore on exit -- unlike the
- * general-purpose original, which must reseek back to wherever the caller's
- * decoder started, even on failure. */
+/* Single-pass port of drmp3_calculate_seek_points() using dr_mp3 internals in this TU: takes total_pcm_frames
+ * directly (one file pass, not two), polls `cancel` per MP3 frame returning placed prefix + *out_cancelled,
+ * and skips restoring stream position because it only runs on a throwaway scan decoder. */
 drmp3_uint32 mp3_build_seek_points_cancellable(drmp3 * scan, uint64_t total_pcm_frames,
                                                        drmp3_uint32 desired_count,
                                                        drmp3_seek_point * points, bool * out_cancelled,

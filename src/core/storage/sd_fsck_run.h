@@ -25,16 +25,9 @@ bool sd_repair_current_readonly(bool * readonly);
 /* Called on the UI thread after the remount attempt. */
 void sd_repair_complete(bool mounted, bool readonly);
 
-/* When the SD mount is read-only, unmount it and check the filesystem on
- * a background thread, sync and unmount included. release_handles closes
- * library files before the unmount; it may be NULL. A failed unmount ends in
- * the same remount hand-off as a finished check.
- * Automatic polling remembers one attempt per card, whether it repairs the
- * filesystem or not; a deliberate menu action may retry a completed attempt.
- * A check the player did not survive is remembered across reboots and is not
- * run again for that card. A skipped automatic check warns the user.
- * A writable card is never checked by this automatic poll, whatever its FAT
- * dirty flag says. */
+/* If the SD mount is read-only, runs release_handles (optional), unmounts, and checks it on a background thread
+ * (failed unmount still uses the remount hand-off). Writable cards are never checked automatically regardless of dirty bit.
+ * Automatic polling tries once per card; an interrupted check is remembered across reboots and skipped with a warning. */
 sd_repair_kick_result_t sd_readonly_repair_kick(void (* release_handles)(void));
 
 /* Explicit boot-selector action. Unlike the automatic path, this may check a

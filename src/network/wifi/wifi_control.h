@@ -41,16 +41,9 @@ void wifi_control_scan_start(void);
  * were written. */
 int wifi_control_get_results(wifi_network_t * out, int max_count);
 
-/* Joins `ssid`, with `password` (NULL/empty for an open network). The PSK
- * is derived from the passphrase via PBKDF2-HMAC-SHA1 (mbedTLS) per the
- * WPA-PSK spec (salt = SSID, 4096 iterations, 256-bit output), then handed
- * to wpa_cli as a precomputed hex PSK; both it and the hex-encoded SSID go
- * over argv via subprocess_run(), never through a shell, so arbitrary
- * characters the user typed can't be misinterpreted as shell syntax. Adds,
- * enables, and saves the network (persists across reboots). Blocking; takes
- * a few seconds for association, call off the UI thread. Returns true once
- * wpa_cli accepted the configuration -- doesn't itself confirm association
- * succeeded (poll wifi_get_status() afterward for that). */
+/* Adds, enables, and persists `ssid` (`password` NULL/empty for open) via wpa_cli argv (no shell),
+ * deriving WPA-PSK via PBKDF2-HMAC-SHA1 (4096 rounds, salt = SSID) and hex-encoding SSID/PSK.
+ * Blocking (call off UI thread); returns true when wpa_cli accepts the config (poll wifi_get_status() for association). */
 void wifi_control_finish_connect(bool associated);
 bool wifi_control_connect_with_id(const char *ssid, const char *password, int *out_id);
 

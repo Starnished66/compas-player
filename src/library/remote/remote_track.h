@@ -57,20 +57,9 @@ typedef struct {
     char provider[64], track_id[128];
 } remote_stream_request_t;
 
-/* "remote://<provider>/<track_id>" -- the stable synthetic playlist[] key
- * for a remote track. Never the actual stream_url (which may be a single-use
- * or expiring signed URL), so Favorites, Most-Played, and History state
- * keyed by path can accumulate reliably.
- *
- * Returns false (and leaves out untouched) if provider/track_id are empty,
- * don't fit, or contain '/' or a control character -- '/' specifically
- * because the two fields are joined with '/' with no escaping: without
- * this check, provider="a/b" + track_id="c" would produce the exact same
- * key as provider="a" + track_id="b/c", silently colliding two unrelated
- * tracks' Favorites/History/play-count state. Plugin-supplied provider/
- * track_id are expected to be simple identifiers (e.g. "qobuz", a numeric
- * or UUID track id) -- this is not a general escaping scheme, just enough
- * to keep the key unambiguous for those. */
+/* Builds the stable synthetic playlist key "remote://<provider>/<track_id>" (never a signed/expiring stream URL).
+ * Returns false without modifying `out` if provider/track_id are empty, do not fit, or contain '/' or control chars.
+ * Rejecting '/' prevents key collisions between unescaped provider/track_id pairs (e.g. "a/b"+"c" vs "a"+"b/c"). */
 bool remote_track_make_key(const char * provider, const char * track_id, char * out, size_t out_size);
 
 /* True for any "remote://..." path, without needing a live table entry --
@@ -78,35 +67,13 @@ bool remote_track_make_key(const char * provider, const char * track_id, char * 
  * after the table itself has been replaced by a later queue. */
 bool remote_track_path_is_remote(const char * path);
 
-/* Replaces the whole remote-track table for the newly built queue -- same
- * lifetime as gui.c's own subsonic_stream_meta (see that array's comment):
- * only ever replaced wholesale on the next remote queue, never proactively
- * freed just because some other source starts playing, safe because the
- * synthetic key changes whenever the provider/track_id does. Copies every
- * entry; the caller's array is not retained.
- *
- * All-or-nothing: every entry's provider/track_id must produce a valid key
- * (see remote_track_make_key()) or this returns false and the table is left
- * exactly as it was -- never partially replaced. Also returns false (table
- * likewise left untouched) if the copy itself can't be allocated. count is
- * silently capped at an internal maximum (matches plugin_manager_internal.h's own
- * PLUGIN_MAX_LIST_ITEMS cap on any queue-list plugin API) rather than
- * failing outright, since the Lua-facing caller has already capped its own
- * input to that same bound. Safe to call from the UI thread only -- see
- * remote_track_meta_copy_for_path()'s own comment for why concurrent
- * access from other threads is fine regardless. */
+/* Replaces the remote-track table wholesale with a copy of entries[0..count); caller's array is not retained.
+ * All-or-nothing: returns false and leaves the existing table intact if any entry key is invalid or allocation fails.
+ * `count` is silently capped at PLUGIN_MAX_LIST_ITEMS. UI thread only; readers on other threads copy under the internal lock. */
 bool remote_track_meta_set_all(const remote_track_meta_t * entries, int count);
 
-/* Copies the entry matching `path` into *out (caller-owned storage) while
- * holding this module's internal lock, and returns true -- or returns
- * false (leaving *out untouched) if path isn't "remote://" or doesn't
- * match any current table entry. Deliberately never returns a pointer
- * into the shared table: audio_decoder_open.c's decoder_open() calls this from the
- * audio thread and a seek-worker thread, while remote_track_meta_set_all()
- * above (a brand new plugin.play_remote()/queue_remote_list() call) can
- * run on the UI thread at any time and frees the previous table once it's
- * replaced -- a borrowed pointer handed out here could otherwise be read
- * out from under a concurrent free(). */
+/* Copies the table entry matching `path` into caller-owned *out under the internal lock; returns false (leaving *out untouched) if absent.
+ * Never returns a borrowed table pointer because audio/seek threads read concurrently while the UI thread may replace and free the table. */
 bool remote_track_meta_copy_for_path(const char * path, remote_track_meta_t * out);
 bool remote_track_meta_copy_fresh_for_path(const char *path, remote_track_meta_t *out);
 

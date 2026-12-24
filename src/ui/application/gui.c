@@ -145,18 +145,9 @@ void gui_resume_after_external_session(void) {
 static uint32_t boot_splash_start_tick = 0;
 #endif
 
-/* With a nonzero duration, displays the boot splash image immediately after
- * framebuffer initialization. At zero this function does not touch LVGL.
- *
- * Uses asset_path("boot_animation/en/0.jpg"), matching the JPEG drawn by the
- * bootloader to provide a seamless visual handoff without decode discrepancies.
- *
- * Plugin overrides are not claimed yet at this point, so the stock image
- * shows. If the file does not exist,
- * SCREEN_BG_COLOR provides a clean black background.
- *
- * lv_layer_top() is hidden while the splash is displayed so status bar icons
- * and overlays built during gui_init() do not appear until the splash finishes. */
+/* When BOOT_SPLASH_MIN_DISPLAY_MS > 0, shows stock "boot_animation/en/0.jpg"
+ * (matching the bootloader's JPEG for a seamless handoff; falls back to black)
+ * and hides lv_layer_top() so status icons stay hidden until splash ends. */
 void gui_show_boot_splash(void) {
 #if BOOT_SPLASH_MIN_DISPLAY_MS > 0
     boot_splash_start_tick = lv_tick_get();

@@ -221,18 +221,8 @@ static void decode_id3v2_pic_frame(const uint8_t * data, uint32_t size, track_me
     store_picture_preferring_front(out, data + pos, picture_size, front);
 }
 
-/* USLT (Unsynchronised lyrics/text transcription) frame body: 1 byte text
- * encoding, a FIXED 3-byte language code (not null-terminated -- e.g. "eng",
- * always exactly 3 bytes), a short content-descriptor string terminated per
- * the encoding byte (almost always empty in practice), then the actual
- * lyrics text (encoded the same way as the description) running to the end
- * of the frame with no terminator required -- same overall shape as TXXX's
- * own description+value pair above, just with a fixed-width field first
- * instead of another terminated one. Despite the "Unsynchronised" name, some
- * taggers embed real [mm:ss.xx]-tagged LRC text here anyway -- the caller
- * (lyrics_load_thread_func(), gui_lyrics.c) tries lrc parsing first and falls back
- * to a plain unsynced display otherwise, same treatment an external .lrc
- * sidecar's own content would need if it turned out to have no timestamps. */
+/* USLT body: 1-byte encoding, fixed 3-byte language code, encoding-terminated descriptor, then lyrics to frame end.
+ * Some taggers embed [mm:ss.xx] LRC text here, so callers try LRC parsing first before falling back to plain text. */
 static void decode_id3v2_uslt_frame(const uint8_t * data, uint32_t size, track_metadata_t * out) {
     if (out->lyrics != NULL || size < 5) return; /* keep the first lyrics frame found, same as APIC's picture */
 

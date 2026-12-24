@@ -154,17 +154,9 @@ lv_obj_t * build_all_songs_screen(void) {
     return scr;
 }
 
-/* Recently Added -- same paged compact_list architecture as All Songs above
- * (see build_all_songs_screen()'s own comment on why: a bounded page at a
- * time regardless of library size, not the show_group_songs()/group_song_
- * entry_t path Favorites/Most Played use, which loads its whole, small,
- * deliberately-capped result set into RAM up front -- Recently Added has no
- * such cap, it's every song in the library just reordered by first_seen, so
- * it needs the same scale guarantee All Songs has). Only difference from
- * All Songs is the ORDER BY (first_seen DESC, rowid DESC via metadata_db_
- * get_songs_page_by_recency() instead of title via metadata_db_get_songs_
- * filtered_page()) -- no search/A-Z index wired up here, unlike All Songs,
- * since neither makes as much sense against a recency-ordered list. */
+/* Recently Added uses paged compact_list (like All Songs) because it covers
+ * the entire library ordered by first_seen DESC, rowid DESC; no search or A-Z
+ * index is attached to recency order. */
 void format_song_identity(const song_row_t * row, char * out, size_t size) {
     char title[128], subtitle[256];
     gui_library_format_song_identity(row, title, sizeof(title), subtitle, sizeof(subtitle));

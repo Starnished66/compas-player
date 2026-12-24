@@ -189,20 +189,8 @@ void gui_shell_build_screens(uint32_t screen_width, uint32_t screen_height) {
     gui_shell_gestures_start();
 }
 
-/* Deletes every screen/top-layer object gui_shell.c itself owns -- for
- * gui_reload.c's in-process UI reload, so gui_shell_build_screens() can
- * rebuild these from a clean slate without leaking the old objects. Only
- * three root containers need an explicit lv_obj_delete(): status_bar_band/
- * home_indicator_band/quick_drawer own every other status-bar/quick-drawer
- * child (clock digits, battery icon, wifi/bt icons, sliders, ...) as an
- * LVGL child, so deleting the root recursively frees them -- no need to
- * null each child pointer individually, since build_status_bar()/build_
- * home_indicator_bar()/build_quick_drawer() reassign every one of them
- * again immediately after, with nothing running in between that could read
- * a stale pointer. quick_drawer_motion_image is the one exception -- a
- * transient drag-snapshot object created directly under lv_layer_top(),
- * not as quick_drawer's own child, so it needs its own explicit delete
- * when a mid-drag reload catches it still present. */
+/* UI reload teardown: cancels/flushes quick-drawer state, tears down quick-drawer and topbar widgets
+ * (including top-layer drag snapshot objects), and deletes home_indicator_band, dac_home_screen, and home_screen. */
 void gui_shell_teardown(void) {
     quick_drawer_motion_teardown_cancel();
     quick_drawer_brightness_teardown_flush();

@@ -6,6 +6,7 @@
 
 #include "../../application/gui.h"
 #include "../../library/browse/gui_library.h"
+#include "../../library/browse/gui_library_internal.h"
 #include "../../player/screen/gui_player.h"
 #include "../../player/transport/player_seek_input.h"
 #include "../gui_settings.h"
@@ -26,8 +27,6 @@
 #ifndef HOST_BUILD
 #include "../../../audio/output/audio_output.h"
 #endif
-
-extern _Atomic bool library_rescan_active; /* gui_library_scan.c: set while a scan runs */
 
 /* ---- Registry hooks ---- */
 

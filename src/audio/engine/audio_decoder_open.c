@@ -502,6 +502,213 @@ static http_stream_t *open_network_stream(const char *path, const remote_track_m
     return http_stream_open(remote ? remote->stream_url : path, verify, radio, generation);
 }
 
+static bool open_network(decoder_t * dec, const char * path, bool remote, const remote_track_meta_t * meta,
+                         uint64_t generation) {
+    /* Live network stream -- MP3/FLAC use their callback-based decoder
+     * APIs, while ADTS AAC uses aac_open_stream()'s incremental framing
+     * path. FLAC's callback seek constraints are documented above;
+     * dr_mp3 tolerates NULL onSeek/onTell, and live AAC never seeks or
+     * prescans. Other formats still require a finite file/container.
+     * Absent a recognized hint, path extension, or audio Content-Type,
+     * MP3 remains the default for ordinary internet-radio URLs. */
+    dec->net_stream = open_network_stream(path, remote ? meta : NULL,
+                                          generation);
+    if (!dec->net_stream) return false;
+
+    net_format_t format;
+    if (!net_resolve_format(dec, path, remote, meta, &format))
+        return net_open_fail(dec);
+    switch (format) {
+        case NET_FMT_MP4: return open_network_mp4(dec, remote, meta);
+        case NET_FMT_AAC: return open_network_aac(dec, remote, meta);
+        case NET_FMT_FLAC: return open_network_flac(dec, remote, meta);
+        case NET_FMT_MP3: return open_network_mp3(dec, remote, meta);
+    }
+    return net_open_fail(dec);
+}
+
+/* Always true, so an opener can end with it. */
+static bool set_format(decoder_t * dec, unsigned int channels, unsigned int sample_rate, unsigned int bit_depth,
+                       uint64_t total_frames) {
+    dec->channels = channels;
+    dec->sample_rate = sample_rate;
+    dec->source_sample_rate = sample_rate;
+    dec->source_bit_depth = bit_depth;
+    dec->total_frames = total_frames;
+    return true;
+}
+
+static bool open_flac_file(decoder_t * dec, const char * path) {
+    dec->type = DECODER_FLAC;
+    dec->reader = ra_open(path);
+    if (!dec->reader) return false;
+    dec->as.flac = drflac_open_relaxed(flac_file_read_cb, flac_file_seek_cb,
+                                       NULL, drflac_container_native,
+                                       dec->reader, NULL);
+    if (!dec->as.flac) {
+        ra_close(dec->reader);
+        dec->reader = NULL;
+        return false;
+    }
+    drflac * flac = dec->as.flac;
+    return set_format(dec, flac->channels, flac->sampleRate, flac->bitsPerSample, flac->totalPCMFrameCount);
+}
+
+static bool open_mp3_file(decoder_t * dec, const char * path) {
+    dec->type = DECODER_MP3;
+    dec->as.mp3 = malloc(sizeof(drmp3));
+    if (!dec->as.mp3 || !drmp3_init_file(dec->as.mp3, path, NULL)) {
+        free(dec->as.mp3);
+        dec->as.mp3 = NULL;
+        return false;
+    }
+    drmp3 * mp3 = dec->as.mp3;
+    return set_format(dec, mp3->channels, mp3->sampleRate, 0, drmp3_get_pcm_frame_count(mp3));
+}
+
+static bool open_wav_file(decoder_t * dec, const char * path) {
+    dec->type = DECODER_WAV;
+    dec->as.wav = malloc(sizeof(drwav));
+    dec->reader = dec->as.wav ? ra_open(path) : NULL;
+    if (!dec->reader || !drwav_init(dec->as.wav, wav_read_cb, wav_seek_cb, wav_tell_cb, dec->reader, NULL)) {
+        free(dec->as.wav);
+        dec->as.wav = NULL;
+        if (dec->reader) drop_reader(dec);
+        return false;
+    }
+    drwav * wav = dec->as.wav;
+    return set_format(dec, wav->channels, wav->sampleRate, wav->bitsPerSample, wav->totalPCMFrameCount);
+}
+
+static bool open_aiff_file(decoder_t * dec, const char * path) {
+    dec->type = DECODER_AIFF;
+    dec->as.aiff = aiff_open_stream(open_reader_file(dec, path));
+    if (!dec->as.aiff) {
+        if (dec->reader) drop_reader(dec);
+        return false;
+    }
+    return set_format(dec, aiff_get_channels(dec->as.aiff), aiff_get_sample_rate(dec->as.aiff),
+                      aiff_get_bits_per_sample(dec->as.aiff), aiff_get_total_pcm_frame_count(dec->as.aiff));
+}
+
+static bool open_dsd_file(decoder_t * dec, const char * path) {
+    dec->type = DECODER_DSD;
+    FILE * f = open_reader_file(dec, path);
+    dec->as.dsd = dsd_open_stream(f, dec->reader ? ra_size(dec->reader) : 0, path);
+    if (!dec->as.dsd) {
+        if (dec->reader) drop_reader(dec);
+        return false;
+    }
+    /* The decimated PCM rate, not the raw DSD rate. */
+    set_format(dec, dsd_get_channels(dec->as.dsd), dsd_get_pcm_sample_rate(dec->as.dsd), 1,
+               dsd_get_total_pcm_frame_count(dec->as.dsd));
+    dec->source_sample_rate = dsd_get_source_sample_rate(dec->as.dsd);
+    return true;
+}
+
+static bool open_aac(decoder_t * dec, aac_decoder_t * aac) {
+    if (!decoder_take_aac(dec, aac)) return false;
+    dec->total_frames = aac_get_total_pcm_frame_count(dec->as.aac);
+    return true;
+}
+
+/* .m4a/.m4b is a container, not a codec -- peek which one is actually
+ * inside (ALAC or AAC) before picking a decoder. The real decoders
+ * each open their own mp4_demux_t; this one is just for the peek. */
+static bool open_mp4_file(decoder_t * dec, const char * path) {
+    char fourcc[5];
+    errno = 0;
+    if (!mp4_demux_peek_codec(path, fourcc)) {
+        /* A read or open failure is not a verdict on the file (see the probe). */
+        dec->open_io_error = errno != 0;
+        return false;
+    }
+    if (strcmp(fourcc, "alac") == 0) return open_alac_file(dec, path);
+    if (strcmp(fourcc, "mp4a") == 0) return open_aac(dec, aac_open_file_mp4(path));
+    dec->open_error = AUDIO_ERROR_UNSUPPORTED_FORMAT;
+    return false;
+}
+
+static bool open_wavpack_file(decoder_t * dec, const char * path) {
+    dec->type = DECODER_WAVPACK;
+    FILE * f = open_reader_file(dec, path);
+    dec->as.wavpack = wavpack_open_stream(f, dec->reader ? ra_size(dec->reader) : 0, path);
+    if (!dec->as.wavpack) {
+        if (dec->reader) drop_reader(dec);
+        return false;
+    }
+    return set_format(dec, wavpack_get_channels(dec->as.wavpack), wavpack_get_sample_rate(dec->as.wavpack),
+                      wavpack_get_bits_per_sample(dec->as.wavpack), wavpack_get_total_pcm_frame_count(dec->as.wavpack));
+}
+
+static bool open_caf_file(decoder_t * dec, const char * path) {
+    /* ALAC inside CAF goes to the native ALAC decoder; PCM/float stays here. */
+    char fourcc[5];
+    if (caf_demux_peek_codec(path, fourcc) && strcmp(fourcc, "alac") == 0)
+        return open_alac_file(dec, path);
+    dec->type = DECODER_CAF;
+    dec->as.caf = caf_open_file(path);
+    if (!dec->as.caf) return false;
+    return set_format(dec, caf_get_channels(dec->as.caf), caf_get_sample_rate(dec->as.caf),
+                      caf_get_bits_per_sample(dec->as.caf), caf_get_total_pcm_frame_count(dec->as.caf));
+}
+
+static bool open_ape_file(decoder_t * dec, const char * path) {
+    dec->type = DECODER_APE;
+    dec->as.ape = ape_open_file(path);
+    if (!dec->as.ape) return false;
+    return set_format(dec, ape_get_channels(dec->as.ape), ape_get_sample_rate(dec->as.ape),
+                      ape_get_bits_per_sample(dec->as.ape), ape_get_total_pcm_frame_count(dec->as.ape));
+}
+
+static bool open_wma_file(decoder_t * dec, const char * path) {
+    dec->type = DECODER_WMA;
+    dec->as.wma = wma_open_file(path);
+    if (!dec->as.wma) return false;
+    return set_format(dec, wma_get_channels(dec->as.wma), wma_get_sample_rate(dec->as.wma), 0,
+                      wma_get_total_pcm_frame_count(dec->as.wma));
+}
+
+static bool open_ogg_file(decoder_t * dec, const char * path) {
+    ogg_codec_t codec = ogg_detect_codec(path);
+    if (codec == OGG_CODEC_OPUS) return open_opus_file(dec, path);
+    if (codec == OGG_CODEC_VORBIS) {
+        dec->type = DECODER_VORBIS;
+        dec->as.vorbis = vorbis_open_file(path);
+        if (!dec->as.vorbis) return false;
+        return set_format(dec, vorbis_get_channels(dec->as.vorbis), vorbis_get_sample_rate(dec->as.vorbis), 0,
+                          vorbis_get_total_pcm_frame_count(dec->as.vorbis));
+    }
+    /* A file that could not be read is not a rejected format. */
+    dec->open_io_error = codec == OGG_CODEC_IO_ERROR;
+    dec->open_error = AUDIO_ERROR_UNSUPPORTED_FORMAT;
+    return false;
+}
+
+static bool open_local_file(decoder_t * dec, const char * path) {
+    const char * ext = strrchr(path, '.');
+    if (!ext) ext = "";
+#define IS(name) (strcasecmp(ext, name) == 0)
+    if (IS(".flac")) return open_flac_file(dec, path);
+    if (IS(".mp3")) return open_mp3_file(dec, path);
+    if (IS(".wav") || IS(".rf64") || IS(".w64")) return open_wav_file(dec, path);
+    if (IS(".aiff") || IS(".aif") || IS(".aifc")) return open_aiff_file(dec, path);
+    if (IS(".dsf") || IS(".dff") || IS(".iso")) return open_dsd_file(dec, path);
+    /* Compressed DSD must use the same DoP/fallback pipeline as DSF/DFF.
+     * Ordinary PCM WavPack fails the DSD open and uses its own decoder. */
+    if (IS(".wv")) return open_dsd_file(dec, path) || open_wavpack_file(dec, path);
+    if (IS(".aac")) return open_aac(dec, aac_open_file(path));
+    if (IS(".m4a") || IS(".m4b") || IS(".mp4") || (IS(".alac") && !file_is_caf(path))) return open_mp4_file(dec, path);
+    if (IS(".caf") || IS(".alac")) return open_caf_file(dec, path);
+    if (IS(".ape")) return open_ape_file(dec, path);
+    if (IS(".wma")) return open_wma_file(dec, path);
+    if (IS(".opus")) return open_opus_file(dec, path);
+    if (IS(".ogg") || IS(".oga")) return open_ogg_file(dec, path);
+#undef IS
+    dec->open_error = AUDIO_ERROR_UNSUPPORTED_FORMAT;
+    return false;
+}
+
 static bool decoder_open_internal(decoder_t * dec, const char * path,
                                   const remote_track_meta_t * remote_snapshot,
                                   uint64_t generation, bool generation_is_explicit) {
@@ -529,231 +736,9 @@ static bool decoder_open_internal(decoder_t * dec, const char * path,
     }
     if (remote_track_path_is_remote(path) && !remote) return false; /* stale/replaced queue entry */
 
-    if (remote || is_stream_url(path)) {
-        /* Live network stream -- MP3/FLAC use their callback-based decoder
-         * APIs, while ADTS AAC uses aac_open_stream()'s incremental framing
-         * path. FLAC's callback seek constraints are documented above;
-         * dr_mp3 tolerates NULL onSeek/onTell, and live AAC never seeks or
-         * prescans. Other formats still require a finite file/container.
-         * Absent a recognized hint, path extension, or audio Content-Type,
-         * MP3 remains the default for ordinary internet-radio URLs. */
-        dec->net_stream = open_network_stream(path, remote ? &remote_meta : NULL,
-                                              generation_is_explicit ? generation : 0);
-        if (!dec->net_stream) return false;
-
-        net_format_t format;
-        if (!net_resolve_format(dec, path, remote, &remote_meta, &format))
-            return net_open_fail(dec);
-        switch (format) {
-            case NET_FMT_MP4: return open_network_mp4(dec, remote, &remote_meta);
-            case NET_FMT_AAC: return open_network_aac(dec, remote, &remote_meta);
-            case NET_FMT_FLAC: return open_network_flac(dec, remote, &remote_meta);
-            case NET_FMT_MP3: return open_network_mp3(dec, remote, &remote_meta);
-        }
-        return net_open_fail(dec);
-    }
-
-    const char * ext = strrchr(path, '.');
-    if (!ext) { dec->open_error = AUDIO_ERROR_UNSUPPORTED_FORMAT; return false; }
-
-    if (strcasecmp(ext, ".flac") == 0) {
-        dec->type = DECODER_FLAC;
-        dec->reader = ra_open(path);
-        if (!dec->reader) return false;
-        dec->as.flac = drflac_open_relaxed(flac_file_read_cb, flac_file_seek_cb,
-                                           NULL, drflac_container_native,
-                                           dec->reader, NULL);
-        if (!dec->as.flac) {
-            ra_close(dec->reader);
-            dec->reader = NULL;
-            return false;
-        }
-        dec->channels = dec->as.flac->channels;
-        dec->sample_rate = dec->as.flac->sampleRate;
-        dec->source_sample_rate = dec->sample_rate;
-        dec->source_bit_depth = dec->as.flac->bitsPerSample;
-        dec->total_frames = dec->as.flac->totalPCMFrameCount;
-        return true;
-    }
-
-    if (strcasecmp(ext, ".mp3") == 0) {
-        dec->type = DECODER_MP3;
-        dec->as.mp3 = malloc(sizeof(drmp3));
-        if (!dec->as.mp3 || !drmp3_init_file(dec->as.mp3, path, NULL)) {
-            free(dec->as.mp3);
-            dec->as.mp3 = NULL;
-            return false;
-        }
-        dec->channels = dec->as.mp3->channels;
-        dec->sample_rate = dec->as.mp3->sampleRate;
-        dec->source_sample_rate = dec->sample_rate;
-        dec->total_frames = drmp3_get_pcm_frame_count(dec->as.mp3);
-        return true;
-    }
-
-    if (strcasecmp(ext, ".wav") == 0 || strcasecmp(ext, ".rf64") == 0 ||
-        strcasecmp(ext, ".w64") == 0) {
-        dec->type = DECODER_WAV;
-        dec->as.wav = malloc(sizeof(drwav));
-        dec->reader = dec->as.wav ? ra_open(path) : NULL;
-        if (!dec->reader || !drwav_init(dec->as.wav, wav_read_cb, wav_seek_cb, wav_tell_cb, dec->reader, NULL)) {
-            free(dec->as.wav);
-            dec->as.wav = NULL;
-            if (dec->reader) drop_reader(dec);
-            return false;
-        }
-        dec->channels = dec->as.wav->channels;
-        dec->sample_rate = dec->as.wav->sampleRate;
-        dec->source_sample_rate = dec->sample_rate;
-        dec->source_bit_depth = dec->as.wav->bitsPerSample;
-        dec->total_frames = dec->as.wav->totalPCMFrameCount;
-        return true;
-    }
-
-    if (strcasecmp(ext, ".aiff") == 0 || strcasecmp(ext, ".aif") == 0 ||
-        strcasecmp(ext, ".aifc") == 0) {
-        dec->type = DECODER_AIFF;
-        dec->as.aiff = aiff_open_stream(open_reader_file(dec, path));
-        if (!dec->as.aiff) {
-            if (dec->reader) drop_reader(dec);
-            return false;
-        }
-        dec->channels = aiff_get_channels(dec->as.aiff);
-        dec->sample_rate = aiff_get_sample_rate(dec->as.aiff);
-        dec->source_sample_rate = dec->sample_rate;
-        dec->source_bit_depth = aiff_get_bits_per_sample(dec->as.aiff);
-        dec->total_frames = aiff_get_total_pcm_frame_count(dec->as.aiff);
-        return true;
-    }
-
-    /* Compressed DSD must use the same DoP/fallback pipeline as DSF/DFF.
-     * Ordinary PCM WavPack fails the DSD open and falls through to its own decoder below. */
-    bool is_wv = strcasecmp(ext, ".wv") == 0;
-    if (strcasecmp(ext, ".dsf") == 0 || strcasecmp(ext, ".dff") == 0 || strcasecmp(ext, ".iso") == 0 || is_wv) {
-        dec->type = DECODER_DSD;
-        FILE * f = open_reader_file(dec, path);
-        dec->as.dsd = dsd_open_stream(f, dec->reader ? ra_size(dec->reader) : 0, path);
-        if (dec->reader && !dec->as.dsd) drop_reader(dec);
-        if (!dec->as.dsd) {
-            if (!is_wv) return false;
-        } else {
-            dec->channels = dsd_get_channels(dec->as.dsd);
-            dec->sample_rate = dsd_get_pcm_sample_rate(dec->as.dsd); /* decimated PCM rate, not the raw DSD rate */
-            dec->source_sample_rate = dsd_get_source_sample_rate(dec->as.dsd);
-            dec->source_bit_depth = 1;
-            dec->total_frames = dsd_get_total_pcm_frame_count(dec->as.dsd);
-            return true;
-        }
-    }
-
-    if (strcasecmp(ext, ".aac") == 0) {
-        if (!decoder_take_aac(dec, aac_open_file(path))) return false;
-        dec->total_frames = aac_get_total_pcm_frame_count(dec->as.aac);
-        return true;
-    }
-
-    if (strcasecmp(ext, ".m4a") == 0 || strcasecmp(ext, ".m4b") == 0 ||
-        strcasecmp(ext, ".mp4") == 0 ||
-        (strcasecmp(ext, ".alac") == 0 && !file_is_caf(path))) {
-        /* .m4a/.m4b is a container, not a codec -- peek which one is actually
-         * inside (ALAC or AAC) before picking a decoder. The real decoders
-         * each open their own mp4_demux_t; this one is just for the peek. */
-        char fourcc[5];
-        errno = 0;
-        if (!mp4_demux_peek_codec(path, fourcc)) {
-            /* A read or open failure is not a verdict on the file (see the probe). */
-            dec->open_io_error = errno != 0;
-            return false;
-        }
-
-        if (strcmp(fourcc, "alac") == 0) return open_alac_file(dec, path);
-        if (strcmp(fourcc, "mp4a") == 0) {
-            if (!decoder_take_aac(dec, aac_open_file_mp4(path))) return false;
-            dec->total_frames = aac_get_total_pcm_frame_count(dec->as.aac);
-            return true;
-        }
-        dec->open_error = AUDIO_ERROR_UNSUPPORTED_FORMAT;
-        return false;
-    }
-
-    if (strcasecmp(ext, ".wv") == 0) {
-        dec->type = DECODER_WAVPACK;
-        FILE * f = open_reader_file(dec, path);
-        dec->as.wavpack = wavpack_open_stream(f, dec->reader ? ra_size(dec->reader) : 0, path);
-        if (!dec->as.wavpack) {
-            if (dec->reader) drop_reader(dec);
-            return false;
-        }
-        dec->channels = wavpack_get_channels(dec->as.wavpack);
-        dec->sample_rate = wavpack_get_sample_rate(dec->as.wavpack);
-        dec->source_sample_rate = dec->sample_rate;
-        dec->source_bit_depth = wavpack_get_bits_per_sample(dec->as.wavpack);
-        dec->total_frames = wavpack_get_total_pcm_frame_count(dec->as.wavpack);
-        return true;
-    }
-
-    if (strcasecmp(ext, ".caf") == 0 || strcasecmp(ext, ".alac") == 0) {
-        /* ALAC inside CAF goes to the native ALAC decoder; PCM/float stays here. */
-        char fourcc[5];
-        if (caf_demux_peek_codec(path, fourcc) && strcmp(fourcc, "alac") == 0)
-            return open_alac_file(dec, path);
-        dec->type = DECODER_CAF;
-        dec->as.caf = caf_open_file(path);
-        if (!dec->as.caf) return false;
-        dec->channels = caf_get_channels(dec->as.caf);
-        dec->sample_rate = caf_get_sample_rate(dec->as.caf);
-        dec->source_sample_rate = dec->sample_rate;
-        dec->source_bit_depth = caf_get_bits_per_sample(dec->as.caf);
-        dec->total_frames = caf_get_total_pcm_frame_count(dec->as.caf);
-        return true;
-    }
-
-    if (strcasecmp(ext, ".ape") == 0) {
-        dec->type = DECODER_APE;
-        dec->as.ape = ape_open_file(path);
-        if (!dec->as.ape) return false;
-        dec->channels = ape_get_channels(dec->as.ape);
-        dec->sample_rate = ape_get_sample_rate(dec->as.ape);
-        dec->source_sample_rate = dec->sample_rate;
-        dec->source_bit_depth = ape_get_bits_per_sample(dec->as.ape);
-        dec->total_frames = ape_get_total_pcm_frame_count(dec->as.ape);
-        return true;
-    }
-
-    if (strcasecmp(ext, ".wma") == 0) {
-        dec->type = DECODER_WMA;
-        dec->as.wma = wma_open_file(path);
-        if (!dec->as.wma) return false;
-        dec->channels = wma_get_channels(dec->as.wma);
-        dec->sample_rate = wma_get_sample_rate(dec->as.wma);
-        dec->source_sample_rate = dec->sample_rate;
-        dec->total_frames = wma_get_total_pcm_frame_count(dec->as.wma);
-        return true;
-    }
-
-    if (strcasecmp(ext, ".opus") == 0) return open_opus_file(dec, path);
-
-    if (strcasecmp(ext, ".ogg") == 0 || strcasecmp(ext, ".oga") == 0) {
-        ogg_codec_t codec = ogg_detect_codec(path);
-        if (codec == OGG_CODEC_OPUS) return open_opus_file(dec, path);
-        if (codec == OGG_CODEC_VORBIS) {
-            dec->type = DECODER_VORBIS;
-            dec->as.vorbis = vorbis_open_file(path);
-            if (!dec->as.vorbis) return false;
-            dec->channels = vorbis_get_channels(dec->as.vorbis);
-            dec->sample_rate = vorbis_get_sample_rate(dec->as.vorbis);
-            dec->source_sample_rate = dec->sample_rate;
-            dec->total_frames = vorbis_get_total_pcm_frame_count(dec->as.vorbis);
-            return true;
-        }
-        /* A file that could not be read is not a rejected format. */
-        dec->open_io_error = codec == OGG_CODEC_IO_ERROR;
-        dec->open_error = AUDIO_ERROR_UNSUPPORTED_FORMAT;
-        return false;
-    }
-
-    dec->open_error = AUDIO_ERROR_UNSUPPORTED_FORMAT;
-    return false;
+    if (remote || is_stream_url(path))
+        return open_network(dec, path, remote, &remote_meta, generation_is_explicit ? generation : 0);
+    return open_local_file(dec, path);
 }
 
 const char * audio_error_description(audio_error_t error) {

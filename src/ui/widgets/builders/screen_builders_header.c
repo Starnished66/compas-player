@@ -277,21 +277,9 @@ lv_obj_t * build_top_right_icon_button(lv_obj_t * scr, const char * icon_asset, 
     return btn;
 }
 
-/* Narrows an already left-aligned, auto-scrolling title label (see
- * build_subsonic_list_screen()'s and build_group_songs_screen()'s own
- * construction) so its right edge stops before `right_icon`'s own left
- * edge, instead of running underneath it -- call once, right after
- * right_icon's own final on-screen position is set (real coordinates, not
- * a pending layout -- lv_label/lv_image both size/position synchronously
- * on lv_obj_align(), no intervening refresh pass needed). Safe to call
- * even while right_icon is currently hidden (e.g. a Download button only
- * shown for some views of a reused screen) -- a hidden object still has a
- * real position, and reserving room for it whether or not it's showing
- * right now is simpler and safer than tracking two different widths.
- *
- * Uses lv_obj_get_coords() after lv_obj_update_layout() on the common
- * parent so absolute coordinates are resolved before calculating the
- * available title width. */
+/* Narrows a left-aligned title label to stop before right_icon; call after
+ * right_icon is positioned (safe while hidden, since hidden objects still have
+ * coords). Updates parent layout first so absolute coordinates are resolved. */
 void reserve_title_width_before(lv_obj_t * title, lv_obj_t * right_icon) {
     lv_obj_update_layout(lv_obj_get_parent(title));
 

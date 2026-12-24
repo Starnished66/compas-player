@@ -13,8 +13,6 @@
 #include "../../../core/persistence/settings.h"
 #include <string.h>
 
-extern lv_obj_t * volume_slider;
-
 lv_obj_t * volume_popup = NULL;
 lv_obj_t * volume_popup_backdrop = NULL;
 

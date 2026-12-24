@@ -87,16 +87,9 @@ static bool udc_reports_connected(void) {
 }
 #endif
 
-/* Same dynamic scan the stock hiby_player itself uses (confirmed via
- * strings on the real binary: it enumerates every entry under
- * /sys/class/power_supply, reads each one's "type", and treats whichever
- * one reports "Battery" as
- * the battery -- rather than hardcoding a driver-specific directory name
- * like "battery" or "axp2101-battery", which could change across firmware
- * updates if the fuel-gauge driver is ever swapped).
- *
- * Prefers an entry named "battery" (the dedicated fuel gauge driver) over "axp_battery"
- * (raw PMIC node), falling back to any Battery-typed entry if not found. */
+/* Dynamically scans /sys/class/power_supply for type "Battery" instead of
+ * hardcoding a driver name; prefers "battery" (fuel gauge) over "axp_battery"
+ * (raw PMIC), falling back to any Battery-typed entry. */
 static pthread_mutex_t battery_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char cached_battery_device[64];
 static int cached_capacity = -1;
@@ -130,19 +123,9 @@ static long elapsed_ms(struct timespec now, struct timespec then) {
     return (now.tv_sec - then.tv_sec) * 1000L + (now.tv_nsec - then.tv_nsec) / 1000000L;
 }
 
-/* CLOCK_MONOTONIC does not advance across Linux suspend-to-RAM (confirmed
- * kernel/POSIX behavior, not device-specific); CLOCK_BOOTTIME is identical
- * except it DOES. battery_get_display_percent()'s own long_gap detection
- * (below) exists specifically to notice "the screen/app was asleep for a
- * while" and trust the fresh reading immediately instead of applying its
- * usual jitter-smoothing -- using CLOCK_MONOTONIC there would silently
- * defeat that: elapsed_ms() across an 8-hour real suspend would report only
- * the handful of milliseconds the CPU was actually awake around the call,
- * never crossing BATTERY_DISPLAY_RESYNC_GAP_MS. Present in the Linux kernel
- * since 2.6.39 (2011) -- expected on any kernel this device could plausibly
- * run -- but probed once and cached rather than assumed, falling back to
- * CLOCK_MONOTONIC (the previous behavior) if it's ever unavailable, so a
- * call site here can't hard-fail either way. */
+/* Uses CLOCK_BOOTTIME (probed once, falling back to CLOCK_MONOTONIC) so
+ * elapsed_ms() advances across Linux suspend-to-RAM and triggers immediate
+ * post-wake resync instead of smoothing stale pre-suspend readings. */
 static clockid_t battery_clock_id(void) {
     static clockid_t cached = CLOCK_MONOTONIC;
     static bool probed = false;

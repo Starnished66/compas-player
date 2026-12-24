@@ -17,8 +17,6 @@
 #include <string.h>
 #include <sys/stat.h>
 
-extern player_settings_t current_settings;
-
 subsonic_stream_song_meta_t * subsonic_stream_meta = NULL; /* parallel array, NULL when no Subsonic stream queue is loaded */
 int subsonic_stream_meta_count = 0;
 
@@ -180,19 +178,9 @@ static void subsonic_download_then_play(const subsonic_server_t * server, const 
     gui_subsonic_download_track(url, server->verify_tls, dest, song->title);
 }
 
-/* mp3/flac plays directly off the stream URL -- no download, no wait --
- * and queues the rest of this album/playlist (subsonic_songs_cache is
- * already the full song list either way, see subsonic_songs_context_is_
- * playlist's own comment above) that's ALSO mp3/flac, in original order,
- * starting at the tapped song, so Prev/Next/auto-advance/Repeat/Shuffle
- * all work across the whole thing exactly like a local-library playlist.
- * A song in some other format is simply left out of this queue -- there's
- * no good way to background-download it without either stalling the
- * queue right there or building a much bigger hybrid stream+download
- * pipeline, and skipping it keeps every other song in the album/playlist
- * reachable instead of the queue silently dead-ending on it. See this
- * section's own top comment for why a non-streamable format tapped
- * directly still downloads first, as a single track, same as before. */
+/* Streams supported formats (mp3/flac) directly and queues all streamable
+ * tracks in the album/playlist in order, skipping non-streamable formats so
+ * playback does not stall; tapping a non-streamable track downloads it first. */
 static void subsonic_play_songs(const subsonic_song_t * songs, int count, int index, bool is_album) {
     if (!gui_subsonic_wifi_connected_guard()) return; /* cached lists open offline, playing needs the server */
     subsonic_server_t server = subsonic_server_from_settings();

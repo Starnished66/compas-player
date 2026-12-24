@@ -628,325 +628,239 @@ nomem:
     return false;
 }
 
-html_status html_to_blocks(const void * data, size_t len, html_blocks * out) {
-    if (!out) {
-        return HTML_ERR_ARGS;
-    }
-    memset(out, 0, sizeof(*out));
-    if (len > HTML_MAX_INPUT_BYTES) {
-        return HTML_ERR_TOO_LARGE;
-    }
-    if (!data && len > 0) {
-        return HTML_ERR_ARGS;
-    }
-    if (!data || len == 0) {
-        return HTML_OK;
-    }
+/* What the parser is reading and where it is. */
+typedef struct {
+    text_ctx t;
+    const unsigned char * ptr;
+    size_t rem;
+    drop_kind_t drop_kind; /* region whose text is not shown */
+    uint32_t drop_depth;   /* 0 outside such a region */
+} html_parser;
 
-    text_ctx t = { .out = out, .cur_kind = BLOCK_NONE };
-    t.scratch = (char *) malloc(HTML_MAX_TEXT_BYTES);
-    if (!t.scratch) {
+static void advance(html_parser * p, size_t n) {
+    p->ptr += n;
+    p->rem -= n;
+}
+
+/* The text limit was reached: keep what there is and stop reading. */
+static void stop_truncated(html_parser * p) {
+    p->t.out->truncated = true;
+    advance(p, p->rem);
+}
+
+static bool starts_with(const html_parser * p, const char * text) {
+    size_t len = strlen(text);
+    return p->rem >= len && strncasecmp((const char *) p->ptr, text, len) == 0;
+}
+
+static bool is_ascii_letter(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static bool is_heading(const char * name) {
+    return name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && name[2] == '\0';
+}
+
+static bool is_text_block(const char * name) {
+    return strcmp(name, "p") == 0 || strcmp(name, "div") == 0 ||
+           strcmp(name, "li") == 0 || strcmp(name, "blockquote") == 0;
+}
+
+/* Skips a comment, processing instruction or declaration. CDATA is not one of them. */
+static bool skip_markup_declaration(html_parser * p) {
+    if (starts_with(p, "<!--")) {
+        advance(p, 4);
+        skip_comment_end(&p->ptr, &p->rem);
+    } else if (starts_with(p, "<?")) {
+        advance(p, 2);
+        skip_pi_end(&p->ptr, &p->rem);
+    } else if (starts_with(p, "<!") && !starts_with(p, "<![CDATA[")) {
+        advance(p, 2);
+        skip_to_unquoted_gt(&p->ptr, &p->rem);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* A tag inside <head>: only nested heads and raw text matter. */
+static void parse_dropped_tag(html_parser * p) {
+    char name[17];
+    if (p->ptr[1] == '/') {
+        advance(p, 2);
+        bool overflow = read_tag_name(&p->ptr, &p->rem, name);
+        if (!overflow && strcmp(name, "head") == 0 && --p->drop_depth == 0) p->drop_kind = DROP_NONE;
+        skip_to_unquoted_gt(&p->ptr, &p->rem);
+        return;
+    }
+    advance(p, 1);
+    bool overflow = read_tag_name(&p->ptr, &p->rem, name);
+    bool self_closing = skip_to_unquoted_gt(&p->ptr, &p->rem);
+    if (overflow || self_closing) return;
+    if (strcmp(name, "script") == 0 || strcmp(name, "style") == 0) {
+        skip_rawtext_until_end(&p->ptr, &p->rem, name);
+    } else if (strcmp(name, "head") == 0) {
+        if (p->drop_depth >= 64u) stop_truncated(p);
+        else p->drop_depth++;
+    }
+}
+
+/* One step inside a region that is not shown. */
+static void parse_dropped(html_parser * p) {
+    if (p->drop_kind == DROP_SCRIPT || p->drop_kind == DROP_STYLE) {
+        /* Raw text: a '<' in it is not markup. */
+        skip_rawtext_until_end(&p->ptr, &p->rem, p->drop_kind == DROP_SCRIPT ? "script" : "style");
+        p->drop_depth = 0;
+        p->drop_kind = DROP_NONE;
+        return;
+    }
+    if (skip_markup_declaration(p)) return;
+    if (starts_with(p, "<![CDATA[")) {
+        advance(p, 9);
+        skip_until_cdata_end(&p->ptr, &p->rem);
+        return;
+    }
+    if (p->rem >= 2 && p->ptr[0] == '<' && (p->ptr[1] == '/' || is_ascii_letter(p->ptr[1])))
+        parse_dropped_tag(p);
+    else
+        advance(p, 1);
+}
+
+static void parse_cdata(html_parser * p) {
+    advance(p, 9);
+    while (p->rem > 0) {
+        if (starts_with(p, "]]>")) {
+            advance(p, 3);
+            return;
+        }
+        unsigned char c = *p->ptr;
+        advance(p, 1);
+        if (!text_emit_byte(&p->t, c)) stop_truncated(p);
+    }
+}
+
+static bool parse_end_tag(html_parser * p) {
+    char name[17];
+    advance(p, 2);
+    bool overflow = read_tag_name(&p->ptr, &p->rem, name);
+    if (!overflow && (is_text_block(name) || is_heading(name)) && !text_flush(&p->t)) return false;
+    skip_to_unquoted_gt(&p->ptr, &p->rem);
+    return true;
+}
+
+static drop_kind_t drop_kind_of(const char * name) {
+    if (strcmp(name, "script") == 0) return DROP_SCRIPT;
+    if (strcmp(name, "style") == 0) return DROP_STYLE;
+    if (strcmp(name, "head") == 0) return DROP_HEAD;
+    return DROP_NONE;
+}
+
+static bool parse_start_tag(html_parser * p) {
+    text_ctx * t = &p->t;
+    char name[17];
+    advance(p, 1);
+    if (read_tag_name(&p->ptr, &p->rem, name)) name[0] = '\0'; /* too long to be a known tag */
+
+    drop_kind_t drop = drop_kind_of(name);
+    if (drop != DROP_NONE) {
+        if (!text_flush(t)) return false;
+        if (!skip_to_unquoted_gt(&p->ptr, &p->rem)) {
+            p->drop_kind = drop;
+            p->drop_depth = 1;
+        }
+        return true;
+    }
+    if (strcmp(name, "img") == 0 || strcmp(name, "image") == 0)
+        return text_flush(t) &&
+               parse_img_tag(&p->ptr, &p->rem, t->out, &t->capacity, &t->total_text_bytes, t->scratch);
+
+    if (is_heading(name)) {
+        if (!text_flush(t)) return false;
+        t->cur_kind = BLOCK_H;
+        t->cur_level = name[1] - '0';
+        t->in_block = true;
+        t->scratch_len = 0;
+    } else if (is_text_block(name)) {
+        if (!text_flush(t)) return false;
+        text_open_p(t);
+    } else if (strcmp(name, "br") == 0) {
+        text_open_p(t);
+        if (t->scratch_len > 0 && t->scratch[t->scratch_len - 1] == ' ') t->scratch_len--;
+        if (!text_emit_bytes(t, "\n", 1)) {
+            stop_truncated(p);
+            return true;
+        }
+    } else if (strcmp(name, "hr") == 0) {
+        if (!text_flush(t)) return false;
+        char * text = alloc_empty_string();
+        if (!text || !add_block(t->out, &t->capacity, "hr", 0, text, NULL)) return false;
+    }
+    skip_to_unquoted_gt(&p->ptr, &p->rem);
+    return true;
+}
+
+/* One character of text, or one entity. */
+static void parse_text(html_parser * p) {
+    text_ctx * t = &p->t;
+    size_t used = 0;
+    bool fits;
+    if (*p->ptr == '&') {
+        uint8_t bytes[4];
+        size_t count = 0;
+        bool is_space = false;
+        used = decode_entity(p->ptr, p->rem, bytes, &count, &is_space);
+        if (used > 0) fits = is_space ? text_emit_space(t) : text_emit_bytes(t, bytes, count);
+    }
+    if (used == 0) {
+        used = 1;
+        /* A '<' that opens no tag, as in "<3", is text. */
+        fits = *p->ptr == '<' ? text_emit_bytes(t, "<", 1) : text_emit_byte(t, *p->ptr);
+    }
+    if (fits) advance(p, used);
+    else stop_truncated(p);
+}
+
+/* One step of shown content. False only when memory runs out. */
+static bool parse_shown(html_parser * p) {
+    if (skip_markup_declaration(p)) return true;
+    if (starts_with(p, "<![CDATA[")) {
+        parse_cdata(p);
+        return true;
+    }
+    if (p->rem >= 2 && p->ptr[0] == '<') {
+        if (p->ptr[1] == '/') return parse_end_tag(p);
+        if (is_ascii_letter(p->ptr[1])) return parse_start_tag(p);
+    }
+    parse_text(p);
+    return true;
+}
+
+html_status html_to_blocks(const void * data, size_t len, html_blocks * out) {
+    if (!out) return HTML_ERR_ARGS;
+    memset(out, 0, sizeof(*out));
+    if (len > HTML_MAX_INPUT_BYTES) return HTML_ERR_TOO_LARGE;
+    if (!data && len > 0) return HTML_ERR_ARGS;
+    if (len == 0) return HTML_OK;
+
+    html_parser p = { .t = { .out = out, .cur_kind = BLOCK_NONE }, .ptr = data, .rem = len };
+    p.t.scratch = (char *) malloc(HTML_MAX_TEXT_BYTES);
+    if (!p.t.scratch) return HTML_ERR_NOMEM;
+    if (starts_with(&p, "\xEF\xBB\xBF")) advance(&p, 3); /* UTF-8 BOM */
+
+    bool ok = true;
+    while (ok && p.rem > 0) {
+        if (p.drop_depth > 0) parse_dropped(&p);
+        else ok = parse_shown(&p);
+    }
+    ok = ok && text_flush(&p.t);
+    free(p.t.scratch);
+    if (!ok) {
+        html_blocks_free(out);
         return HTML_ERR_NOMEM;
     }
-
-    drop_kind_t drop_kind = DROP_NONE;
-    uint32_t drop_depth = 0;
-
-    const unsigned char * ptr = (const unsigned char *) data;
-    size_t rem = len;
-
-    /* Skip UTF-8 BOM if present */
-    if (rem >= 3 && ptr[0] == 0xEF && ptr[1] == 0xBB && ptr[2] == 0xBF) {
-        ptr += 3;
-        rem -= 3;
-    }
-
-    while (rem > 0) {
-        if (drop_depth > 0) {
-            if (drop_kind == DROP_SCRIPT || drop_kind == DROP_STYLE) {
-                /* Raw text until the matching end tag. Ordinary '<' is not markup. */
-                skip_rawtext_until_end(&ptr, &rem, drop_kind == DROP_SCRIPT ? "script" : "style");
-                drop_depth = 0;
-                drop_kind = DROP_NONE;
-                continue;
-            }
-            /* Drop region comments <!-- ... --> */
-            if (rem >= 4 && memcmp(ptr, "<!--", 4) == 0) {
-                ptr += 4; rem -= 4;
-                skip_comment_end(&ptr, &rem);
-                continue;
-            }
-            /* Drop region CDATA <![CDATA[ ... ]]> */
-            if (rem >= 9 && strncasecmp((const char *)ptr, "<![CDATA[", 9) == 0) {
-                ptr += 9; rem -= 9;
-                skip_until_cdata_end(&ptr, &rem);
-                continue;
-            }
-            /* Drop region PI <? ... ?> */
-            if (rem >= 2 && ptr[0] == '<' && ptr[1] == '?') {
-                ptr += 2; rem -= 2;
-                skip_pi_end(&ptr, &rem);
-                continue;
-            }
-            /* Drop region other <! ... > */
-            if (rem >= 2 && ptr[0] == '<' && ptr[1] == '!') {
-                ptr += 2; rem -= 2;
-                skip_to_unquoted_gt(&ptr, &rem);
-                continue;
-            }
-
-            if (*ptr == '<') {
-                if (rem == 1) {
-                    ptr++; rem--;
-                    continue;
-                }
-                char next = (char)ptr[1];
-                if (next == '/') {
-                    ptr += 2; rem -= 2;
-                    char name[17];
-                    bool name_overflow = read_tag_name(&ptr, &rem, name);
-                    if (!name_overflow && drop_kind == DROP_HEAD && strcmp(name, "head") == 0) {
-                        drop_depth--;
-                        if (drop_depth == 0) {
-                            drop_kind = DROP_NONE;
-                        }
-                    }
-                    skip_to_unquoted_gt(&ptr, &rem);
-                    continue;
-                } else if ((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z')) {
-                    ptr++; rem--;
-                    char name[17];
-                    bool name_overflow = read_tag_name(&ptr, &rem, name);
-                    /* script/style inside head are still raw text. */
-                    if (!name_overflow && (strcmp(name, "script") == 0 || strcmp(name, "style") == 0)) {
-                        if (!skip_to_unquoted_gt(&ptr, &rem)) {
-                            skip_rawtext_until_end(&ptr, &rem, name);
-                        }
-                        continue;
-                    }
-                    bool nests = !name_overflow && drop_kind == DROP_HEAD && strcmp(name, "head") == 0;
-                    if (skip_to_unquoted_gt(&ptr, &rem)) {
-                        nests = false; /* self-closing tag has no end tag */
-                    }
-                    if (nests) {
-                        /* Trap: cap drop depth at 64 */
-                        if (drop_depth >= 64u) {
-                            out->truncated = true;
-                            ptr += rem;
-                            rem = 0;
-                            break;
-                        }
-                        drop_depth++;
-                    }
-                    continue;
-                } else {
-                    ptr++; rem--;
-                    continue;
-                }
-            } else {
-                ptr++; rem--;
-                continue;
-            }
-        }
-
-        /* drop_depth == 0 */
-
-        /* Comments <!-- ... --> */
-        if (rem >= 4 && memcmp(ptr, "<!--", 4) == 0) {
-            ptr += 4; rem -= 4;
-            skip_comment_end(&ptr, &rem);
-            continue;
-        }
-
-        /* CDATA <![CDATA[ ... ]]> */
-        if (rem >= 9 && strncasecmp((const char *)ptr, "<![CDATA[", 9) == 0) {
-            ptr += 9; rem -= 9;
-            while (rem > 0) {
-                if (rem >= 3 && ptr[0] == ']' && ptr[1] == ']' && ptr[2] == '>') {
-                    ptr += 3; rem -= 3;
-                    break;
-                }
-                unsigned char c = *ptr++; rem--;
-                if (!text_emit_byte(&t, c)) {
-                    out->truncated = true;
-                    ptr += rem; rem = 0;
-                    break;
-                }
-            }
-            continue;
-        }
-
-        /* PI <? ... ?> */
-        if (rem >= 2 && ptr[0] == '<' && ptr[1] == '?') {
-            ptr += 2; rem -= 2;
-            skip_pi_end(&ptr, &rem);
-            continue;
-        }
-
-        /* Other <! ... > */
-        if (rem >= 2 && ptr[0] == '<' && ptr[1] == '!') {
-            ptr += 2; rem -= 2;
-            skip_to_unquoted_gt(&ptr, &rem);
-            continue;
-        }
-
-        if (*ptr == '<') {
-            if (rem == 1) {
-                if (!text_emit_bytes(&t, "<", 1)) {
-                    out->truncated = true;
-                    ptr += rem; rem = 0;
-                    break;
-                }
-                ptr++; rem--;
-                continue;
-            }
-            char next = (char)ptr[1];
-            if (next == '/') {
-                ptr += 2; rem -= 2;
-                char name[17];
-                bool name_overflow = read_tag_name(&ptr, &rem, name);
-                if (!name_overflow) {
-                    if (strcmp(name, "p") == 0 || strcmp(name, "div") == 0 ||
-                        strcmp(name, "li") == 0 || strcmp(name, "blockquote") == 0 ||
-                        (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && name[2] == '\0')) {
-                        if (!text_flush(&t)) {
-                            goto nomem;
-                        }
-                    }
-                }
-                skip_to_unquoted_gt(&ptr, &rem);
-                continue;
-            } else if ((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z')) {
-                ptr++; rem--;
-                char name[17];
-                bool name_overflow = read_tag_name(&ptr, &rem, name);
-                if (name_overflow) {
-                    skip_to_unquoted_gt(&ptr, &rem);
-                    continue;
-                }
-
-                if (strcmp(name, "script") == 0) {
-                    if (!text_flush(&t)) goto nomem;
-                    if (!skip_to_unquoted_gt(&ptr, &rem)) {
-                        drop_kind = DROP_SCRIPT;
-                        drop_depth = 1;
-                    }
-                    continue;
-                }
-                if (strcmp(name, "style") == 0) {
-                    if (!text_flush(&t)) goto nomem;
-                    if (!skip_to_unquoted_gt(&ptr, &rem)) {
-                        drop_kind = DROP_STYLE;
-                        drop_depth = 1;
-                    }
-                    continue;
-                }
-                if (strcmp(name, "head") == 0) {
-                    if (!text_flush(&t)) goto nomem;
-                    if (!skip_to_unquoted_gt(&ptr, &rem)) {
-                        drop_kind = DROP_HEAD;
-                        drop_depth = 1;
-                    }
-                    continue;
-                }
-
-                if (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && name[2] == '\0') {
-                    if (!text_flush(&t)) goto nomem;
-                    t.cur_kind = BLOCK_H;
-                    t.cur_level = name[1] - '0';
-                    t.in_block = true;
-                    t.scratch_len = 0;
-                    skip_to_unquoted_gt(&ptr, &rem);
-                    continue;
-                }
-                if (strcmp(name, "p") == 0 || strcmp(name, "div") == 0 ||
-                    strcmp(name, "li") == 0 || strcmp(name, "blockquote") == 0) {
-                    if (!text_flush(&t)) goto nomem;
-                    text_open_p(&t);
-                    skip_to_unquoted_gt(&ptr, &rem);
-                    continue;
-                }
-                if (strcmp(name, "br") == 0) {
-                    text_open_p(&t);
-                    if (t.scratch_len > 0 && t.scratch[t.scratch_len - 1] == ' ') {
-                        t.scratch_len--;
-                    }
-                    if (!text_emit_bytes(&t, "\n", 1)) {
-                        out->truncated = true;
-                        ptr += rem; rem = 0;
-                        break;
-                    }
-                    skip_to_unquoted_gt(&ptr, &rem);
-                    continue;
-                }
-                if (strcmp(name, "hr") == 0) {
-                    if (!text_flush(&t)) goto nomem;
-                    char * hr_text = alloc_empty_string();
-                    if (!hr_text) goto nomem;
-                    if (!add_block(out, &t.capacity, "hr", 0, hr_text, NULL)) goto nomem;
-                    skip_to_unquoted_gt(&ptr, &rem);
-                    continue;
-                }
-                if (strcmp(name, "img") == 0 || strcmp(name, "image") == 0) {
-                    if (!text_flush(&t)) goto nomem;
-                    if (!parse_img_tag(&ptr, &rem, out, &t.capacity, &t.total_text_bytes, t.scratch)) goto nomem;
-                    continue;
-                }
-
-                /* Unknown tag */
-                skip_to_unquoted_gt(&ptr, &rem);
-                continue;
-            } else {
-                /* Literal '<' (e.g. '<3') */
-                if (!text_emit_bytes(&t, "<", 1)) {
-                    out->truncated = true;
-                    ptr += rem; rem = 0;
-                    break;
-                }
-                ptr++; rem--;
-                continue;
-            }
-        }
-
-        /* Check entities */
-        if (*ptr == '&') {
-            uint8_t ebuf[4];
-            size_t elen = 0;
-            bool is_sp = false;
-            size_t cons = decode_entity(ptr, rem, ebuf, &elen, &is_sp);
-            if (cons > 0) {
-                if (!(is_sp ? text_emit_space(&t) : text_emit_bytes(&t, ebuf, elen))) {
-                    out->truncated = true;
-                    ptr += rem; rem = 0;
-                    break;
-                }
-                ptr += cons; rem -= cons;
-                continue;
-            }
-        }
-
-        /* Normal text character */
-        unsigned char c = *ptr++; rem--;
-        if (!text_emit_byte(&t, c)) {
-            out->truncated = true;
-            ptr += rem; rem = 0;
-            break;
-        }
-    }
-
-    if (!text_flush(&t)) {
-        goto nomem;
-    }
-
-    free(t.scratch);
     if (out->count == 0 && out->blocks) {
         free(out->blocks);
         out->blocks = NULL;
     }
     return HTML_OK;
-
-nomem:
-    free(t.scratch);
-    html_blocks_free(out);
-    return HTML_ERR_NOMEM;
 }

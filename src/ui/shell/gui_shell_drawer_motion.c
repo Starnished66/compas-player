@@ -418,18 +418,8 @@ void quick_drawer_reset_expansion(void) {
     quick_drawer_apply_expansion(0);
 }
 
-/* Restarts the now-playing marquees from offset 0, with their 2s wait
- * counted from now.
- *
- * lv_label_set_long_mode() deletes the running offset animations and zeroes
- * the offset even when the mode is unchanged, so re-setting it is the
- * restart. That matters because the scroll animation is otherwise created
- * once, when the track's metadata is set -- and the 2s delay rides on that
- * animation's act_time (lv_anim_set_delay() stores it as a negative
- * act_time, which lv_label.c's overwrite_anim_property() only copies while
- * act_time <= 0, i.e. only at creation). Without this the wait elapses
- * while the drawer is still closed and the title is already scrolling by
- * the time it is pulled down. */
+/* Restarts now-playing marquees from offset 0 with a fresh 2 s delay: lv_label_set_long_mode() recreates the
+ * animation even when the mode is unchanged, resetting the negative act_time delay that otherwise elapses while closed. */
 static void quick_drawer_restart_marquee(void) {
     if (quick_drawer_title_label)
         lv_label_set_long_mode(quick_drawer_title_label, LV_LABEL_LONG_SCROLL_CIRCULAR);

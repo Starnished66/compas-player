@@ -1,23 +1,12 @@
 #ifndef HIBY_TAGCACHE_INTERNAL_H
 #define HIBY_TAGCACHE_INTERNAL_H
 
-/* Private declarations shared by the tagcache implementation files:
- *   core/tagcache.c          loaded state, open/close/load, read API
- *   core/tagcache_storage.c  directory pinning, file names, generation refs and pointer, headers
- *   core/tagcache_numeric.c  deferred rating/play-count writes
- *   core/tagcache_scan.c     scan staging, lookup and upsert
- *   core/tagcache_commit.c   generation commit, end/abort of a scan
- *   core/tagcache_snapshot.c immutable path snapshots
- *   reader/tagcache_reader.c reader, index and query code (includes the reader and query headers)
- *
- * Locking: the caller's query lock serializes the whole API except
- * tagcache_numeric_wait_durable() and snapshot path reads (own dup'd fds,
- * atomic reference count). During a scan the scan thread releases the query
- * lock through the unlock/lock callbacks while it builds staging files and
- * indexes; other threads then read committed_reader and may call the stat
- * setters. selected_reader is per thread, update_failed is atomic.
- * numeric_mutex guards the numeric queue; numeric_epoch lets the reader retry
- * around a flush. */
+/* Private tagcache declarations shared across core/ and reader/ implementation
+ * files. Locking: the caller's query lock serializes the API except
+ * tagcache_numeric_wait_durable() and snapshot path reads (dup'd fds, atomic
+ * refcount). During scans the scan thread unlocks around staging/indexing while
+ * readers use committed_reader; selected_reader is thread-local, update_failed
+ * is atomic, numeric_mutex guards the numeric queue, numeric_epoch detects flushes. */
 #include "tagcache.h"
 #include "../../../core/system/lifecycle/dir_fd_path.h"
 #include "../../../core/persistence/storage_paths.h"

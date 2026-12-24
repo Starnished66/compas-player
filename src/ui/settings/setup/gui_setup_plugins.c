@@ -17,8 +17,6 @@
 
 /* The picker/store owns the same backend. Its activity predicate includes
  * visible store UI and a launch waiting for navigation, not only worker I/O. */
-extern player_settings_t current_settings;
-extern lv_color_t accent_lv_color(void);
 
 #define SETUP_PLUGIN_LIMIT SETTINGS_SETUP_PLUGIN_MAX
 #define SETUP_BATCH_LIMIT (SETUP_PLUGIN_LIMIT + 1)

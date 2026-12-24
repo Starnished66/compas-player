@@ -4,21 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Native-side config for plugin.set_player_layout() (PLUGINS.md), shared
- * between plugin_layout.c (parses/validates the Lua table into this) and
- * gui_player.c (the only reader). No LVGL dependency, same reasoning
- * home_layout.h and remote_track.h stay LVGL-free -- kept as a plain struct
- * passed across the plugin_layout.c/gui.c-family boundary.
- *
- * configured==false (plugin.set_player_layout() never called this boot, or
- * reset on deinit) means every other field here is meaningless -- gui_player.c
- * builds exactly its old hardcoded frosted-glass reflection layout in that
- * case, unchanged.
- *
- * This struct is NEVER written to disk anywhere -- it only ever holds
- * whatever the most recent plugin.set_player_layout() call in THIS process
- * passed in. Restarting discards it, so a plugin that wants persistence must
- * save its choice and reapply it from top-level script code on boot. */
+/* LVGL-free config for plugin.set_player_layout(), shared between
+ * plugin_layout.c and gui_player.c. Kept in memory only (never persisted;
+ * plugins must reapply on boot); when configured is false, all other fields
+ * are ignored and gui_player.c uses its built-in frosted-glass layout. */
 typedef struct {
     bool configured;
 

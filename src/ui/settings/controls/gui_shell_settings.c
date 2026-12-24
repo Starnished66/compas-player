@@ -32,7 +32,6 @@ _Static_assert(UI_ORDER_MAX <= GUI_LIST_REORDER_MAX_ROWS,
 static gui_list_reorder_state_t ui_order_drag_state = { .drag_id = -1 };
 
 static void add_quick_drawer_toggles(lv_obj_t * list);
-extern void gui_shell_apply_customization(void);
 static void topbar_set_clicked_row_switch(lv_event_t * e, bool checked);
 static lv_obj_t * settings_topbar_screen;
 static lv_obj_t * settings_topbar_list;

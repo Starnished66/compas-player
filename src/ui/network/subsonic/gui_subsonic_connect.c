@@ -20,8 +20,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern player_settings_t current_settings;
-
 subsonic_server_t subsonic_server_from_settings(void) {
     subsonic_server_t server;
     snprintf(server.base_url, sizeof(server.base_url), "%s", current_settings.subsonic_url);

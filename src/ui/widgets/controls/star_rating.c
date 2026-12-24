@@ -4,8 +4,6 @@
 #include <stdlib.h>
 #include "../../appearance/gui_theme.h"
 
-extern lv_style_t style_theme_screen_bg;
-
 typedef struct {
     int stars;
     bool compact, filled_only;

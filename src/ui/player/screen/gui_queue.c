@@ -5,6 +5,7 @@
 #include "gui_player_internal.h" /* is_http_url */
 #include "gui_track_info.h"
 #include "../../appearance/gui_theme.h"
+#include "../../shell/gui_navigation.h"
 #include "../../shell/gui_notifications.h"
 #include "../../library/browse/gui_library.h"
 #include "../../library/browse/gui_list_reorder.h"
@@ -34,14 +35,6 @@ static void (*song_context_queue_cb)(bool next);
 static const menu_popup_row_t * song_context_menu_extra_rows;
 static int song_context_menu_extra_row_count;
 static void build_song_context_menu_popup(void);
-
-extern lv_style_t list_row_style;
-extern lv_style_t list_row_pressed_style;
-extern lv_style_t style_theme_text_muted;
-
-extern void nav_push(lv_obj_t * screen);
-extern void get_display_names(const char * path, char * out_title, size_t title_sz, char * out_folder, size_t folder_sz);
-extern void row_label_enable_marquee(lv_obj_t * label);
 
 #define QUEUE_PAGE_SIZE 100
 static int queue_page;
@@ -183,6 +176,18 @@ static lv_obj_t * queue_label(const char * text) {
     return row;
 }
 
+/* "artist · album", or empty when both are unknown. */
+static void queue_format_identity(char * subtitle, size_t size, const char * artist, const char * album) {
+    if (!artist[0] && !album[0]) {
+        subtitle[0] = '\0';
+        return;
+    }
+    char display_artist[121], display_album[121];
+    utf8_truncate_safe(display_artist, artist[0] ? artist : TR("Unknown artist"), sizeof(display_artist));
+    utf8_truncate_safe(display_album, album[0] ? album : TR("Unknown album"), sizeof(display_album));
+    snprintf(subtitle, size, "%s · %s", display_artist, display_album);
+}
+
 static void queue_cue_row(const char *path, cue_sheet_t *cache, char *cache_src, char *title, char *subtitle) {
     unsigned ordinal = 0;
     char source[PATH_MAX];
@@ -198,17 +203,169 @@ static void queue_cue_row(const char *path, cue_sheet_t *cache, char *cache_src,
         if (track->title[0]) snprintf(title, 128, "%s", track->title);
         else snprintf(title, 128, TR("Track %d"), track->number);
         const char * performer = track->performer[0] ? track->performer : cache->performer;
-        if (performer[0] || cache->title[0]) {
-            char display_artist[121], display_album[121];
-            utf8_truncate_safe(display_artist, performer[0] ? performer : TR("Unknown artist"), sizeof(display_artist));
-            utf8_truncate_safe(display_album, cache->title[0] ? cache->title : TR("Unknown album"), sizeof(display_album));
-            snprintf(subtitle, 256, "%s · %s", display_artist, display_album);
-        } else subtitle[0] = '\0';
+        queue_format_identity(subtitle, 256, performer, cache->title);
     } else {
         char folder[128];
         get_display_names(path, title, 128, folder, sizeof(folder));
         subtitle[0] = '\0';
     }
+}
+
+/* The CUE sheet read last, kept while rows of the same sheet follow. */
+typedef struct {
+    cue_sheet_t sheet;
+    char source[PATH_MAX];
+} queue_cue_cache_t;
+
+/* Title and subtitle of the track at a playlist index. Streams use the names
+ * that came with the queue, and the path only when those are missing. */
+static void queue_track_text(int index, const char * path, queue_cue_cache_t * cue,
+                             char title[128], char subtitle[256]) {
+    static remote_track_meta_t remote;
+    char stream_title[128], stream_artist[128], stream_album[128];
+    char folder[128];
+    song_row_t song;
+    if (gui_player_get_subsonic_track_identity(index, path, stream_title, sizeof(stream_title),
+                                               stream_artist, sizeof(stream_artist),
+                                               stream_album, sizeof(stream_album))) {
+        get_display_names(path, title, 128, folder, sizeof(folder));
+        if (stream_title[0]) snprintf(title, 128, "%s", stream_title);
+        queue_format_identity(subtitle, 256, stream_artist, stream_album);
+    } else if (remote_track_path_is_remote(path) && remote_track_meta_copy_for_path(path, &remote)) {
+        if (remote.title[0]) snprintf(title, 128, "%s", remote.title);
+        else get_display_names(path, title, 128, folder, sizeof(folder));
+        queue_format_identity(subtitle, 256, remote.artist, remote.album);
+    } else if (cue_reference_is(path)) {
+        queue_cue_row(path, &cue->sheet, cue->source, title, subtitle);
+    } else if (metadata_db_get_song_by_path(path, &song)) {
+        gui_library_format_song_identity(&song, title, 128, subtitle, 256);
+    } else {
+        get_display_names(path, title, 128, folder, sizeof(folder));
+        subtitle[0] = '\0';
+    }
+}
+
+typedef enum { QUEUE_PLAYED, QUEUE_CURRENT, QUEUE_PENDING, QUEUE_CONTINUE } queue_section_t;
+
+static void add_queue_heading(queue_section_t section, int pending) {
+    char text[160];
+    snprintf(text, sizeof(text), "%s", section == QUEUE_PLAYED ? TR("Played") :
+             section == QUEUE_CURRENT ? TR("Now Playing") : TR("Continue Playing"));
+    if (section == QUEUE_PENDING) snprintf(text, sizeof(text), "%s · %d", TR("In queue"), pending);
+    lv_obj_t * header = add_wrapped_section_header(queue_list, text);
+    lv_obj_set_width(header, LIST_ROW_WIDTH);
+    lv_obj_set_style_pad_left(header, GUI_TEXT_INSET, 0);
+    lv_obj_set_style_pad_right(header, GUI_TEXT_INSET, 0);
+    if (section == QUEUE_CURRENT) queue_current_heading = header;
+}
+
+static void add_queue_page_row(const char * text, int step) {
+    lv_obj_t * row = queue_label(text);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(row, queue_page_cb, LV_EVENT_CLICKED, (void *) (intptr_t) step);
+}
+
+static void add_queue_drag_handle(lv_obj_t * row, int slot, int32_t handle_width) {
+    lv_obj_add_style(row, &list_row_pressed_style, LV_STATE_USER_1);
+    lv_obj_t * handle = lv_button_create(row);
+    queue_handles[slot] = handle;
+    lv_obj_set_size(handle, handle_width, ui_music_row_height());
+    lv_obj_align(handle, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_add_flag(handle, LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_remove_flag(handle, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_style(handle, &list_row_pressed_style, LV_STATE_PRESSED);
+    lv_obj_add_style(handle, &list_row_pressed_style, LV_STATE_USER_1);
+    lv_obj_set_style_radius(handle, BOARD_SCALE_PX(8), 0);
+    lv_obj_set_style_bg_opa(handle, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(handle, 0, 0);
+    lv_obj_set_style_shadow_width(handle, 0, 0);
+    lv_obj_set_style_pad_all(handle, 0, 0);
+    lv_obj_t * grip = lv_image_create(handle);
+    lv_obj_set_size(grip, BOARD_SCALE_PX(32), BOARD_SCALE_PX(32));
+    set_reorder_handle_icon(grip);
+    lv_image_set_inner_align(grip, LV_IMAGE_ALIGN_CONTAIN);
+    lv_obj_center(grip);
+    lv_obj_remove_flag(grip, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(handle, queue_reorder_handle_cb, LV_EVENT_ALL, (void *) (intptr_t) slot);
+    register_swipe_dead_zone(handle);
+}
+
+static void add_queue_delete_button(lv_obj_t * row, int i, int32_t action_slot) {
+    lv_obj_t * button = lv_obj_create(row);
+    lv_obj_set_size(button, action_slot, action_slot);
+    lv_obj_set_ext_click_area(button, BOARD_SCALE_PX(6));
+    lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(button, 0, 0);
+    lv_obj_set_style_pad_all(button, 0, 0);
+    lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_style(button, &list_row_pressed_style, LV_STATE_PRESSED);
+
+    lv_obj_t * symbol = lv_label_create(button);
+    lv_label_set_text(symbol, LV_SYMBOL_TRASH);
+    lv_obj_add_style(symbol, &style_theme_text_primary, 0);
+    lv_obj_set_style_text_font(symbol, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
+    lv_obj_center(symbol);
+    lv_obj_remove_flag(symbol, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_align(button, LV_ALIGN_RIGHT_MID, -BOARD_SCALE_PX(34), 0);
+    lv_obj_add_event_cb(button, queue_edit_cb, LV_EVENT_CLICKED, (void *) (intptr_t) i);
+}
+
+/* A row in edit mode: drag handle, text and delete button. */
+static void add_queue_edit_row(int i, const char * numbered_title, const char * subtitle) {
+    /* Keep the destructive target close to 40 px on the compact
+     * V1; retain a little extra hit area without stealing the drag
+     * handle's gesture region. */
+#if defined(BOARD_TEMPOTEC_V1)
+    const int32_t action_slot = BOARD_SCALE_PX(60);
+#else
+    const int32_t action_slot = BOARD_SCALE_PX(44);
+#endif
+    const int32_t action_reserve = BOARD_SCALE_PX(34) + action_slot + BOARD_SCALE_PX(8);
+    lv_obj_t * row = build_music_list_row(queue_list, numbered_title, subtitle, action_reserve);
+    int slot = i - queue_page;
+    queue_rows[slot] = row;
+    /* Drag handle on the left; the labels shift right by its width.
+     * Configured style values are used since new rows have no
+     * computed coordinates yet. */
+    const int32_t handle_width = queue_reorder_handle_width();
+    for (int c = 0; c < 2; c++) {
+        lv_obj_t * label = lv_obj_get_child(row, c);
+        int32_t width = lv_obj_get_style_width(label, 0) - handle_width;
+        if (width < 40) width = 40;
+        lv_obj_set_x(label, lv_obj_get_style_x(label, 0) + handle_width);
+        lv_obj_set_width(label, width);
+        /* Keep the edit-row text static beside the drag handle. */
+        lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+    }
+    add_queue_drag_handle(row, slot, handle_width);
+    add_queue_delete_button(row, i, action_slot);
+}
+
+static void add_queue_row(int i, bool is_current, const char * path,
+                          const char * numbered_title, const char * subtitle) {
+    lv_obj_t * row = build_music_list_row(queue_list, numbered_title, subtitle, 0);
+    if (is_current) {
+        queue_current_row = row;
+        lv_obj_set_style_border_side(row, LV_BORDER_SIDE_LEFT, 0);
+        lv_obj_set_style_border_width(row, 4, 0);
+        lv_obj_set_style_border_color(row, accent_lv_color(), 0);
+    }
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    char * row_path = lv_strdup(path ? path : "");
+    lv_obj_add_event_cb(row, queue_row_click_cb, LV_EVENT_SHORT_CLICKED, (void *) (intptr_t) i);
+    lv_obj_add_event_cb(row, queue_row_long_press_cb, LV_EVENT_LONG_PRESSED, row_path);
+    lv_obj_add_event_cb(row, queue_row_long_press_cb, LV_EVENT_DELETE, row_path);
+}
+
+static void queue_reorder_attach(void) {
+    queue_reorder_state.list = queue_list;
+    queue_reorder_state.rows = queue_rows;
+    queue_reorder_state.row_capacity = QUEUE_PAGE_SIZE;
+    queue_reorder_state.prepare = queue_reorder_prepare;
+    queue_reorder_state.commit = queue_reorder_commit;
+    queue_reorder_state.restore = queue_reorder_restore;
 }
 
 void populate_queue_screen(void) {
@@ -217,200 +374,41 @@ void populate_queue_screen(void) {
     uint64_t revision;
     if (!gui_player_queue_snapshot(&order, &count, &current, &revision)) return;
     queue_unregister_handles();
-    queue_reorder_state.list = queue_list;
-    queue_reorder_state.rows = queue_rows;
-    queue_reorder_state.row_capacity = QUEUE_PAGE_SIZE;
-    queue_reorder_state.prepare = queue_reorder_prepare;
-    queue_reorder_state.commit = queue_reorder_commit;
-    queue_reorder_state.restore = queue_reorder_restore;
+    queue_reorder_attach();
     lv_obj_clean(queue_list);
     displayed_revision = revision;
     queue_current_row = NULL;
     queue_current_heading = NULL;
-    /* No in-list "Start playlist" row here -- the header's own "Options"
-     * button (build_queue_screen()) already opens this exact same
-     * queue_actions popup (Start sequentially/Shuffle/Edit/Clear/Save),
-     * so this was a plain duplicate entry point, not the only way in. */
     if (!count) {
         build_list_message(queue_list, TR("Queue is empty"), TR("Play an album or playlist to see its songs here."));
-        free(order); return;
+        free(order);
+        return;
     }
     if (queue_page < 0) queue_page = 0;
     if (queue_page >= count) queue_page = ((count - 1) / QUEUE_PAGE_SIZE) * QUEUE_PAGE_SIZE;
-    if (queue_page > 0) {
-        lv_obj_t * row = queue_label(TR("Previous page"));
-        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(row, queue_page_cb, LV_EVENT_CLICKED, (void *) (intptr_t) -QUEUE_PAGE_SIZE);
-    }
-    cue_sheet_t cue_cache = {0};
-    char cue_cache_source[PATH_MAX] = "";
-    int end = queue_page + QUEUE_PAGE_SIZE;
-    if (end > count) end = count;
+    if (queue_page > 0) add_queue_page_row(TR("Previous page"), -QUEUE_PAGE_SIZE);
+
+    int end = LV_MIN(queue_page + QUEUE_PAGE_SIZE, count);
     int pending = gui_player_get_queued_count();
     if (pending < 0) pending = 0;
     if (pending > count - current - 1) pending = count - current - 1;
+    queue_cue_cache_t cue = {0};
     int previous_section = -1;
     for (int i = queue_page; i < end; i++) {
-        int section = i < current ? 0 : i == current ? 1 :
-                      i - current <= pending ? 2 : 3;
-        if (section != previous_section) {
-            const char * heading;
-            char queued_heading[160];
-            if (section == 0) heading = TR("Played");
-            else if (section == 1) heading = TR("Now Playing");
-            else if (section == 2) {
-                snprintf(queued_heading, sizeof(queued_heading), "%s · %d", TR("In queue"), pending);
-                heading = queued_heading;
-            } else heading = TR("Continue Playing");
-            lv_obj_t * header = add_wrapped_section_header(queue_list, heading);
-            lv_obj_set_width(header, LIST_ROW_WIDTH);
-            lv_obj_set_style_pad_left(header, GUI_TEXT_INSET, 0);
-            lv_obj_set_style_pad_right(header, GUI_TEXT_INSET, 0);
-            if (section == 1) queue_current_heading = header;
-            previous_section = section;
-        }
+        queue_section_t section = i < current ? QUEUE_PLAYED : i == current ? QUEUE_CURRENT :
+                                  i - current <= pending ? QUEUE_PENDING : QUEUE_CONTINUE;
+        if ((int) section != previous_section) add_queue_heading(section, pending);
+        previous_section = (int) section;
+
         const char * path = gui_player_get_track_path_at(order[i]);
         char title[128], subtitle[256], numbered_title[160];
-        song_row_t song;
-        char stream_title[128], stream_artist[128], stream_album[128];
-        static remote_track_meta_t remote;
-        if (gui_player_get_subsonic_track_identity(order[i], path,
-                                                   stream_title, sizeof(stream_title),
-                                                   stream_artist, sizeof(stream_artist),
-                                                   stream_album, sizeof(stream_album))) {
-            char folder[128];
-            char display_artist[121], display_album[121];
-            /* Keep the established URL-derived fallback for incomplete API
-             * records while using Subsonic's catalog identity when present. */
-            get_display_names(path, title, sizeof(title), folder, sizeof(folder));
-            if (stream_title[0]) snprintf(title, sizeof(title), "%s", stream_title);
-            if (stream_artist[0] || stream_album[0]) {
-                utf8_truncate_safe(display_artist,
-                                   stream_artist[0] ? stream_artist : TR("Unknown artist"),
-                                   sizeof(display_artist));
-                utf8_truncate_safe(display_album,
-                                   stream_album[0] ? stream_album : TR("Unknown album"),
-                                   sizeof(display_album));
-                snprintf(subtitle, sizeof(subtitle), "%s · %s",
-                         display_artist, display_album);
-            } else subtitle[0] = '\0';
-        } else if (remote_track_path_is_remote(path) &&
-                   remote_track_meta_copy_for_path(path, &remote)) {
-            /* Streaming plugins pass the catalog identity with the queue;
-             * the synthetic remote:// key would only show the track id. */
-            if (remote.title[0]) snprintf(title, sizeof(title), "%s", remote.title);
-            else {
-                char folder[128];
-                get_display_names(path, title, sizeof(title), folder, sizeof(folder));
-            }
-            if (remote.artist[0] || remote.album[0]) {
-                char display_artist[121], display_album[121];
-                utf8_truncate_safe(display_artist, remote.artist[0] ? remote.artist : TR("Unknown artist"),
-                                   sizeof(display_artist));
-                utf8_truncate_safe(display_album, remote.album[0] ? remote.album : TR("Unknown album"),
-                                   sizeof(display_album));
-                snprintf(subtitle, sizeof(subtitle), "%s · %s", display_artist, display_album);
-            } else subtitle[0] = '\0';
-        } else if (cue_reference_is(path)) {
-            queue_cue_row(path, &cue_cache, cue_cache_source, title, subtitle);
-        } else if (metadata_db_get_song_by_path(path, &song)) {
-            gui_library_format_song_identity(&song, title, sizeof(title),
-                                              subtitle, sizeof(subtitle));
-        } else {
-            char folder[128];
-            get_display_names(path, title, sizeof(title), folder, sizeof(folder));
-            subtitle[0] = '\0';
-        }
+        queue_track_text(order[i], path, &cue, title, subtitle);
         snprintf(numbered_title, sizeof(numbered_title), "%d. %s", i + 1, title);
-        if (queue_editing && i > current) {
-            /* Keep the destructive target close to 40 px on the compact
-             * V1; retain a little extra hit area without stealing the drag
-             * handle's gesture region. */
-#if defined(BOARD_TEMPOTEC_V1)
-            const int32_t action_slot = BOARD_SCALE_PX(60);
-#else
-            const int32_t action_slot = BOARD_SCALE_PX(44);
-#endif
-            const int32_t action_reserve = BOARD_SCALE_PX(34) + action_slot + BOARD_SCALE_PX(8);
-            lv_obj_t * row = build_music_list_row(queue_list, numbered_title, subtitle, action_reserve);
-            int slot = i - queue_page;
-            queue_rows[slot] = row;
-            /* Drag handle on the left; the labels shift right by its width.
-             * Configured style values are used since new rows have no
-             * computed coordinates yet. */
-            const int32_t handle_width = queue_reorder_handle_width();
-            for (int c = 0; c < 2; c++) {
-                lv_obj_t * label = lv_obj_get_child(row, c);
-                int32_t width = lv_obj_get_style_width(label, 0) - handle_width;
-                if (width < 40) width = 40;
-                lv_obj_set_x(label, lv_obj_get_style_x(label, 0) + handle_width);
-                lv_obj_set_width(label, width);
-                /* Keep the edit-row text static beside the drag handle. */
-                lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-            }
-            lv_obj_add_style(row, &list_row_pressed_style, LV_STATE_USER_1);
-            lv_obj_t * handle = lv_button_create(row);
-            queue_handles[slot] = handle;
-            lv_obj_set_size(handle, handle_width, ui_music_row_height());
-            lv_obj_align(handle, LV_ALIGN_LEFT_MID, 0, 0);
-            lv_obj_add_flag(handle, LV_OBJ_FLAG_PRESS_LOCK);
-            lv_obj_remove_flag(handle, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_EVENT_BUBBLE);
-            lv_obj_add_style(handle, &list_row_pressed_style, LV_STATE_PRESSED);
-            lv_obj_add_style(handle, &list_row_pressed_style, LV_STATE_USER_1);
-            lv_obj_set_style_radius(handle, BOARD_SCALE_PX(8), 0);
-            lv_obj_set_style_bg_opa(handle, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_border_width(handle, 0, 0);
-            lv_obj_set_style_shadow_width(handle, 0, 0);
-            lv_obj_set_style_pad_all(handle, 0, 0);
-            lv_obj_t * grip = lv_image_create(handle);
-            lv_obj_set_size(grip, BOARD_SCALE_PX(32), BOARD_SCALE_PX(32));
-            set_reorder_handle_icon(grip);
-            lv_image_set_inner_align(grip, LV_IMAGE_ALIGN_CONTAIN);
-            lv_obj_center(grip);
-            lv_obj_remove_flag(grip, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_add_event_cb(handle, queue_reorder_handle_cb, LV_EVENT_ALL, (void *) (intptr_t) slot);
-            register_swipe_dead_zone(handle);
-
-            lv_obj_t * button = lv_obj_create(row);
-            lv_obj_set_size(button, action_slot, action_slot);
-            lv_obj_set_ext_click_area(button, BOARD_SCALE_PX(6));
-            lv_obj_set_style_bg_opa(button, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_border_width(button, 0, 0);
-            lv_obj_set_style_pad_all(button, 0, 0);
-            lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_EVENT_BUBBLE);
-            lv_obj_add_flag(button, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_add_style(button, &list_row_pressed_style, LV_STATE_PRESSED);
-
-            lv_obj_t * symbol = lv_label_create(button);
-            lv_label_set_text(symbol, LV_SYMBOL_TRASH);
-            lv_obj_add_style(symbol, &style_theme_text_primary, 0);
-            lv_obj_set_style_text_font(symbol, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
-            lv_obj_center(symbol);
-            lv_obj_remove_flag(symbol, LV_OBJ_FLAG_CLICKABLE);
-
-            lv_obj_align(button, LV_ALIGN_RIGHT_MID, -BOARD_SCALE_PX(34), 0);
-            lv_obj_add_event_cb(button, queue_edit_cb, LV_EVENT_CLICKED, (void *) (intptr_t) i);
-        } else {
-            lv_obj_t * row = build_music_list_row(queue_list, numbered_title, subtitle, 0);
-            if (i == current) {
-                queue_current_row = row;
-                lv_obj_set_style_border_side(row, LV_BORDER_SIDE_LEFT, 0);
-                lv_obj_set_style_border_width(row, 4, 0);
-                lv_obj_set_style_border_color(row, accent_lv_color(), 0);
-            }
-            lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-            char * row_path = lv_strdup(path ? path : "");
-            lv_obj_add_event_cb(row, queue_row_click_cb, LV_EVENT_SHORT_CLICKED, (void *) (intptr_t) i);
-            lv_obj_add_event_cb(row, queue_row_long_press_cb, LV_EVENT_LONG_PRESSED, row_path);
-            lv_obj_add_event_cb(row, queue_row_long_press_cb, LV_EVENT_DELETE, row_path);
-        }
+        if (queue_editing && i > current) add_queue_edit_row(i, numbered_title, subtitle);
+        else add_queue_row(i, i == current, path, numbered_title, subtitle);
     }
-    if (end < count) {
-        lv_obj_t * row = queue_label(TR("Next page"));
-        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_add_event_cb(row, queue_page_cb, LV_EVENT_CLICKED, (void *) (intptr_t) QUEUE_PAGE_SIZE);
-    }
-    cue_sheet_free(&cue_cache);
+    if (end < count) add_queue_page_row(TR("Next page"), QUEUE_PAGE_SIZE);
+    cue_sheet_free(&cue.sheet);
     free(order);
 }
 

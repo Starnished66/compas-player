@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -83,3 +84,4 @@ bool library_scan_cancel_pending(void);
 
 /* Monotonic milliseconds, published by the UI thread during interaction. */
 extern _Atomic uint32_t library_scan_last_ui_activity_ms;
+extern char g_scan_last_path[PATH_MAX];

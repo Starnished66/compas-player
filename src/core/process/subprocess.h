@@ -6,16 +6,10 @@
 #include <stddef.h>
 #include <sys/types.h>
 
-/* Runs argv[0] with the given arguments directly via posix_spawnp -- no
- * shell is ever involved, so arguments containing shell metacharacters
- * (as a user-typed Wi-Fi SSID/password legitimately might) can never be
- * misinterpreted or escape into command injection, unlike building a
- * string and handing it to popen()/system(). argv must be NULL-terminated.
- * Captures combined stdout (stderr is discarded) into out_buf, always
- * NUL-terminated; out_buf/out_buf_size may be NULL/0 to just run the
- * command and wait for it to exit. Returns true if the process could be
- * started and ran to completion (regardless of its exit code -- callers
- * that care should parse out_buf). */
+/* Runs NULL-terminated argv directly via posix_spawnp (no shell, preventing
+ * command injection). Captures NUL-terminated stdout into out_buf (stderr
+ * discarded; pass NULL/0 to ignore output). Returns true if the process
+ * started and completed, regardless of exit code. */
 bool subprocess_run(char * const argv[], char * out_buf, size_t out_buf_size);
 
 /* Like subprocess_run(), but the child is niced down before exec. For
@@ -75,16 +69,10 @@ bool subprocess_spawn_daemon(char * const argv[]);
  * this behaves exactly like subprocess_spawn_daemon(). */
 bool subprocess_spawn_daemon_logged(char * const argv[], const char * log_path);
 
-/* For a long-running child whose stdout the caller wants to read
- * continuously as it's produced (e.g. `bluealsactl monitor`, which streams
- * D-Bus property-change lines indefinitely rather than exiting) -- unlike
- * subprocess_run(), doesn't buffer/wait for anything itself. A single fork
- * (not the daemonizing double-fork subprocess_spawn_daemon() uses), so the
- * child stays this process's direct child and *out_pid remains valid for
- * subprocess_terminate() later. stdin/stderr go to /dev/null; *out_read_fd
- * is the readable end of the child's stdout pipe (caller must close() it,
- * normally right after subprocess_terminate()). Returns false (nothing to
- * clean up) if the fork/pipe setup itself failed. */
+/* Spawns a direct (single-fork) long-running child with stdin/stderr on
+ * /dev/null and returns its PID and readable stdout pipe fd. Caller must stop
+ * with subprocess_terminate(*out_pid) and close(*out_read_fd). Returns false
+ * (nothing to clean up) if fork or pipe setup fails. */
 bool subprocess_popen(char * const argv[], pid_t * out_pid, int * out_read_fd);
 
 /* Mirror of subprocess_popen(), but the pipe runs the other direction: the

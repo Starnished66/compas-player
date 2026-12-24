@@ -41,17 +41,10 @@ bool usb_mode_control_storage_write_begin(void);
 void usb_mode_control_storage_write_end(void);
 bool usb_mode_control_storage_write_active(void);
 
-/* Inspects live configfs/sysfs gadget state to determine which mode is
- * ACTUALLY active right now, independent of whatever was last persisted to
- * settings -- current_settings.usb_mode is just a UI hint for which row to
- * pre-select (see settings.h's own comment: it deliberately isn't
- * re-applied to hardware on startup), so it can silently drift from
- * reality (a fresh boot, a switch made outside this app, or the corruption
- * usb_mode_control_apply() now defends against). Returns true and sets
- * *out_mode only when a gadget is unambiguously bound with its expected
- * function linked; returns false (leaving *out_mode untouched) if nothing
- * is clearly active, so callers can fall back to the persisted preference
- * rather than guessing. */
+/* Reads live configfs/sysfs gadget state rather than persisted settings
+ * (which can drift across boots or external switches). Sets *out_mode and
+ * returns true only when a gadget is unambiguously bound with its expected
+ * function; otherwise returns false leaving *out_mode untouched. */
 bool usb_mode_control_detect_current(usb_mode_t * out_mode);
 
 /* Read-only host-enumeration check: true only for a live Storage gadget whose

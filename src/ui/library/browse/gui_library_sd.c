@@ -322,24 +322,9 @@ static void sd_hotplug_unmounted(bool stale_mount, bool forced_removal, bool rep
         return;
     }
 
-    /* Card is physically there (the whole-disk node exists) but still
-     * won't mount after repeated retries. mount_sd_card_if_needed()
-     * (main.c) already tries every supported filesystem type against
-     * both the first-partition node and, as a fallback, the whole-disk
-     * node itself (covering a "superfloppy" card with no partition
-     * table/MBR at all) -- so reaching here means either the partition
-     * exists but holds something none of those attempts could mount
-     * (corruption, or a filesystem this platform genuinely doesn't
-     * support), or the raw disk itself does too. Both need the same fix
-     * -- reformat -- so this doesn't try to tell them apart. Debounced
-     * (SD_MOUNT_FAIL_STREAK_THRESHOLD
-     * consecutive failed polls, SD_CARD_MOUNT_POLL_SECONDS apart) so
-     * the kernel's own brief card-enumeration window right after
-     * physical insertion -- where the node legitimately isn't there
-     * *yet* -- doesn't fire a false alarm; not re-shown on every poll
-     * once shown once (sd_mount_fail_notified), so the user isn't
-     * nagged again until the card actually changes (removed, or a
-     * format attempt runs -- both reset it below/in poll_sd_format()). */
+    /* Base block device exists but mount failed (corrupt or unsupported FS).
+     * Debounced across polls to ignore post-insertion enumeration delay, and
+     * notified once per card until removal or a format attempt resets the flag. */
     if (sd_card_base_device_present()) {
         mount_fail_streak++;
         if (mount_fail_streak >= SD_MOUNT_FAIL_STREAK_THRESHOLD && !sd_mount_fail_notified && !sd_format_active) {
@@ -531,27 +516,9 @@ void poll_sd_card_hotplug(void) {
 }
 #endif
 
-/* Actual "Format SD Card" sequence -- runs on a background thread (see
- * start_sd_format()/poll_sd_format() below), since fdisk/mkdosfs can take
- * real time on a slow card and this must never block the UI thread.
- *
- * UNVERIFIED ON REAL HARDWARE. Every command here was chosen from static
- * analysis of the real firmware's own busybox binary (`strings` confirmed
- * mkdosfs/fdisk/dd/umount/partprobe are all compiled-in applets, including
- * fdisk's own interactive prompt text, proving a standard util-linux-style
- * command menu), not from an actual run -- this is a MIPS binary and can't
- * be executed on the dev host, and no live device was available while this
- * was written. Test with a spare/non-critical card before trusting it with
- * a card that matters.
- *
- * Sequence: best-effort unmount, zero the first sector (so fdisk always
- * sees a blank disk regardless of whatever partition table, or lack of
- * one, the card came in with -- avoids needing to conditionally script
- * fdisk's own delete-partition flow for "already has a stale/foreign
- * table"), script fdisk to create one primary partition spanning the whole
- * disk typed W95 FAT32 (LBA), partprobe to force the kernel to notice the
- * new partition, wait for its device node to appear, mkdosfs it, then hand
- * off to the normal mount path and confirm it actually mounted. */
+/* Background SD format worker (unverified on real hardware; test with a spare
+ * card). Unmounts, zeros sector 0 so fdisk always sees a blank table, creates
+ * one FAT32 LBA partition, runs partprobe and mkdosfs, then mounts it. */
 #ifndef HOST_BUILD
 static bool sd_format_card_worker(void) {
     char * umount_argv[] = { (char *) "umount", (char *) "-l", (char *) MUSIC_ROOT_DIR, NULL };

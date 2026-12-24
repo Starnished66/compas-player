@@ -5,34 +5,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Online firmware update from the latest supported release on GitHub.
- *
- * Check: reads GitHub's authoritative /releases/latest object. That object
- * must be a published, non-prerelease v<major>.<minor>[.<patch>] or
- * weekly-beta-YYYY-MM-DD release (never
- * the staging-image-base release, which holds the unmodified base image),
- * and must carry this board's image (r1.upt, r3proii.upt or r3ii_2025.upt)
- * and SHA256SUMS. Missing or unsuitable assets fail closed; older releases
- * are never considered as a fallback.
- *
- * Download: fetches SHA256SUMS, then streams the image into
- * SD/.compas/ota/, checks its size, SHA-256 and firmware package structure,
- * and only then moves it to the SD card root under its release name,
- * replacing an older copy of the same name. Nothing unverified ever
- * reaches the root, where the recovery image looks.
- *
- * A verified download leaves a record (asset, size, SHA-256, release tag) in
- * SD/.compas/ota/pending, on the same card, so it can be installed later.
- *
- * Install (a worker): re-checks that the record still describes GitHub's
- * latest release and re-hashes the image at the root against that record,
- * then uses the shared recovery preparation. That preparation moves any
- * other root *.upt aside (renamed *.upt.parked, with numbered names on
- * collisions) before recovery and reboots via
- * firmware_update_enter_ota_recovery_for_path().
- *
- * The check and download run on a worker thread; the UI polls
- * firmware_ota_get_status(). No function here touches LVGL. */
+/* Online OTA updates from GitHub's /releases/latest (published v* or weekly-beta
+ * releases with this board's *.upt and SHA256SUMS; fails closed, no fallback).
+ * Downloads into SD/.compas/ota/, verifies size, SHA-256, and package format,
+ * then moves to SD root and writes SD/.compas/ota/pending. Install re-checks
+ * latest/hash, parks other root *.upt files as *.upt.parked, and enters recovery.
+ * Runs on worker threads; UI polls firmware_ota_get_status() (no LVGL calls). */
 
 typedef enum {
     FIRMWARE_OTA_IDLE,

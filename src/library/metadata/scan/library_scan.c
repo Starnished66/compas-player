@@ -717,16 +717,9 @@ static bool scan_spool_songs(FILE * spool, int root_fd, int count, bool force, b
             break;
         }
         uint64_t file_started_ms = db_logging ? db_log_now_ms() : 0;
-        /* No rss_kb here -- see db_log_rss_kb()'s own comment; RSS is
-         * only worth the /proc read at phase boundaries, progress
-         * intervals, slow files, and failures, not on every song. Plain
-         * buffered logging, no per-file flush -- crash forensics for the
-         * parent are already covered by g_scan_last_path (set inside
-         * scan_one_song_into_db() itself, see its own comment) plus
-         * main.c's crash handler, which fsyncs reload_diag.log; the
-         * actual metadata parse also runs in an isolated child process
-         * (metadata_read_isolated()), so a malformed file yields
-         * SCAN_SONG_FAILED below rather than crashing this process. */
+        /* Omit per-file /proc RSS reads and flushes: crash forensics use
+         * g_scan_last_path plus the crash handler's fsync, and tag parsing runs
+         * in an isolated child process (metadata_read_isolated()). */
         if (db_logging) DB_LOG("DB_FILE", "file_begin index=%d total=%d path=%s", *done, count, path);
         bool tags_changed = false, identity_changed = false, inserted = false;
         scan_song_result_t result = scan_one_song_into_db(actual_path, path, force,

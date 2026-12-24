@@ -10,16 +10,12 @@
 /* Check SD write access before the setup batch or its following scan. */
 bool plugin_store_storage_writable(char * error, size_t error_size);
 
-/* GitHub plugin catalog and SD-card installer. The catalog comes from
- * Starnished66/compas-plugins' latest release index over verified HTTPS;
- * assets come from that release tag and are checked against their declared
- * size and SHA-256 before installation.
- * The installed record is SD/.plugins/.store_installed, with P <id> <version>
- * lines followed by F<TAB><dest><TAB><sha256><TAB><keep:0|1> lines. Paths
- * cannot contain tabs or newlines, so the fields need no escaping. Replacing
- * a local file requires a confirmation result; callers retry with force=true.
- * Network requests and card I/O run on detached workers. UI calls only copy
- * status, result rows, or index metadata while holding the store mutex. */
+/* GitHub plugin catalog (Starnished66/compas-plugins latest release over
+ * verified HTTPS); assets are size- and SHA-256-verified before install.
+ * Record SD/.plugins/.store_installed uses `P <id> <ver>` and tab-separated
+ * `F\t<dest>\t<sha256>\t<keep:0|1>` lines (no tabs/newlines in paths).
+ * Overwriting local files returns NEEDS_CONFIRM (retry with force=true).
+ * Network/SD I/O runs on detached workers; UI reads under the store mutex. */
 typedef enum {
     PLUGIN_STORE_IDLE,
     PLUGIN_STORE_REFRESHING,

@@ -36,8 +36,6 @@ static int nav_depth = 0;
 #include <stdlib.h>
 #include <string.h>
 
-extern player_settings_t current_settings;
-
 /* A callback can chain through an intermediate screen and push another
  * text-entry prompt before the old text-entry slot is removed. Cancel only
  * when the shared text-entry screen no longer exists anywhere in the stack. */
@@ -49,21 +47,6 @@ static void cancel_text_input_if_unstacked(lv_obj_t * removed_screen) {
     gui_text_input_cancel_if_removed(removed_screen);
 }
 
-extern lv_obj_t * gui_shell_get_home_screen();
-
-extern lv_obj_t * gui_library_get_music_screen();
-extern lv_obj_t * stream_media_screen;
-extern lv_obj_t * gui_network_get_wireless_screen();
-extern lv_obj_t * gui_shell_get_dac_home_screen();
-extern lv_obj_t * gui_player_get_screen();
-extern lv_obj_t * gui_settings_get_about_screen();
-extern lv_obj_t * gui_settings_get_screen();
-extern lv_obj_t * gui_settings_get_system_screen();
-
-extern void sync_player_topbar_visibility(lv_obj_t * screen);
-extern void open_quick_drawer(void);
-extern void close_quick_drawer(void);
-extern bool point_in_swipe_dead_zone(lv_point_t p);
 extern bool active_press_is_over_drag_adjust_widget(void);
 
 
@@ -1048,33 +1031,115 @@ void slide_transition_cancel(slide_transition_ctx_t ** pctx) {
 }
 
 
-/* Shared setup for both screen_transition_slide_ex()'s own fixed-duration
- * path and the interactive (finger-driven) player-swipe further down
- * (poll_quick_drawer_drag()'s player_swipe_* state) -- snapshotting
- * from_scr/to_scr and building the two-image overlay is identical either
- * way; only how the resulting ctx gets ANIMATED afterward differs (one
- * fixed lv_anim_t vs. driven directly from live touch position, then a
- * short commit/cancel settle animation). Returns NULL if to_scr is
- * already active, a transition is already in flight, or a snapshot
- * failed (OOM) -- the caller should fall back to an instant
- * lv_screen_load(to_scr) in every one of those cases (screen_transition_slide_ex()
- * does; the interactive path just abandons the gesture and lets it fall
- * through as whatever else it might have been, since there's no
- * "genuinely already there" case to fall back to for a still-in-progress
- * drag). ctx->commit defaults to true, matching every existing caller
- * (only the interactive path ever sets it false, on a cancelled drag).
- *
- * Both transition sources are always OWNED, independent copies now
- * Both transition sources are always owned, independent copies
- * (never live aliases of framebuffer memory, nor direct references to a cache
- * buffer): (1) a live-aliased outgoing frame could bleed through live
- * redraws happening on from_scr during a drag; (2) when direct-framebuffer
- * compositing is active, the physical pages ping-pong every frame, which
- * would create an overlapping read/write hazard with an aliased source. */
+/* The ready-made frame for to_scr, if one is cached. *source names it in traces. */
+static lv_draw_buf_t * cached_transition_base(lv_obj_t * to_scr, unsigned * source) {
+    UI_TRACE_SPAN_BEGIN(perf_lookup);
+    lv_draw_buf_t * base = get_static_snapshot(to_scr);
+    UI_TRACE_SPAN_END(UI_TRACE_SPAN_STATIC_LOOKUP, perf_lookup);
+    if (base) {
+        *source = 1;
+    } else if (to_scr == gui_player_get_screen() && player_transition_cache_buf) {
+        base = player_transition_cache_buf;
+        *source = 2;
+    } else if (to_scr == back_target_cache_screen && back_target_cache_buf) {
+        base = back_target_cache_buf;
+        *source = 4;
+    }
+    return base;
+}
+
+/* The complete incoming frame: screen content plus persistent bars. A cached
+ * base is copied, because the cache can be rebuilt during the slide. */
+static lv_draw_buf_t * capture_incoming_frame(lv_obj_t * to_scr, unsigned * cache_source) {
+    lv_draw_buf_t * cached_base = cached_transition_base(to_scr, cache_source);
+#ifdef UI_PERF_TRACE
+    DB_LOG("MEM", "transition to-frame source=%s",
+           !cached_base ? "fresh-render" : to_scr == gui_player_get_screen() ? "player-cache" :
+           to_scr == back_target_cache_screen ? "back-target" : "home-cache");
+#endif
+    if (!cached_base) return build_flattened_transition_frame(to_scr);
+    UI_TRACE_SPAN_BEGIN(perf_dup);
+    lv_draw_buf_t * frame = lv_draw_buf_dup(cached_base);
+    UI_TRACE_SPAN_END(UI_TRACE_SPAN_TARGET_DUP, perf_dup);
+    if (frame) blend_persistent_bars(frame, to_scr);
+    return frame;
+}
+
+#if LV_USE_LINUX_FBDEV
+/* A copy of the framebuffer page on screen now; NULL when the driver has none to offer. */
+static lv_draw_buf_t * capture_scanout_page(lv_display_t * disp) {
+    if (lv_display_get_rotation(disp) != LV_DISPLAY_ROTATION_0) return NULL;
+    const void * page = lv_linux_fbdev_get_active_page(disp);
+    uint32_t stride = lv_linux_fbdev_get_stride(disp);
+    if (!page || stride == 0) return NULL;
+    uint32_t height = (uint32_t) lv_display_get_vertical_resolution(disp);
+    lv_draw_buf_t desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    desc.header.cf = LV_COLOR_FORMAT_RGB565;
+    desc.header.w = (uint32_t) lv_display_get_horizontal_resolution(disp);
+    desc.header.h = height;
+    desc.header.stride = stride;
+    desc.data = (uint8_t *) page; /* only read, by the copy below */
+    desc.data_size = stride * height;
+    return lv_draw_buf_dup(&desc);
+}
+#endif
+
+/* A copy of what is on screen now. */
+static lv_draw_buf_t * capture_outgoing_frame(lv_display_t * disp, lv_obj_t * from_scr) {
+#if LV_USE_LINUX_FBDEV
+    lv_draw_buf_t * page = capture_scanout_page(disp);
+    if (page) return page;
+#endif
+    lv_draw_buf_t * active_buf = lv_display_get_buf_active(disp);
+    return active_buf ? lv_draw_buf_dup(active_buf) : lv_snapshot_take(from_scr, LV_COLOR_FORMAT_RGB565);
+}
+
+/* Fallback without the compositor: two LVGL images slide on the top layer. */
+static void build_transition_overlay(slide_transition_ctx_t * ctx) {
+    /* The frames already contain the persistent bands: hide the live ones so
+     * they are not drawn twice. */
+    ctx->fallback_bands_suppressed = true;
+    lv_obj_t * home_band = gui_shell_get_home_indicator_band();
+    lv_obj_t * status_band = gui_shell_get_status_bar_band();
+    if (home_band) {
+        ctx->home_indicator_was_hidden = lv_obj_has_flag(home_band, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(home_band, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (status_band) lv_obj_add_flag(status_band, LV_OBJ_FLAG_HIDDEN);
+
+    ctx->overlay = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(ctx->overlay);
+    lv_obj_set_size(ctx->overlay, lv_pct(100), lv_pct(100));
+    lv_obj_set_pos(ctx->overlay, 0, 0);
+    lv_obj_clear_flag(ctx->overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(ctx->overlay, LV_OBJ_FLAG_CLICKABLE); /* swallow touches while the slide is in flight */
+    lv_obj_move_to_index(ctx->overlay, 0); /* below popups such as the volume one */
+
+    ctx->img_from = lv_image_create(ctx->overlay);
+    lv_image_set_src(ctx->img_from, ctx->buf_from);
+    lv_obj_set_pos(ctx->img_from, 0, 0);
+
+    /* In a reveal the destination stays put and is uncovered, so the outgoing
+     * image has to be on top. */
+    ctx->img_to = lv_image_create(ctx->overlay);
+    lv_image_set_src(ctx->img_to, ctx->buf_to);
+    lv_obj_set_pos(ctx->img_to, ctx->reveal || ctx->vertical ? 0 : ctx->to_offset,
+                                ctx->reveal || !ctx->vertical ? 0 : ctx->to_offset);
+    if (ctx->reveal) lv_obj_move_foreground(ctx->img_from);
+}
+
 slide_transition_ctx_t * begin_slide_transition(lv_obj_t * to_scr, bool forward) {
     return begin_slide_transition_ex(to_scr, forward, false, false);
 }
 
+/* Captures both screens and hands them to the compositor, or to LVGL images
+ * when it declines. The caller animates the result. NULL when to_scr is
+ * already active, a slide is running or memory ran out: load the screen
+ * directly, or drop the gesture. ctx->commit starts true; only a cancelled
+ * drag clears it. Both frames are owned copies, never aliases of the
+ * framebuffer or a cache, which keep changing during the slide. */
 slide_transition_ctx_t * begin_slide_transition_ex(lv_obj_t * to_scr, bool forward, bool vertical, bool reveal) {
 #ifdef UI_PERF_TRACE
     uint64_t perf_begin_us = ui_perf_now_us();
@@ -1086,30 +1151,8 @@ slide_transition_ctx_t * begin_slide_transition_ex(lv_obj_t * to_scr, bool forwa
     if (from_scr == to_scr || slide_transition_active) return NULL;
 
     lv_display_t * disp = lv_display_get_default();
-    int32_t w = lv_display_get_horizontal_resolution(disp);
-    int32_t h = lv_display_get_vertical_resolution(disp);
-
-    /* Real bug caught in review: disabling invalidation below only stops
-     * NEW invalidations -- it does nothing about an area some OTHER timer
-     * already queued dirty before this tick's own gesture/nav timer ran
-     * (LVGL's timer list is LIFO -- lv_timer_create() inserts at the head
-     * and lv_timer_handler() walks head-first, so a more-recently-created
-     * timer like this module's own gesture polling can run BEFORE the
-     * display's own refresh timer in the very same tick, not after, the
-     * opposite of what an earlier version of this comment assumed).
-     * DIRECT-mode rendering (this driver's LV_LINUX_FBDEV_RENDER_MODE)
-     * draws straight into a physical framebuffer page, so if that stale
-     * queued area is left to render once invalidation is re-enabled or the
-     * compositor takes over, it can stomp physical pixels the compositor
-     * is actively managing -- the fbdev driver's external-composition guard
-     * only suppresses the subsequent PAN, not the render that already
-     * happened. A synchronous drain here, before this function's OWN
-     * snapshot-prep work below has dirtied anything itself, flushes
-     * whatever a truly external timer left queued -- unlike the drain this
-     * replaced (removed for being 12-20ms on real hardware), this one runs
-     * before any self-inflicted dirtying exists, so the common case (no
-     * unrelated timer mid-flight) is cheap; only a genuinely-external
-     * pending redraw costs anything here. */
+    /* Draw what other timers already queued. Left for later, it would land on
+     * the framebuffer while the compositor is writing to it. */
 #ifdef UI_PERF_TRACE
     ui_frame_trace_event(UI_FRAME_TRACE_EVENT_DRAIN_BEGIN, 0, 0);
 #endif
@@ -1128,36 +1171,9 @@ slide_transition_ctx_t * begin_slide_transition_ex(lv_obj_t * to_scr, bool forwa
 #endif
         return NULL;
     }
-    /* Nothing this function's own snapshot-prep code does (hiding the
-     * dismiss button, toggling the status bar / home indicator bands,
-     * restyling via gui_shell_set_status_bar_screen_context()) should be
-     * allowed to reach the physical screen while we're about to capture it
-     * as a frozen 'from' snapshot -- lv_display_enable_invalidation(false)
-     * makes those self-inflicted invalidations a silent no-op. Deliberately
-     * narrow: re-enabled immediately below, right after buf_from is
-     * captured, NOT held disabled for the rest of the transition -- the
-     * LVGL-overlay fallback further down (when the compositor declines)
-     * creates real lv_obj_t/
-     * lv_image_t children and drives them via lv_obj_set_x/set_y for the
-     * whole gesture, which only ever reaches the screen through LVGL's
-     * normal invalidate-then-redraw pipeline -- leaving invalidation
-     * disabled through that branch would make every one of those calls a
-     * silent no-op (_lv_inv_area()/lv_obj_invalidate_area() both bail
-     * immediately when disabled), so the fallback would never actually
-     * draw a moving frame at all. transition_compositor_begin() below
-     * re-disables invalidation itself, on its own separate, already-correct
-     * disable/enable pairing, for the entirely different reason of keeping
-     * LVGL's normal pipeline off the physical framebuffer while it writes
-     * to it directly -- that pairing is untouched by this one.
-     * Capturing the currently-active scanned-out page is already correct
-     * and up to date without any of that: the lv_refr_now() call above,
-     * before any of this function's own work, already flushed whatever a
-     * genuinely external timer left queued dirty -- do NOT assume LVGL's
-     * own display-refresh timer happens to run before this one in a given
-     * tick just because it was created first; lv_timer_create() inserts at
-     * the list head and lv_timer_handler() walks head-first, so a more-
-     * recently-created timer (this module's own gesture polling included)
-     * can run BEFORE it in the very same tick, not after. */
+    /* Preparing the incoming frame restyles the shared bars; that must not
+     * reach the screen before it is copied. Only for the captures: the
+     * overlay fallback needs invalidation to draw at all. */
     lv_display_enable_invalidation(disp, false);
     ctx->commit = true;
     ctx->buf_from_owned = true;
@@ -1165,96 +1181,24 @@ slide_transition_ctx_t * begin_slide_transition_ex(lv_obj_t * to_scr, bool forwa
     ctx->fallback_bands_suppressed = false;
     ctx->home_indicator_was_hidden = true;
 
-    /* Incoming source prepared first, before capturing the outgoing physical
-     * page. Produces a complete flattened frame (screen content plus persistent
-     * bars). Cached bases (static screens or player cache) are duplicated rather
-     * than referenced directly to prevent use-after-free if the cache is
-     * rebuilt asynchronously, while persistent bars are blended fresh. */
-    lv_draw_buf_t * buf_to;
-#ifdef UI_PERF_TRACE
-    unsigned perf_cache_source = 0;
-#endif
-    UI_TRACE_SPAN_BEGIN(perf_lookup);
-    lv_draw_buf_t * cached_base = get_static_snapshot(to_scr);
-    UI_TRACE_SPAN_END(UI_TRACE_SPAN_STATIC_LOOKUP, perf_lookup);
-#ifdef UI_PERF_TRACE
-    if (cached_base) perf_cache_source = 1;
-#endif
-    if (!cached_base && to_scr == gui_player_get_screen() && player_transition_cache_buf) {
-        cached_base = player_transition_cache_buf;
-#ifdef UI_PERF_TRACE
-        perf_cache_source = 2;
-#endif
-    }
-    if (!cached_base && to_scr == back_target_cache_screen && back_target_cache_buf) {
-        cached_base = back_target_cache_buf;
-#ifdef UI_PERF_TRACE
-        perf_cache_source = 4;
-#endif
-    }
-#ifdef UI_PERF_TRACE
-    DB_LOG("MEM", "transition to-frame source=%s",
-           !cached_base ? "fresh-render" : to_scr == gui_player_get_screen() ? "player-cache" :
-           to_scr == back_target_cache_screen ? "back-target" : "home-cache");
-#endif
-    if (cached_base) {
-        UI_TRACE_SPAN_BEGIN(perf_dup);
-        buf_to = lv_draw_buf_dup(cached_base);
-        UI_TRACE_SPAN_END(UI_TRACE_SPAN_TARGET_DUP, perf_dup);
-        if (buf_to) blend_persistent_bars(buf_to, to_scr);
-    } else {
-        buf_to = build_flattened_transition_frame(to_scr);
-    }
+    unsigned cache_source = 0;
+    lv_draw_buf_t * buf_to = capture_incoming_frame(to_scr, &cache_source);
 #ifdef UI_PERF_TRACE
     perf_to_done_us = ui_perf_now_us();
     ui_frame_trace_event(UI_FRAME_TRACE_EVENT_CACHE,
-                         perf_cache_source,
+                         cache_source,
                          (uint32_t) (perf_to_done_us - perf_drain_done_us));
 #endif
-
-    /* Outgoing source: an owned copy of the physical scanout page.
-     * Invalidation was disabled above, so snapshot-prep cannot pan us onto
-     * a different page. lv_linux_fbdev_get_active_page() is the
-     * fbdev driver's accessor for the physical half currently being scanned
-     * out; lv_display_get_buf_active() is used as fallback (host/SDL builds,
-     * or if fbdev pan-based double buffering is inactive). */
-    lv_draw_buf_t * buf_from = NULL;
-#if LV_USE_LINUX_FBDEV
-    if (lv_display_get_rotation(disp) == LV_DISPLAY_ROTATION_0) {
-        const void * phys_active = lv_linux_fbdev_get_active_page(disp);
-        uint32_t fb_stride = lv_linux_fbdev_get_stride(disp);
-        if (phys_active && fb_stride != 0) {
-            lv_draw_buf_t phys_desc;
-            memset(&phys_desc, 0, sizeof(phys_desc));
-            phys_desc.header.magic = LV_IMAGE_HEADER_MAGIC;
-            phys_desc.header.cf = LV_COLOR_FORMAT_RGB565;
-            phys_desc.header.w = (uint32_t) w;
-            phys_desc.header.h = (uint32_t) h;
-            phys_desc.header.stride = fb_stride;
-            phys_desc.data = (uint8_t *) phys_active; /* lv_draw_buf_dup() below only reads this -- never written through phys_desc itself */
-            phys_desc.data_size = fb_stride * (uint32_t) h;
-            buf_from = lv_draw_buf_dup(&phys_desc);
-        }
-    }
-#endif
-    if (!buf_from) {
-        lv_draw_buf_t * active_buf = lv_display_get_buf_active(disp);
-        buf_from = active_buf ? lv_draw_buf_dup(active_buf) : lv_snapshot_take(from_scr, LV_COLOR_FORMAT_RGB565);
-    }
+    lv_draw_buf_t * buf_from = capture_outgoing_frame(disp, from_scr);
 #ifdef UI_PERF_TRACE
     perf_from_done_us = ui_perf_now_us();
     ui_frame_trace_event(UI_FRAME_TRACE_EVENT_CACHE, 3,
                          (uint32_t) (perf_from_done_us - perf_to_done_us));
 #endif
-    /* Re-enable now that both snapshots are safely captured -- see the
-     * disable's own comment above for why this window is deliberately
-     * narrow rather than held for the whole transition. */
     lv_display_enable_invalidation(disp, true);
     if (!buf_from || !buf_to) {
-        /* Snapshot failed (e.g. OOM) -- caller falls back to an instant cut
-         * rather than crash or get stuck mid-navigation/mid-drag. */
-        if (buf_from && ctx->buf_from_owned) lv_draw_buf_destroy(buf_from);
-        if (buf_to && ctx->buf_to_owned) lv_draw_buf_destroy(buf_to);
+        if (buf_from) lv_draw_buf_destroy(buf_from);
+        if (buf_to) lv_draw_buf_destroy(buf_to);
         lv_free(ctx);
 #ifdef UI_PERF_TRACE
         ui_frame_trace_event(UI_FRAME_TRACE_EVENT_PREPARE_END, 0, 0);
@@ -1262,76 +1206,26 @@ slide_transition_ctx_t * begin_slide_transition_ex(lv_obj_t * to_scr, bool forwa
         return NULL;
     }
 
-    int32_t to_offset = vertical ? (forward ? h : -h) : (forward ? w : -w);
+    int32_t extent = vertical ? lv_display_get_vertical_resolution(disp)
+                              : lv_display_get_horizontal_resolution(disp);
     ctx->buf_from = buf_from;
     ctx->buf_to = buf_to;
     ctx->from_scr = from_scr;
     ctx->to_scr = to_scr;
-    ctx->to_offset = to_offset;
+    ctx->to_offset = forward ? extent : -extent;
     ctx->vertical = vertical;
     ctx->reveal = reveal;
 
     slide_transition_active = true;
 
-    /* Handoff transition to the direct-framebuffer compositor before
-     * creating LVGL overlay/image objects. Skipping overlay objects when
-     * the compositor takes over avoids queuing initial-draw invalidations
-     * that could flash during compositing. The compositor's fast path
-     * handles either axis, including reveal (destination pinned at (0,0),
-     * source slides over/off it). This keeps vertical Home gestures from
-     * redrawing the live custom player underneath moving image overlays. */
-    if (transition_compositor_begin_ex(buf_from, buf_to, to_offset, vertical, reveal)) {
+    /* Ask the compositor before creating any overlay object: their first draw
+     * would flash under it. */
+    if (transition_compositor_begin_ex(buf_from, buf_to, ctx->to_offset, vertical, reveal)) {
         ctx->overlay = NULL;
         ctx->img_from = NULL;
         ctx->img_to = NULL;
     } else {
-        /* buf_from/buf_to already contain the persistent bands. Hide the
-         * live layer copies for the whole fallback animation so they move
-         * exactly once as part of those flattened frames instead of being
-         * drawn a second time, stationary, above the sliding images. */
-        ctx->fallback_bands_suppressed = true;
-        lv_obj_t * hb_sl = gui_shell_get_home_indicator_band();
-        lv_obj_t * sb_sl = gui_shell_get_status_bar_band();
-        if (hb_sl) {
-            ctx->home_indicator_was_hidden =
-                lv_obj_has_flag(hb_sl, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(hb_sl, LV_OBJ_FLAG_HIDDEN);
-        }
-        if (sb_sl)
-            lv_obj_add_flag(sb_sl, LV_OBJ_FLAG_HIDDEN);
-
-        lv_obj_t * overlay = lv_obj_create(lv_layer_top());
-        lv_obj_remove_style_all(overlay);
-        lv_obj_set_size(overlay, lv_pct(100), lv_pct(100));
-        lv_obj_set_pos(overlay, 0, 0);
-        lv_obj_clear_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(overlay, LV_OBJ_FLAG_CLICKABLE); /* swallow touches while the slide is in flight */
-        /* Keep transient top-layer UI such as the volume popup above the
-         * transition. The persistent bands themselves are hidden above. */
-        lv_obj_move_to_index(overlay, 0);
-
-        lv_obj_t * img_from = lv_image_create(overlay);
-        lv_image_set_src(img_from, buf_from);
-        lv_obj_set_pos(img_from, 0, 0);
-
-        lv_obj_t * img_to = lv_image_create(overlay);
-        lv_image_set_src(img_to, buf_to);
-        /* reveal: destination starts (and stays, see slide_transition_anim_
-         * x_cb()) at (0,0) -- already "in place," uncovered as img_from
-         * slides away over it, rather than sliding in from the offset. */
-        lv_obj_set_pos(img_to, reveal ? 0 : (vertical ? 0 : to_offset),
-                              reveal ? 0 : (vertical ? to_offset : 0));
-        /* img_to is added after img_from, so LVGL draws it on top by
-         * default -- irrelevant for the two-panel slide (the two images
-         * never overlap, always exactly adjacent), but reveal keeps img_to
-         * stationary directly underneath img_from for the whole gesture, so
-         * img_from must stay the top child or Home would show through
-         * immediately instead of being uncovered as it slides away. */
-        if (reveal) lv_obj_move_foreground(img_from);
-
-        ctx->overlay = overlay;
-        ctx->img_from = img_from;
-        ctx->img_to = img_to;
+        build_transition_overlay(ctx);
     }
 #ifdef UI_PERF_TRACE
     uint64_t perf_end_us = ui_perf_now_us();

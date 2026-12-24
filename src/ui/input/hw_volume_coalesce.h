@@ -8,27 +8,11 @@
 extern "C" {
 #endif
 
-/* Shared "drag a volume slider" debounce, extracted from gui_player.c's
- * volume popup (the only caller before this existed) so the quick drawer's
- * own volume slider can reuse the exact same, already-proven behavior
- * instead of a second, simpler, worse copy of it -- that copy called
- * audio_request_volume() directly and untethered on every LV_EVENT_
- * VALUE_CHANGED tick, which is what made it feel sluggish. The real fix is
- * this coalescing: while dragging, only a cheap int is recorded per tick
- * (drag_update()); a 50ms timer (at most 20/s) is what actually reaches
- * audio_request_volume() -- which itself hands off to a process-lifetime
- * worker thread via a single-slot "latest wins" queue (audio_volume.c) -- and the
- * settled value (drag_end()) is applied once, synchronously and
- * authoritatively, via audio_set_volume().
- *
- * One instance per independent slider (the Player screen's popup and the
- * quick drawer's own each get their own -- only one can be mid-drag at a
- * time since this is a single-touch UI, but there's no need to share the
- * instance itself, only this code). Caller owns the struct's storage (no
- * heap allocation); always declare it with an explicit `= { .pending = -1
- * }` initializer, not a bare zero-initialized static, since 0 is a real,
- * valid pending percentage and would otherwise look like "0% pending" on
- * a freshly loaded screen that has never been touched. */
+/* Volume-slider drag debouncer: drag_update() records an int, a 50ms timer
+ * forwards latest value to audio_request_volume() (<=20/s), and drag_end()
+ * applies the final value synchronously via audio_set_volume().
+ * Caller-owned storage (one per slider); initialize with `{ .pending = -1 }`
+ * because 0 is a valid volume percentage. */
 typedef struct {
     int pending;         /* -1 = nothing pending */
     bool drag_active;
@@ -61,21 +45,10 @@ int hw_volume_coalesce_drag_end(hw_volume_coalesce_t * hv, int percent);
  * what actually makes a later authoritative write win. */
 void hw_volume_coalesce_cancel(hw_volume_coalesce_t * hv);
 
-/* For in-process UI reload / screen teardown. If a drag was active
- * (check hv->drag_active) the caller must re-read its own slider's
- * current value and pass it to drag_update() BEFORE calling this --
- * this function cannot do that itself since it does not know which
- * widget owns the drag (this is a deliberate, reviewed limitation, not an
- * oversight: see gui_player_teardown()'s own caller-side re-read for the
- * pattern to copy). Flushes whatever ended up pending as a final,
- * synchronous apply -- audio_set_volume() + refresh_volume_topbar(),
- * exactly like drag_end(), just using hv->pending as the value instead of
- * an explicit argument, matching gui_player_teardown()'s own existing
- * behavior (its volume_hw_apply_final() call already does this same
- * refresh_volume_topbar() even at teardown, since it updates other
- * modules' widgets, not this screen's own) -- then deletes the timer and
- * resets the struct back to its initial state. A no-op (still deletes the
- * timer) when nothing was pending. */
+/* Screen teardown / UI reload cleanup. If hv->drag_active is true, caller
+ * must read its slider and call drag_update() first (this struct has no widget
+ * handle). Synchronously flushes any pending value via audio_set_volume() and
+ * refresh_volume_topbar(), deletes the timer, and resets the struct. */
 void hw_volume_coalesce_teardown(hw_volume_coalesce_t * hv);
 
 #ifdef __cplusplus

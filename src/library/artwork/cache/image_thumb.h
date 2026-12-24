@@ -7,17 +7,10 @@
 
 #include "../coordinator/artwork_coordinator.h"
 
-/* Scales a JPEG, PNG or BMP (the formats cover_decode.c reads) to fit inside
- * max_w x max_h, keeping its aspect ratio (never cropped, never enlarged),
- * and writes it as an LVGL binary image (RGB565, lv_image_header_t followed
- * by the pixels) that lv_image can draw from a file with no further decode.
- * dest_path is replaced atomically (written to dest_path.tmp, then renamed).
- * Decoding goes through the shared artwork coordinator at prio.
- *
- * Returns false and a short reason ("unsupported image", "could not decode
- * image", "could not write image", "cancelled", or "busy" when the decoder
- * or its memory was taken by other artwork and a later try may work) on
- * failure; *reason may be NULL. Nothing is left at dest_path on failure. */
+/* Scales a JPEG, PNG, or BMP to fit within max_w x max_h (preserving aspect ratio, never cropped or enlarged)
+ * through the artwork coordinator at `prio` and atomically writes an LVGL RGB565 binary image (via .tmp + rename).
+ * Returns false on failure, leaves nothing at `dest_path`, and sets optional `*reason` ("unsupported image",
+ * "could not decode image", "could not write image", "cancelled", or "busy" when transient contention occurred). */
 bool image_thumb_write_bin(const uint8_t * data, size_t size, int max_w, int max_h,
                            const char * dest_path, artwork_priority_t prio,
                            artwork_cancel_fn cancel_cb, void * cancel_user,

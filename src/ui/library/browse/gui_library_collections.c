@@ -18,21 +18,8 @@
 #include <sys/stat.h>
 #include <errno.h>
 
-/* ---- Playlists (Music submenu) --
- *
- * Favorites and Most Played (top 20 by play count, see metadata_db's
- * song_play_count table) are resolved fresh from the DB on every tap and
- * shown through show_group_songs() -- the exact same drill-down screen
- * Artists/Albums/Album Artist already use -- rather than a screen of their
- * own. Membership can change between visits (unlike Artists/Albums/Album
- * Artist, fixed at scan time), so these two are recomputed fresh every
- * time their row is tapped rather than cached. show_group_songs() takes an
- * owned copy of the small result set, so the DB-returned path array can be
- * released immediately.
- *
- * User-created .m3u playlists (Player screen's "Add to playlist", or
- * dropped into MUSIC_ROOT_DIR/Playlists by hand) are listed below those
- * from that folder only. ---- */
+/* Playlists (Music submenu): Favorites and Most Played (top 20) are queried fresh on every tap and displayed via
+ * show_group_songs() (which copies the small result set), followed by .m3u files from MUSIC_ROOT_DIR/Playlists. */
 
 /* Resolves each of paths[0..count) to a display title via a single-row DB
  * lookup (metadata_db_get_song_by_path()) -- falls back to the raw

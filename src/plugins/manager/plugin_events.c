@@ -160,17 +160,8 @@ static int l_plugin_queue_remote_list(lua_State * L) {
     if (start < 0) start = 0;
     if (start >= n) start = n - 1;
 
-    /* remote_track_meta_t is a few KB each (mostly its bounded string
-     * fields) -- a fixed PLUGIN_MAX_LIST_ITEMS-sized static array here
-     * would be a ~2MB permanent footprint on this device regardless of how
-     * many tracks a given call actually queues. Sized to n (the real,
-     * already-capped count) instead, and allocated as Lua userdata rather
-     * than malloc()'d: parse_remote_track_table() below can luaL_error()
-     * (longjmp) mid-loop on a malformed entry, and a plain malloc()'d
-     * buffer would leak in that case since nothing downstream of a longjmp
-     * ever runs our own free() -- Lua's GC owns and reclaims userdata
-     * regardless of how the call unwinds, once nothing pushed after it on
-     * the stack (nothing is, here) keeps it live past this function. */
+    /* Allocated per call as Lua userdata sized to `n` instead of a static PLUGIN_MAX_LIST_ITEMS (~2 MiB) buffer
+     * or malloc(): parse_remote_track_table() may longjmp via luaL_error(), and Lua's GC reclaims userdata on unwind. */
     remote_track_meta_t * tracks = (remote_track_meta_t *) lua_newuserdata(L, sizeof(remote_track_meta_t) * (size_t) n);
     for (int i = 0; i < n; i++) {
         lua_rawgeti(L, 1, i + 1);

@@ -6,18 +6,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Registry of Player screen layouts. A layout is anything that can fill an
- * empty screen with a widget tree that follows the named-widget contract in
- * docs/reference/PLAYER_LAYOUTS.md; gui_player.c then wires that tree up by widget
- * name. Three kinds exist:
- *
- *  - BUILTIN_C: the hand-written layout in gui_player.c. Always registered
- *    under PLAYER_LAYOUT_ID_DEFAULT and always the fallback.
- *  - EXPORTED_C: a component exported to C by LVGL's UI Editor ("XML to C"),
- *    compiled in and registered with player_layouts_register_c().
- *  - XML_FILE: an LVGL XML file read at runtime, found by scanning the
- *    layout directories, discovered under `.plugins` (root files and one
- *    bundle directory level), or registered by a plugin for this session. */
+/* Registry of Player screen layouts following docs/reference/PLAYER_LAYOUTS.md (wired by widget name):
+ * BUILTIN_C (default fallback in gui_player.c), EXPORTED_C (compiled LVGL Editor C exports via
+ * player_layouts_register_c()), and XML_FILE (discovered in layout dirs / .plugins or registered per session). */
 
 #define PLAYER_LAYOUT_ID_DEFAULT "default"
 /* Bundled layout a fresh settings file starts with; falls back to Default when the image lacks it. */
@@ -91,18 +82,9 @@ bool player_layouts_register_c_ex(const char * id, const char * display_name, pl
 /* True for an id player_layouts_register_c() / a plugin may use. */
 bool player_layouts_id_is_valid(const char * id);
 
-/* Registers an XML layout at `path` for this session only so it appears in
- * the Settings list, without selecting it (plugin.set_player_layout called
- * from top-level code). `path` must already be a resolved, trusted path.
- * Registering an id again replaces its entry, so a plugin reload does not
- * duplicate it. Returns false when the id or path is unusable.
- * If another discovered id points at the same XML file, a currently selected
- * id remains available across directory rescans.
- *
- * A layout registered while a plugin loads (`from_callback` false) belongs to
- * that plugin: it goes away on plugin reset and is registered again when the
- * plugin reloads. One registered from a plugin callback has no code that would
- * register it again, so it survives plugin resets until the app restarts. */
+/* Registers a resolved, trusted XML `path` for this session in Settings without selecting it (returns false if
+ * unusable; re-registering an id replaces it). Preserves a selected id across rescans when another id shares the file.
+ * `from_callback` false ties ownership to plugin load (dropped on plugin reset); true survives plugin resets until exit. */
 bool player_layouts_session_register_xml(const char * id, const char * display_name, const char * path,
                                          bool from_callback);
 

@@ -21,19 +21,7 @@
 #include "src/drivers/display/fb/lv_linux_fbdev.h"
 #endif
 
-/* local/notes/performance/TRANSITION_PERFORMANCE_PLAN.md Phase 3. Was disabled during the rewrite
- * that fixed the issues found in an earlier design (a leftover LVGL
- * overlay flashing on top of the composited frame, a NULL-pointer crash on
- * swipe release, a stationary top/bottom band that either blanked or
- * visibly flickered, and -- found in the fallback path, not this module,
- * but from the same root cause -- the persistent bars being drawn twice).
- * The rewrite addresses the actual root causes: full-frame sources with no
- * "margin" concept, a real fbdev external-composition handoff that keeps
- * LVGL's own buf_act synchronized, pan-failure-safe bookkeeping, and an
- * owned (never aliased) incoming/outgoing source. Now enabled for on-
- * device diagnostic testing (2026-08-22) -- set back to 1 immediately if
- * real-hardware testing finds anything wrong; the fallback path (this file
- * disabled) is independently confirmed correct on its own. */
+/* Set to 1 to disable direct fbdev transition compositing and use LVGL's fallback overlay path instead. */
 #define COMPOSITOR_DISABLED 0
 
 static bool compositor_active = false;
@@ -421,22 +409,9 @@ bool transition_compositor_frame(int32_t v) {
         int32_t from_x = v;
         int32_t to_x = compositor_reveal ? 0 : (v + compositor_to_offset);
 
-        /* Intersect each source's current on-screen span with the visible
-         * [0, w) screen area -- handles every offset (0, -w/+w, any
-         * intermediate value, and a clamped overshoot past either end)
-         * uniformly, with no separate forward/backward special-casing. In
-         * non-reveal mode, the two spans are always exactly adjacent
-         * (to_offset is always +-w), so together they cover the full
-         * destination row with no gap or overlap. In reveal mode, the
-         * destination span stays fixed across the entire width [0, w), so the
-         * two spans intentionally overlap: writing `to` first and `from` second
-         * ensures the moving outgoing screen correctly covers the stationary
-         * incoming screen on top without being overwritten. In non-reveal mode,
-         * the spans are disjoint, so write order is completely interchangeable.
-         * At v==0, from_start=0/from_end=w and to_start=to_end (nothing) in
-         * non-reveal mode; in reveal mode, from covers the full row over to.
-         * At v==-to_offset, the incoming source is fully revealed -- the exact
-         * boundary invariants TARGET ARCHITECTURE section D calls for. */
+        /* Clamp each source's on-screen x span to [0, w) to handle all offsets and overshoot uniformly.
+         * Non-reveal spans are adjacent and disjoint (to_offset is +-w); in reveal mode they overlap,
+         * so copy `to` first and `from` second so the moving outgoing frame stays on top. */
         int32_t from_start = from_x < 0 ? 0 : from_x;
         int32_t from_end = (from_x + w > w) ? w : from_x + w;
         if (from_end < from_start) from_end = from_start;
@@ -503,20 +478,8 @@ bool transition_compositor_frame(int32_t v) {
     uint64_t perf_compose_end_us = compositor_perf_now_us();
 #endif
 
-    /* Only commit the just-composed page to the screen once every row has
-     * been written. A present failure means the just-composed frame was
-     * never actually shown -- the physical display is now in an unknown
-     * relationship to this module's own from/to sources, and continuing to
-     * composite further frames on top of that could commit GUI-level
-     * navigation state (see gui.c's slide_transition_anim_x_cb()) to a
-     * screen the display never actually finished transitioning to. Ending
-     * the session immediately (restoring LVGL invalidation and re-
-     * synchronizing buf_act) and reporting failure to the caller is the
-     * only choice that can't leave the driver/LVGL and GUI-level state
-     * disagreeing about what's on screen -- gui.c's own caller is
-     * responsible for reverting whatever navigation-stack/screen-load
-     * decision it was about to make. Never observed on this hardware in
-     * testing, but treated as a hard stop rather than a dropped frame. */
+    /* Commit the page only after all rows are written. On present failure, end the session immediately to restore
+     * LVGL invalidation/buf_act and return false so the caller aborts the navigation commit instead of diverging from the screen. */
     if (!compositor_present_page(disp)) {
 #ifdef UI_PERF_TRACE
         compositor_perf_present_failures++;

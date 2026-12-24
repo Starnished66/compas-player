@@ -50,16 +50,9 @@ bool find_source_pcm_path(char * out, size_t out_size) {
     return find_source_pcm_path_ex(out, out_size, true);
 }
 
-/* Public wrapper around the same check find_source_pcm_path() above already
- * does for the AVRCP volume-sync feature -- a "/a2dpsrc/sink" PCM only
- * exists in bluealsa's own list once a real audio-capable accessory has
- * actually negotiated the A2DP sink role with this device acting as
- * a2dp-source, which is a stronger signal than bt_control_is_connected()/
- * bt_control_list_paired_states() (those report ANY paired device with an
- * active connection, which could be a non-audio BLE peripheral with no A2DP
- * profile at all). Used for the topbar's "BT headphone connected" icon
- * (gui.c) -- same subprocess cost as everything else here, call off the UI
- * thread. */
+/* Checks for an active "/a2dpsrc/sink" BlueALSA PCM, confirming a real A2DP
+ * audio sink rather than a non-audio BLE connection. Runs a subprocess; call
+ * off the UI thread. */
 bool bt_control_is_a2dp_source_connected(void) {
     char path[256];
     return find_source_pcm_path(path, sizeof(path));
@@ -324,17 +317,9 @@ static int a2dp_caps_rates(const uint8_t * caps, size_t len, const char * codec,
     return count;
 }
 
-/* Re-establishes the accessory's link so a new transport rate takes effect.
- *
- * The rate is fixed when the A2DP configuration is negotiated, and these
- * accessories refuse to renegotiate a live transport: SelectCodec on a
- * connected PCM returns EIO and takes the link down with it (measured on a
- * real headset, in both clamped and unclamped daemons). Cycling the device
- * link is therefore the only thing that actually applies a rate change --
- * but only the link needs cycling, not the radio, so this does it instead
- * of asking the user to turn Bluetooth off and on.
- *
- * Blocks for several seconds. Callers must run it off the UI thread. */
+/* Applies a new transport rate, cycling the accessory link if live SelectCodec
+ * fails (many headsets return EIO and drop the link on live renegotiation).
+ * Blocks for several seconds; call off the UI thread. */
 bool bt_control_reconnect_for_rate_change(unsigned int want) {
     char mac[18];
     if (!bt_control_get_connected_device_mac(mac, sizeof(mac))) return false;
@@ -491,24 +476,9 @@ int bt_control_get_available_rates(unsigned int * out, int max_count) {
     return 0;
 }
 
-/* Writes an ALSA PCM definition whose plug slave is pinned to the rate the
- * A2DP transport already negotiated, and reports the PCM name to open.
- *
- * Opening the BlueALSA PCM at the track's own rate instead is destructive:
- * on a mismatch the plugin calls SelectCodec, and in BlueALSA 5 that is a
- * transport recreation, not a reconfiguration ("A2DP codec selection is in
- * fact a transport recreation", ba-transport.c), so the accessory drops --
- * and the call fails outright on devices that refuse the new configuration.
- * Pinning the slave rate makes ALSA convert the track instead, which is what
- * PipeWire, PulseAudio and Android all do with an A2DP transport.
- *
- * The definition names the accessory explicitly rather than relying on
- * BlueALSA's "most recently connected" default, so it cannot follow a
- * different device than the one just queried. Written atomically: a
- * half-written file in HOME would break every ALSA open, not just this one.
- *
- * Returns false when the transport cannot be read, leaving the caller to
- * open bt_control_get_playback_pcm() directly as before. */
+/* Atomically writes an ALSA plug PCM naming the connected MAC and pinned to
+ * its negotiated A2DP rate (mismatched opens trigger BlueALSA SelectCodec
+ * transport recreation and drop the link). Returns false if unreadable. */
 bool bt_control_prepare_playback_pcm(unsigned int input_rate, char * out, size_t out_size) {
     if (!out || out_size == 0) return false;
 

@@ -118,17 +118,8 @@ size_t artwork_estimate_decode_bytes(artwork_format_t fmt, size_t compressed_siz
                                      uint64_t progressive_coeff_bytes,
                                      uint32_t png_native_bpp) {
     if (native_w == 0 || native_h == 0 || target_w == 0 || target_h == 0) return SIZE_MAX;
-    /* PNG_STREAMING is allowed up to MAX_PNG_STREAMING_NATIVE_SIDE (8192),
-     * not the 4096 every other format is capped at -- that decoder's own
-     * peak RAM is bounded by the post-scale output size, not native size
-     * (see the decoder_workspace branch below), so the tighter cap doesn't
-     * apply. This must track cover_decode.c's own MAX_PNG_STREAMING_NATIVE_
-     * SIDE check exactly: a looser check here than the decoder's own would
-     * be harmless (the decoder still rejects it), but a TIGHTER one (as
-     * this used to be, hardcoded at 4096 for every format) turned every
-     * 4097-8192px streaming-eligible PNG into a permanent SIZE_MAX/
-     * LOW_MEMORY reject before ever reaching a decoder that was built to
-     * handle exactly that range. */
+    /* PNG_STREAMING allows up to MAX_PNG_STREAMING_NATIVE_SIDE because its peak RAM scales with post-scale output, not native size.
+     * Keep this limit aligned with cover_decode.c so valid streaming PNGs are not rejected here. */
     size_t max_native = (fmt == ARTWORK_FORMAT_PNG_STREAMING) ? MAX_PNG_STREAMING_NATIVE_SIDE : 4096;
     if (native_w > max_native || native_h > max_native || target_w > 1024 || target_h > 1024) return SIZE_MAX;
 
@@ -141,61 +132,14 @@ size_t artwork_estimate_decode_bytes(artwork_format_t fmt, size_t compressed_siz
     /* Resized target RGB565 buffer */
     uint64_t target_bytes = (uint64_t) target_w * (uint64_t) target_h * 2ULL;
 
-    /* Decoder internal workspace by format:
-     * - PNG: LodePNG transiently inflates zlib stream and allocates intermediate
-     *   raw scanline buffers with filter bytes (~4 bytes/pixel) + zlib window.
-     * - JPEG: tjpgd streams 8x8 MCU blocks into destination; minimal ~32KB buffer.
-     *   native_w/h for JPEG is the post-scale RGB888 size, not the source pixel size.
-     * - JPEG_PROGRESSIVE / JPEG_LIBJPEG_BASELINE: vendored libjpeg
-     *   decoder-only build -- the latter covers both a baseline file whose
-     *   chroma sampling tjpgd's whitelist rejects, and any other baseline
-     *   file tjpgd itself failed to decode. native_w/h here are ALSO the
-     *   post-scale RGB888 size (same convention as tjpgd JPEG) -- the
-     *   coefficient buffer (the dominant, dimension-dependent cost, scaling
-     *   with the SOF's true native size, not this post-scale size) is
-     *   billed separately via progressive_coeff_bytes below for BOTH
-     *   formats, not just progressive (it is 0 for single-scan
-     *   sequential files, see jpeg_probe_t).
-     * - BMP: uncompressed linear stream; ~16KB overhead. */
+    /* Per-format transient workspace (bytes): LodePNG inflate/unfilter buffers, tjpgd ~32 KiB, libjpeg 128 KiB + coeff buffer, BMP ~16 KiB.
+     * For all JPEG formats, native_w/native_h are post-scale RGB888 dimensions; native-scale coefficient buffers are billed via
+     * progressive_coeff_bytes (0 for single-scan sequential files). */
     uint64_t decoder_workspace = 64ULL * 1024ULL;
     if (fmt == ARTWORK_FORMAT_PNG) {
-        /* Real transient peak, not a flat "4 bytes/pixel" guess: decodeGeneric()
-         * inflates the whole image into a packed "scanlines" buffer (row_bytes
-         * = ceil(w * png_native_bpp / 8), * h total) that stays allocated while
-         * postProcessScanlines() unfilters it into a SEPARATE decoded buffer
-         * (row = max(row_bytes, 4*w)) -- both live at once (pair 1). If the
-         * PNG's native color mode isn't already 8-bit RGB, lodepng_decode()
-         * then allocates a THIRD 4*w*h conversion buffer -- but only AFTER
-         * the scanlines buffer has already been freed, while the decoded one
-         * is still live (pair 2). These two pairs never coexist, so the real
-         * peak is max(pair1, pair2), not their sum -- billing the sum here
-         * (confirmed via host-simulated realistic memory pressure, 2026-09-10:
-         * under a plausible ~12MB MemAvailable during the background
-         * thumbnail warmer, on top of the icc overestimate below, summing
-         * both pairs instead of taking their max was enough on its own to
-         * push even a routine 480x480 or 600x600 cover -- the overwhelming
-         * common case -- over the warmer's admission budget, rejecting
-         * decodable album art outright) was an unnecessary extra ~33-50%
-         * margin on top of an already-conservative per-pair estimate, not a
-         * correctness requirement. A 16-bit RGBA (64bpp) source is exactly
-         * the shape that blew this estimate before (see
-         * patches/lvgl/lvgl_runtime_fixes.patch's PNG hunk): row_bytes there is
-         * 8*w, twice the old flat 4*w assumption -- pair1/pair2 below still
-         * capture that correctly.
-         *
-         * icc_estimate_bytes is deliberately NOT decode_png_rgb888()'s own
-         * COVER_PNG_MAX_ICC_BYTES (1MB) -- that constant is the decoder's
-         * hard safety CAP against a pathological/malicious profile, not a
-         * realistic size to bill on every PNG's admission estimate. Its own
-         * comment already documents real cover-art ICC profiles as "a few KB
-         * to low hundreds of KB"; billing the full 1MB worst-case cap
-         * unconditionally here was needlessly pessimistic for the common
-         * case this estimate actually has to serve. lodepng_inspect() only
-         * reads the IHDR chunk (see its own implementation) and returns
-         * before reaching a later iCCP chunk, so the real per-file size
-         * genuinely isn't cheaply knowable here without a more invasive
-         * pre-scan -- this stays a fixed assumption, just a realistic one
-         * instead of the hard ceiling. */
+        /* LodePNG holds scanlines+decoded (pair1), frees scanlines, then allocates decoded+conversion (pair2); take max since they never coexist.
+         * row_bytes accounts for >32 bpp sources such as 16-bit RGBA (8*w).
+         * ICC uses a fixed 256 KiB estimate (not the 1 MiB decoder safety cap) because lodepng_inspect() stops at IHDR before iCCP. */
         uint32_t bpp = png_native_bpp ? png_native_bpp : 32;
         uint64_t row_bytes = ((uint64_t) native_w * (uint64_t) bpp + 7ULL) / 8ULL;
         uint64_t argb_row_bytes = 4ULL * (uint64_t) native_w;
@@ -207,17 +151,8 @@ size_t artwork_estimate_decode_bytes(artwork_format_t fmt, size_t compressed_siz
         uint64_t peak_pair_bytes = pair1_bytes > pair2_bytes ? pair1_bytes : pair2_bytes;
         decoder_workspace = peak_pair_bytes + icc_estimate_bytes + (128ULL * 1024ULL);
     } else if (fmt == ARTWORK_FORMAT_PNG_STREAMING) {
-        /* Real transient peak for decode_png_streaming() (cover_decode.c):
-         * the concatenated IDAT bytes (a genuinely separate allocation from
-         * the resident compressed file already billed via compressed_size
-         * above, so billed again here), the 32KB tinfl dictionary, two
-         * native-row-width filter-reconstruction buffers, three scaled_w
-         * column accumulators, and the scaled-resolution RGB888 output
-         * buffer itself (native_w/h downscaled by the same 1/2^n
-         * jpeg_scale_for_target() picks for JPEG -- this decoder never
-         * holds a native-resolution RGB888 buffer, only this smaller one,
-         * which is why native_bytes above is zeroed out for this format
-         * instead of being billed at the true native size). */
+        /* decode_png_streaming() peak: separate IDAT copy, 32 KiB tinfl dict, two native filter rows, column accumulators,
+         * and downscaled RGB888 output (no native-resolution RGB888 buffer is allocated, so native_bytes is 0 above). */
         uint32_t bpp_bytes = png_native_bpp ? (png_native_bpp / 8) : 4;
         uint64_t row_bytes = (uint64_t) native_w * (uint64_t) bpp_bytes + 1ULL;
         uint8_t scale = jpeg_scale_for_target((int) native_w, (int) native_h,

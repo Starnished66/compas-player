@@ -77,17 +77,9 @@ static atomic_bool cover_decode_running;
 #ifdef PLAYER_ARTWORK_JOBS_TEST
 cover_file_id_t player_artwork_jobs_test_last_shown;
 #endif
-/* Session-scoped negative cache for load_cached_player_cover()'s slow path:
- * a track with no art anywhere (no sidecar, no embedded picture) or with
- * tags too empty for albumart_store_rgb565()'s artist+album requirement
- * can never produce a persistable cache entry, so without this,
- * gui_library_generate_player_cover()'s full fork+isolated-extract fallback
- * would silently re-run on every single play of that track -- exactly the
- * per-play cost this feature exists to eliminate. Small, bounded, path-hash
- * keyed (FNV-1a, same convention already used for cache filenames
- * elsewhere in this codebase); cleared by an app restart and after every
- * library publication, so a database update or metadata refresh retries
- * art added mid-session without per-play mtime tracking. */
+/* Bounded FNV-1a path-hash negative cache preventing repeated fork+extract
+ * attempts for tracks with no art or missing artist/album tags. Cleared on
+ * restart or when player_cover_negative_epoch bumps after library updates. */
 /* Bumped by any library publication; the decode worker, the table's only
  * user, empties it on seeing a new value so refreshed art is retried. */
 #define PLAYER_COVER_NEGATIVE_CACHE_SIZE 32

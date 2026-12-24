@@ -950,383 +950,290 @@ static void png_stream_pixel_rgb(const uint8_t * pixel, uint8_t color_type, uint
     }
 }
 
-/* Streaming decoder for large (up to MAX_PNG_STREAMING_NATIVE_SIDE) PNGs of a
- * png_streamable() layout -- the one case regular
- * PNG decode (decode_png_rgb888(), lodepng) can't handle within a bounded
- * memory budget, since lodepng always materializes the full native-size
- * image before any scaling. Mirrors decode_jpeg_rgb888()'s own contract
- * exactly (same signature shape, same "decode at the largest 1/2^n that
- * still covers target_w x target_h, output that scaled RGB888 buffer"
- * behavior) so the shared resize_cover_fit() call in
- * cover_decode_to_rgb565_ex() does the final scale-to-target/crop for both
- * decoders identically -- this function does not do any target-shaped
- * cropping of its own. */
+/* What the streaming decoder needs from a PNG's chunks. */
+typedef struct {
+    int width;
+    int height;
+    uint8_t bit_depth;
+    uint8_t color_type;
+    uint64_t idat_size;
+    uint8_t palette[256 * 3]; /* RGB; entries a short PLTE does not cover stay black */
+} png_stream_info_t;
 
+static uint32_t read_be32(const uint8_t * p) {
+    return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) | ((uint32_t) p[2] << 8) | p[3];
+}
+
+/* Checks the chunks and fills *info. The bounds checks subtract from the bytes
+ * left, never add to the untrusted length, which could wrap. A second IHDR is
+ * rejected: admission upstream only saw the first one's size. IEND is required,
+ * so a file cut off between chunks fails here. */
+static bool png_stream_parse(const uint8_t * data, uint32_t size, png_stream_info_t * info) {
+    if (size < 8 + 25 || memcmp(data, "\x89PNG\r\n\x1a\n", 8) != 0) return false;
+    memset(info, 0, sizeof(*info));
+    uint8_t compression = 0, filter = 0, interlace = 0;
+    bool found_ihdr = false, found_plte = false, found_iend = false;
+    uint32_t pos = 8;
+    while (!found_iend && size - pos >= 8) {
+        uint32_t len = read_be32(data + pos);
+        uint32_t remaining = size - pos - 8;
+        if (remaining < 4 || len > remaining - 4) return false;
+        const uint8_t * type = data + pos + 4;
+        const uint8_t * body = data + pos + 8;
+
+        if (memcmp(type, "IHDR", 4) == 0) {
+            if (pos != 8 || len < 13 || !png_chunk_crc_ok(data, pos, len)) return false;
+            info->width = (int) read_be32(body);
+            info->height = (int) read_be32(body + 4);
+            info->bit_depth = body[8];
+            info->color_type = body[9];
+            compression = body[10];
+            filter = body[11];
+            interlace = body[12];
+            found_ihdr = true;
+        } else if (memcmp(type, "IDAT", 4) == 0) {
+            if (!found_ihdr || !png_chunk_crc_ok(data, pos, len)) return false;
+            info->idat_size += len;
+        } else if (memcmp(type, "PLTE", 4) == 0) {
+            if (found_plte || len == 0 || len > sizeof(info->palette) || len % 3 != 0 ||
+                !png_chunk_crc_ok(data, pos, len)) return false;
+            memcpy(info->palette, body, len);
+            found_plte = true;
+        } else if (memcmp(type, "IEND", 4) == 0) {
+            if (!png_chunk_crc_ok(data, pos, len)) return false;
+            found_iend = true;
+        }
+        pos += 12 + len;
+    }
+    return found_ihdr && found_iend && info->idat_size > 0 && compression == 0 && filter == 0 &&
+           png_streamable(info->bit_depth, info->color_type, interlace) &&
+           (info->color_type != 3 || found_plte) &&
+           info->width > 0 && info->height > 0 &&
+           info->width <= MAX_PNG_STREAMING_NATIVE_SIDE && info->height <= MAX_PNG_STREAMING_NATIVE_SIDE;
+}
+
+/* Joins the IDAT chunks of a file png_stream_parse() accepted. */
+static void png_stream_join_idat(const uint8_t * data, uint32_t size, uint8_t * out) {
+    uint32_t pos = 8;
+    while (size - pos >= 8) {
+        uint32_t len = read_be32(data + pos);
+        const uint8_t * type = data + pos + 4;
+        if (memcmp(type, "IEND", 4) == 0) return;
+        if (memcmp(type, "IDAT", 4) == 0) {
+            memcpy(out, data + pos + 8, len);
+            out += len;
+        }
+        pos += 12 + len;
+    }
+}
+
+/* Turns decompressed bytes into rows, and rows into a box-averaged RGB888
+ * image 2^scale times smaller. Native columns and rows left over by the
+ * division are folded into the last output column and row. */
+typedef struct {
+    const png_stream_info_t * info;
+    uint8_t scale;
+    int out_w;
+    int out_h;
+    uint32_t channels;
+    uint32_t sample_bytes;
+    uint32_t pixel_bytes;
+    uint32_t row_bytes; /* filter byte included */
+    uint32_t row_filled;
+    uint8_t * row;
+    uint8_t * prev_row;
+    uint32_t * sum_r;
+    uint32_t * sum_g;
+    uint32_t * sum_b;
+    int y;
+    int out_y;
+    uint32_t rows_summed;
+    uint8_t * out;
+} png_row_scaler_t;
+
+static bool png_scaler_init(png_row_scaler_t * s, const png_stream_info_t * info, uint8_t scale,
+                            int out_w, int out_h, size_t out_bytes) {
+    memset(s, 0, sizeof(*s));
+    s->info = info;
+    s->scale = scale;
+    s->out_w = out_w;
+    s->out_h = out_h;
+    s->sample_bytes = info->bit_depth / 8;
+    s->channels = info->color_type == 6 ? 4U : info->color_type == 2 ? 3U : info->color_type == 4 ? 2U : 1U;
+    s->pixel_bytes = s->channels * s->sample_bytes;
+    s->row_bytes = (uint32_t) info->width * s->pixel_bytes + 1;
+    s->out = malloc(out_bytes);
+    s->row = malloc(s->row_bytes);
+    s->prev_row = calloc(1, s->row_bytes);
+    s->sum_r = calloc((size_t) out_w, sizeof(uint32_t));
+    s->sum_g = calloc((size_t) out_w, sizeof(uint32_t));
+    s->sum_b = calloc((size_t) out_w, sizeof(uint32_t));
+    return s->out && s->row && s->prev_row && s->sum_r && s->sum_g && s->sum_b;
+}
+
+/* Frees the work buffers; the caller owns s->out. */
+static void png_scaler_free(png_row_scaler_t * s) {
+    free(s->row); free(s->prev_row);
+    free(s->sum_r); free(s->sum_g); free(s->sum_b);
+}
+
+/* Undoes the PNG filter in place. */
+static bool png_unfilter_row(uint8_t * row, const uint8_t * prev, uint32_t row_bytes, uint32_t pixel_bytes) {
+    uint8_t filter = row[0];
+    if (filter > 4) return false;
+    for (uint32_t x = 1; x < row_bytes; x++) {
+        uint8_t a = (x > pixel_bytes) ? row[x - pixel_bytes] : 0;
+        uint8_t b = prev[x];
+        uint8_t c = (x > pixel_bytes) ? prev[x - pixel_bytes] : 0;
+
+        if (filter == 1) row[x] = (uint8_t) (row[x] + a);
+        else if (filter == 2) row[x] = (uint8_t) (row[x] + b);
+        else if (filter == 3) row[x] = (uint8_t) (row[x] + (a + b) / 2);
+        else if (filter == 4) row[x] = (uint8_t) (row[x] + paeth_predictor(a, b, c));
+    }
+    return true;
+}
+
+/* Adds one native row to the column sums. The locals keep the compiler from
+ * reloading them after every write to a sum. */
+static void png_scaler_sum_row(png_row_scaler_t * s) {
+    const uint8_t * pixel = s->row + 1;
+    const uint8_t * palette = s->info->palette;
+    const uint8_t color_type = s->info->color_type, scale = s->scale;
+    const uint32_t channels = s->channels, sample_bytes = s->sample_bytes, pixel_bytes = s->pixel_bytes;
+    const int width = s->info->width, out_w = s->out_w;
+    uint32_t * sum_r = s->sum_r, * sum_g = s->sum_g, * sum_b = s->sum_b;
+    for (int x = 0; x < width; x++, pixel += pixel_bytes) {
+        int out_x = x >> scale;
+        if (out_x >= out_w) out_x = out_w - 1;
+        uint32_t r, g, b;
+        png_stream_pixel_rgb(pixel, color_type, channels, sample_bytes, palette, &r, &g, &b);
+        sum_r[out_x] += r;
+        sum_g[out_x] += g;
+        sum_b[out_x] += b;
+    }
+    s->rows_summed++;
+}
+
+/* Writes the averaged output row and starts the next one. */
+static void png_scaler_emit_row(png_row_scaler_t * s) {
+    uint8_t * out = s->out + (size_t) s->out_y * (size_t) s->out_w * 3U;
+    for (int x = 0; x < s->out_w; x++) {
+        uint32_t cols = x == s->out_w - 1 ? (uint32_t) s->info->width - ((uint32_t) x << s->scale)
+                                          : 1U << s->scale;
+        uint32_t pixels = s->rows_summed * cols;
+        if (pixels == 0) pixels = 1;
+        out[x * 3 + 0] = (uint8_t) (s->sum_r[x] / pixels);
+        out[x * 3 + 1] = (uint8_t) (s->sum_g[x] / pixels);
+        out[x * 3 + 2] = (uint8_t) (s->sum_b[x] / pixels);
+        s->sum_r[x] = 0; s->sum_g[x] = 0; s->sum_b[x] = 0;
+    }
+    s->out_y++;
+    s->rows_summed = 0;
+}
+
+static bool png_scaler_done(const png_row_scaler_t * s) {
+    return s->y == s->info->height;
+}
+
+/* Takes the next decompressed bytes. False on a bad filter, or on more bytes
+ * than the image has rows for. */
+static bool png_scaler_feed(png_row_scaler_t * s, const uint8_t * bytes, size_t count) {
+    while (count > 0) {
+        if (png_scaler_done(s)) return false;
+        size_t take = s->row_bytes - s->row_filled;
+        if (take > count) take = count;
+        memcpy(s->row + s->row_filled, bytes, take);
+        s->row_filled += (uint32_t) take;
+        bytes += take;
+        count -= take;
+        if (s->row_filled < s->row_bytes) return true;
+
+        if (!png_unfilter_row(s->row, s->prev_row, s->row_bytes, s->pixel_bytes)) return false;
+        png_scaler_sum_row(s);
+        /* The last output row waits for the last native row, to absorb the remainder. */
+        if (s->y == s->info->height - 1 ||
+            (s->rows_summed == 1U << s->scale && s->out_y < s->out_h - 1)) png_scaler_emit_row(s);
+
+        uint8_t * swap = s->prev_row;
+        s->prev_row = s->row;
+        s->row = swap;
+        s->row_filled = 0;
+        s->y++;
+    }
+    return true;
+}
+
+/* Decompresses the whole stream into the scaler. It runs until tinfl reports
+ * DONE, not just until the rows are full, so a bad checksum or a cut-off end
+ * is still an error. An 8192-pixel image takes real time on the device, so
+ * cancellation is checked on every window. */
+static cover_decode_result_t png_stream_inflate(const uint8_t * idat, uint64_t idat_size, uint8_t * window,
+                                                png_row_scaler_t * scaler,
+                                                artwork_cancel_fn cancel_cb, void * user_data) {
+    tinfl_decompressor decomp;
+    tinfl_init(&decomp);
+    uint64_t in_pos = 0;
+    size_t window_pos = 0;
+    for (;;) {
+        if (!png_scaler_done(scaler) && cancel_cb && cancel_cb(user_data)) return COVER_DECODE_FAIL_CANCELLED;
+        if (png_scaler_done(scaler) && in_pos >= idat_size) return COVER_DECODE_FAIL_UNSUPPORTED;
+        size_t in_bytes = (size_t) (idat_size - in_pos);
+        size_t out_bytes = TINFL_LZ_DICT_SIZE - window_pos;
+        /* All the input is here, so TINFL_FLAG_HAS_MORE_INPUT is never set. */
+        int status = tinfl_decompress(&decomp, idat + in_pos, &in_bytes, window, window + window_pos,
+                                      &out_bytes, TINFL_FLAG_PARSE_ZLIB_HEADER);
+        if (status < 0) return COVER_DECODE_FAIL_UNSUPPORTED;
+        if (in_bytes == 0 && out_bytes == 0 && status != TINFL_STATUS_DONE) return COVER_DECODE_FAIL_UNSUPPORTED;
+        in_pos += in_bytes;
+        if (!png_scaler_feed(scaler, window + window_pos, out_bytes)) return COVER_DECODE_FAIL_UNSUPPORTED;
+        if (status == TINFL_STATUS_DONE)
+            return png_scaler_done(scaler) ? COVER_DECODE_OK : COVER_DECODE_FAIL_UNSUPPORTED;
+        window_pos = (window_pos + out_bytes) % TINFL_LZ_DICT_SIZE;
+    }
+}
+
+/* Decodes large PNGs a row at a time; lodepng would need the whole native
+ * image in memory. Same contract as decode_jpeg_rgb888(): RGB888 at the
+ * largest 1/2^n that still covers the target, cropped later by the caller. */
 static cover_decode_result_t decode_png_streaming(const uint8_t * data, uint32_t size, size_t max_side,
                                                    int target_w, int target_h,
                                                    artwork_cancel_fn cancel_cb, void * user_data,
                                                    uint8_t ** out_buf, int * out_w, int * out_h) {
-    if (size < 8 + 25) return COVER_DECODE_FAIL_UNSUPPORTED;
-    if (memcmp(data, "\x89PNG\r\n\x1a\n", 8) != 0) return COVER_DECODE_FAIL_UNSUPPORTED;
+    png_stream_info_t info;
+    if (!png_stream_parse(data, size, &info)) return COVER_DECODE_FAIL_UNSUPPORTED;
 
-    int native_w = 0, native_h = 0;
-    uint8_t bit_depth = 0, color_type = 0, compression_method = 0, filter_method = 0, interlace_method = 0;
-    uint64_t total_idat_size = 0;
-    bool found_ihdr = false, found_iend = false;
-    /* Palette as RGB triplets; entries a short PLTE does not cover stay black. */
-    uint8_t palette[256 * 3] = { 0 };
-    bool found_plte = false;
-
-    /* Parse chunks. Every bound check below is subtraction-based against the
-     * bytes actually remaining in `data` (never an addition on
-     * attacker-controlled chunk_len) -- see jpeg_probe()'s own comment for
-     * why an addition-based check is unsafe: it can wrap a uint32_t near
-     * UINT32_MAX and silently pass when it shouldn't. Because every accepted
-     * chunk_len is bounded this way and scan_pos only ever advances within
-     * `size`, total_idat_size (the sum of disjoint IDAT chunk_lens, each
-     * part of this same size-byte buffer) can never itself overflow either.
-     *
-     * IHDR is required to be the very first chunk (PNG's own requirement)
-     * and only the first: a second chunk later in the stream that also
-     * claims to be "IHDR" is rejected outright rather than silently
-     * overwriting the dimensions already used for the routing/admission
-     * decision upstream (inspect_png()'s lodepng_inspect() only ever reads
-     * the first chunk) -- otherwise a crafted file could pass admission at
-     * one small, legal size and then decode as though it were a different,
-     * unchecked (and unbounded) size. */
-    uint32_t scan_pos = 8;
-    while (size - scan_pos >= 8) {
-        uint32_t chunk_len = ((uint32_t) data[scan_pos] << 24) | ((uint32_t) data[scan_pos + 1] << 16) |
-                             ((uint32_t) data[scan_pos + 2] << 8) | data[scan_pos + 3];
-        uint32_t remaining = size - scan_pos - 8;
-        if (remaining < 4 || chunk_len > remaining - 4) return COVER_DECODE_FAIL_UNSUPPORTED;
-        const uint8_t * type = data + scan_pos + 4;
-
-        if (memcmp(type, "IHDR", 4) == 0) {
-            if (scan_pos != 8 || found_ihdr || chunk_len < 13) return COVER_DECODE_FAIL_UNSUPPORTED;
-            if (!png_chunk_crc_ok(data, scan_pos, chunk_len)) return COVER_DECODE_FAIL_UNSUPPORTED;
-            native_w = (int) (((uint32_t) data[scan_pos + 8] << 24) | ((uint32_t) data[scan_pos + 9] << 16) |
-                              ((uint32_t) data[scan_pos + 10] << 8) | data[scan_pos + 11]);
-            native_h = (int) (((uint32_t) data[scan_pos + 12] << 24) | ((uint32_t) data[scan_pos + 13] << 16) |
-                              ((uint32_t) data[scan_pos + 14] << 8) | data[scan_pos + 15]);
-            bit_depth = data[scan_pos + 16];
-            color_type = data[scan_pos + 17];
-            compression_method = data[scan_pos + 18];
-            filter_method = data[scan_pos + 19];
-            interlace_method = data[scan_pos + 20];
-            found_ihdr = true;
-        } else if (memcmp(type, "IDAT", 4) == 0) {
-            if (!found_ihdr) return COVER_DECODE_FAIL_UNSUPPORTED;
-            if (!png_chunk_crc_ok(data, scan_pos, chunk_len)) return COVER_DECODE_FAIL_UNSUPPORTED;
-            total_idat_size += chunk_len;
-        } else if (memcmp(type, "PLTE", 4) == 0) {
-            if (found_plte || chunk_len == 0 || chunk_len > sizeof(palette) || chunk_len % 3 != 0) return COVER_DECODE_FAIL_UNSUPPORTED;
-            if (!png_chunk_crc_ok(data, scan_pos, chunk_len)) return COVER_DECODE_FAIL_UNSUPPORTED;
-            memcpy(palette, data + scan_pos + 8, chunk_len);
-            found_plte = true;
-        } else if (memcmp(type, "IEND", 4) == 0) {
-            if (!png_chunk_crc_ok(data, scan_pos, chunk_len)) return COVER_DECODE_FAIL_UNSUPPORTED;
-            found_iend = true;
-            break;
-        }
-        scan_pos += 12 + chunk_len;
-    }
-
-    /* Requiring IEND (not just "ran out of chunks to scan") rejects a file
-     * that happens to decompress enough IDAT bytes to fill every row but
-     * was truncated before ever reaching its real end -- CRC-checking IHDR/
-     * IDAT/IEND individually (above) catches a corrupted-but-still-valid-
-     * looking chunk; this catches the file being cut off between chunks
-     * instead of within one. */
-    if (!found_ihdr || !found_iend || total_idat_size == 0) return COVER_DECODE_FAIL_UNSUPPORTED;
-    /* PNG spec: compression method and filter method are both always 0 --
-     * any other value isn't a real PNG, so reject at header parse rather
-     * than relying on the zlib/filter-byte handling below to eventually
-     * fail on it. */
-    if (compression_method != 0 || filter_method != 0) return COVER_DECODE_FAIL_UNSUPPORTED;
-    if (!png_streamable(bit_depth, color_type, interlace_method) || (color_type == 3 && !found_plte))
-        return COVER_DECODE_FAIL_UNSUPPORTED;
-    if (native_w <= 0 || native_h <= 0 ||
-        native_w > MAX_PNG_STREAMING_NATIVE_SIDE || native_h > MAX_PNG_STREAMING_NATIVE_SIDE)
-        return COVER_DECODE_FAIL_UNSUPPORTED;
-
-    uint8_t scale = jpeg_scale_for_target(native_w, native_h, target_w, target_h);
-    int scaled_w = native_w >> scale;
-    int scaled_h = native_h >> scale;
+    uint8_t scale = jpeg_scale_for_target(info.width, info.height, target_w, target_h);
+    int scaled_w = info.width >> scale;
+    int scaled_h = info.height >> scale;
     if (scaled_w < 1) scaled_w = 1;
     if (scaled_h < 1) scaled_h = 1;
-
     size_t scaled_bytes = 0;
     if (!rgb888_size_ok((size_t) scaled_w, (size_t) scaled_h, max_side, &scaled_bytes))
         return COVER_DECODE_FAIL_OVERSIZED;
 
-    uint8_t * idat_buf = malloc(total_idat_size);
-    if (!idat_buf) return COVER_DECODE_FAIL_ALLOC;
-
-    uint64_t idat_pos = 0;
-    scan_pos = 8;
-    while (size - scan_pos >= 8) {
-        uint32_t chunk_len = ((uint32_t) data[scan_pos] << 24) | ((uint32_t) data[scan_pos + 1] << 16) |
-                             ((uint32_t) data[scan_pos + 2] << 8) | data[scan_pos + 3];
-        const uint8_t * type = data + scan_pos + 4;
-        if (memcmp(type, "IDAT", 4) == 0) {
-            memcpy(idat_buf + idat_pos, data + scan_pos + 8, chunk_len);
-            idat_pos += chunk_len;
-        } else if (memcmp(type, "IEND", 4) == 0) {
-            break;
-        }
-        scan_pos += 12 + chunk_len;
+    uint8_t * idat = malloc(info.idat_size);
+    uint8_t * window = malloc(TINFL_LZ_DICT_SIZE);
+    png_row_scaler_t scaler;
+    bool allocated = png_scaler_init(&scaler, &info, scale, scaled_w, scaled_h, scaled_bytes) && idat && window;
+    cover_decode_result_t result = COVER_DECODE_FAIL_ALLOC;
+    if (allocated) {
+        png_stream_join_idat(data, size, idat);
+        result = png_stream_inflate(idat, info.idat_size, window, &scaler, cancel_cb, user_data);
     }
+    png_scaler_free(&scaler);
+    free(window);
+    free(idat);
 
-    uint8_t * rgb888_buf = malloc(scaled_bytes);
-    uint8_t * dict_buf = malloc(TINFL_LZ_DICT_SIZE);
-    /* bytes_per_channel is 1 for 8-bit, 2 for 16-bit (PNG samples are always
-     * a whole number of bytes at these depths). bpp_bytes -- PNG's own
-     * "bytes per complete pixel" used by the Sub/Paeth filter math below to
-     * find each byte's left neighbor -- scales with it the same way the
-     * admission estimate already does via png_native_bpp/8
-     * (artwork_coordinator.c), so no changes are needed there. */
-    uint32_t bytes_per_channel = bit_depth / 8;
-    uint32_t channels = (color_type == 6) ? 4U : (color_type == 2) ? 3U : (color_type == 4) ? 2U : 1U;
-    uint32_t bpp_bytes = channels * bytes_per_channel;
-    uint32_t row_bytes = (uint32_t) native_w * bpp_bytes + 1;
-    uint8_t * row_curr = malloc(row_bytes);
-    uint8_t * row_prev = calloc(1, row_bytes);
-    uint32_t * accum_r = calloc((size_t) scaled_w, sizeof(uint32_t));
-    uint32_t * accum_g = calloc((size_t) scaled_w, sizeof(uint32_t));
-    uint32_t * accum_b = calloc((size_t) scaled_w, sizeof(uint32_t));
-
-    if (!rgb888_buf || !dict_buf || !row_curr || !row_prev || !accum_r || !accum_g || !accum_b) {
-        free(idat_buf); free(rgb888_buf); free(dict_buf); free(row_curr); free(row_prev);
-        free(accum_r); free(accum_g); free(accum_b);
-        return COVER_DECODE_FAIL_ALLOC;
+    if (result != COVER_DECODE_OK) {
+        free(scaler.out);
+        return result;
     }
-
-    tinfl_decompressor decomp;
-    tinfl_init(&decomp);
-
-    uint64_t in_pos = 0;
-    size_t dict_ofs = 0;
-    uint32_t current_y = 0;
-    uint32_t row_filled = 0;
-    uint32_t block_size = 1U << scale;
-    uint32_t rows_in_bucket = 0;
-    int dst_y_bucket = 0;
-
-    cover_decode_result_t result = COVER_DECODE_OK;
-    int status = TINFL_STATUS_NEEDS_MORE_INPUT;
-
-    while (current_y < (uint32_t) native_h) {
-        /* Unlike every other decoder in this file (tjpgd, the libjpeg
-         * fallback, lodepng), this one can be asked to process up to
-         * MAX_PNG_STREAMING_NATIVE_SIDE (8192) pixels on a side -- real CPU
-         * time on this device's class of hardware, not the near-instant
-         * decode a <=1200px cap always was. Checking cancellation only
-         * before/after the whole decode (cover_decode_to_rgb565_ex()'s own
-         * artwork_coordinator_should_yield() calls) would let a cancelled
-         * request keep holding the coordinator's decode slot for that
-         * entire duration; checking once per outer-loop iteration here
-         * (naturally bounded by how much of the 32KB tinfl window each
-         * pass drains, so this can't fire excessively often) bails out
-         * promptly instead. */
-        if (cancel_cb && cancel_cb(user_data)) {
-            result = COVER_DECODE_FAIL_CANCELLED;
-            break;
-        }
-
-        size_t in_bytes = (size_t) (total_idat_size - in_pos);
-        size_t out_bytes = TINFL_LZ_DICT_SIZE - dict_ofs;
-
-        /* The whole IDAT stream is concatenated into idat_buf up front, so
-         * every call passes the true remaining tail as `in_bytes` and never
-         * sets TINFL_FLAG_HAS_MORE_INPUT -- tinfl is correctly told "this is
-         * all the input there ever will be" on every call. */
-        status = tinfl_decompress(&decomp, idat_buf + in_pos, &in_bytes, dict_buf, dict_buf + dict_ofs,
-                                  &out_bytes, TINFL_FLAG_PARSE_ZLIB_HEADER);
-        if (status < 0) { result = COVER_DECODE_FAIL_UNSUPPORTED; break; }
-        if (in_bytes == 0 && out_bytes == 0 && status != TINFL_STATUS_DONE) {
-            /* No forward progress and not finished -- without
-             * TINFL_FLAG_HAS_MORE_INPUT tinfl should itself already fail
-             * with TINFL_STATUS_FAILED_CANNOT_MAKE_PROGRESS in this
-             * situation, but this guard makes that explicit rather than
-             * relying on it, closing off any chance of an infinite loop on
-             * truncated/corrupt input while artwork_coordinator's decode
-             * slot is held. */
-            result = COVER_DECODE_FAIL_UNSUPPORTED;
-            break;
-        }
-        in_pos += in_bytes;
-
-        size_t processed = 0;
-        while (processed < out_bytes) {
-            size_t to_copy = row_bytes - row_filled;
-            if (to_copy > out_bytes - processed) to_copy = out_bytes - processed;
-
-            memcpy(row_curr + row_filled, dict_buf + dict_ofs + processed, to_copy);
-            row_filled += to_copy;
-            processed += to_copy;
-
-            if (row_filled == row_bytes) {
-                uint8_t filter = row_curr[0];
-                for (uint32_t x = 1; x < row_bytes; x++) {
-                    uint8_t a = (x > bpp_bytes) ? row_curr[x - bpp_bytes] : 0;
-                    uint8_t b = row_prev[x];
-                    uint8_t c = (x > bpp_bytes) ? row_prev[x - bpp_bytes] : 0;
-
-                    if (filter == 1) row_curr[x] = (uint8_t) (row_curr[x] + a);
-                    else if (filter == 2) row_curr[x] = (uint8_t) (row_curr[x] + b);
-                    else if (filter == 3) row_curr[x] = (uint8_t) (row_curr[x] + (a + b) / 2);
-                    else if (filter == 4) row_curr[x] = (uint8_t) (row_curr[x] + paeth_predictor(a, b, c));
-                    else if (filter != 0) { result = COVER_DECODE_FAIL_UNSUPPORTED; break; }
-                }
-                if (result != COVER_DECODE_OK) break;
-
-                /* Horizontal box-downsample of this one native row into the
-                 * scaled_w-wide column accumulators. dst_x is clamped to
-                 * scaled_w-1 for the trailing columns left over when
-                 * native_w isn't a multiple of block_size (floor-scale
-                 * semantics -- see jpeg_scale_for_target()'s doc comment --
-                 * fold the remainder into the final column rather than
-                 * indexing one past accum_r/g/b, which is otherwise the
-                 * common case: dst_x = (native_w-1)>>scale equals scaled_w,
-                 * not scaled_w-1, whenever native_w isn't block_size-
-                 * aligned). */
-                for (int sx = 0; sx < native_w; sx++) {
-                    int dst_x = sx >> scale;
-                    if (dst_x >= scaled_w) dst_x = scaled_w - 1;
-                    /* Each channel is bytes_per_channel wide, big-endian
-                     * (PNG spec) -- taking only the first (most-significant)
-                     * byte of a 16-bit sample is the standard 16-to-8-bit
-                     * truncation, matching what the non-streaming PNG path
-                     * (decode_png_rgb888(), via lodepng_decode() into an
-                     * explicit 8-bit LCT_RGB target) already does for a
-                     * small 16-bit PNG. This pipeline only ever needs an
-                     * 8-bit RGB888/RGB565 result, so the low byte of each
-                     * sample carries no information this decoder uses. */
-                    uint32_t base = 1 + (uint32_t) sx * bpp_bytes;
-                    uint32_t r, g, b;
-                    png_stream_pixel_rgb(row_curr + base, color_type, channels, bytes_per_channel,
-                                         palette, &r, &g, &b);
-                    accum_r[dst_x] += r;
-                    accum_g[dst_x] += g;
-                    accum_b[dst_x] += b;
-                }
-                rows_in_bucket++;
-
-                /* Vertical flush: every output row except the last is
-                 * exactly block_size native rows; the last output row
-                 * (dst_y_bucket == scaled_h-1) instead absorbs whatever
-                 * remains up to native_h-1, however many rows that is --
-                 * it is only ever flushed by the current_y==native_h-1
-                 * condition below, never by the rows_in_bucket==block_size
-                 * one, so a non-block_size-aligned native_h can't cause an
-                 * early partial flush of that bucket (dividing by
-                 * block_size while only block_size, not block_size+
-                 * remainder, rows had actually been accumulated). */
-                bool at_last_row = (current_y == (uint32_t) native_h - 1);
-                bool flush_now = at_last_row ||
-                                 (rows_in_bucket == block_size && dst_y_bucket < scaled_h - 1);
-                if (flush_now) {
-                    uint32_t rows_in_block = rows_in_bucket;
-                    uint8_t * out_row = rgb888_buf + (size_t) dst_y_bucket * (size_t) scaled_w * 3U;
-                    for (int dx = 0; dx < scaled_w; dx++) {
-                        uint32_t cols_in_block = (dx == scaled_w - 1)
-                            ? ((uint32_t) native_w - ((uint32_t) dx << scale))
-                            : block_size;
-                        uint32_t total_px = rows_in_block * cols_in_block;
-                        if (total_px == 0) total_px = 1;
-                        out_row[dx * 3 + 0] = (uint8_t) (accum_r[dx] / total_px);
-                        out_row[dx * 3 + 1] = (uint8_t) (accum_g[dx] / total_px);
-                        out_row[dx * 3 + 2] = (uint8_t) (accum_b[dx] / total_px);
-                        accum_r[dx] = 0; accum_g[dx] = 0; accum_b[dx] = 0;
-                    }
-                    dst_y_bucket++;
-                    rows_in_bucket = 0;
-                }
-
-                uint8_t * temp = row_prev;
-                row_prev = row_curr;
-                row_curr = temp;
-                row_filled = 0;
-                current_y++;
-                if (current_y == (uint32_t) native_h) {
-                    /* The drain loop below only ever sees output from
-                     * SUBSEQUENT tinfl_decompress() calls (it only runs
-                     * once this outer loop has exited) -- any leftover
-                     * decompressed bytes already sitting in this same call's
-                     * out_bytes, past what the last row consumed, would
-                     * otherwise never be checked. A well-formed IDAT
-                     * decompresses to exactly row_bytes*native_h bytes, so
-                     * leftover here means the same "unaccounted-for extra
-                     * scanline data" the drain loop's own out_bytes != 0
-                     * check exists to reject. */
-                    if (processed < out_bytes) result = COVER_DECODE_FAIL_UNSUPPORTED;
-                    break;
-                }
-            }
-        }
-
-        if (result != COVER_DECODE_OK || current_y == (uint32_t) native_h) break;
-
-        /* tinfl's own contract (miniz_tinfl.h): once it returns DONE, every
-         * subsequent call -- regardless of input -- just returns DONE again
-         * with zero output. Without this check, a syntactically valid but
-         * short zlib stream (fewer than native_h rows' worth of scanline
-         * bytes, followed by a valid end-of-stream/Adler-32) would leave
-         * current_y stuck below native_h forever: the zero-progress guard
-         * above never fires (status IS DONE, not negative or stalled), so
-         * the outer while (current_y < native_h) loop would spin
-         * indefinitely while artwork_coordinator's decode slot is held. */
-        if (status == TINFL_STATUS_DONE) {
-            result = COVER_DECODE_FAIL_UNSUPPORTED;
-            break;
-        }
-
-        dict_ofs += out_bytes;
-        if (dict_ofs == TINFL_LZ_DICT_SIZE) dict_ofs = 0;
-    }
-
-    /* Every scaled_h output row can be produced without the zlib stream
-     * ever actually finishing -- a stream truncated right after the last
-     * needed byte, or with a corrupt/missing trailing Adler-32, would
-     * otherwise decode every pixel correctly and still be silently
-     * accepted. Keep draining until tinfl itself reports DONE (verifying
-     * the checksum) or fails, exactly the same "don't trust a decode that
-     * merely produced enough bytes" policy as decode_jpeg_libjpeg_rgb888()'s
-     * own num_warnings check. A well-formed PNG's IDAT decompresses to
-     * exactly row_bytes*native_h bytes and no more -- any further output
-     * bytes here mean the stream is carrying extra, unaccounted-for
-     * scanline data, which is rejected rather than silently discarded. */
-    while (result == COVER_DECODE_OK && status != TINFL_STATUS_DONE) {
-        if (in_pos >= total_idat_size) { result = COVER_DECODE_FAIL_UNSUPPORTED; break; }
-        size_t in_bytes = (size_t) (total_idat_size - in_pos);
-        size_t out_bytes = TINFL_LZ_DICT_SIZE - dict_ofs;
-        status = tinfl_decompress(&decomp, idat_buf + in_pos, &in_bytes, dict_buf, dict_buf + dict_ofs,
-                                  &out_bytes, TINFL_FLAG_PARSE_ZLIB_HEADER);
-        in_pos += in_bytes;
-        dict_ofs += out_bytes;
-        if (dict_ofs == TINFL_LZ_DICT_SIZE) dict_ofs = 0;
-        if (status < 0) { result = COVER_DECODE_FAIL_UNSUPPORTED; break; }
-        if (out_bytes != 0) { result = COVER_DECODE_FAIL_UNSUPPORTED; break; }
-        if (in_bytes == 0 && out_bytes == 0 && status != TINFL_STATUS_DONE) {
-            result = COVER_DECODE_FAIL_UNSUPPORTED;
-            break;
-        }
-    }
-
-    free(accum_r); free(accum_g); free(accum_b);
-    free(dict_buf); free(row_curr); free(row_prev); free(idat_buf);
-
-    if (result == COVER_DECODE_OK) {
-        *out_buf = rgb888_buf;
-        *out_w = scaled_w;
-        *out_h = scaled_h;
-    } else {
-        free(rgb888_buf);
-    }
-    return result;
+    *out_buf = scaler.out;
+    *out_w = scaled_w;
+    *out_h = scaled_h;
+    return COVER_DECODE_OK;
 }
-
 
 static cover_decode_result_t cover_decode_acquire_result(artwork_acquire_result_t result) {
     if (result == ARTWORK_ACQUIRE_OK) return COVER_DECODE_OK;
@@ -1334,6 +1241,119 @@ static cover_decode_result_t cover_decode_acquire_result(artwork_acquire_result_
     if (result == ARTWORK_ACQUIRE_CANCELLED || result == ARTWORK_ACQUIRE_SUSPENDED)
         return COVER_DECODE_FAIL_CANCELLED;
     return COVER_DECODE_FAIL_BUSY;
+}
+
+/* What the header says about an image, before anything is allocated. */
+typedef struct {
+    artwork_format_t format;
+    int w;
+    int h;
+    uint64_t coeff_bytes; /* JPEG coefficients, always at native resolution */
+    uint32_t png_bpp;
+    bool png_streamable;
+} cover_image_t;
+
+static bool cover_inspect(const uint8_t * data, uint32_t size, cover_image_t * img) {
+    memset(img, 0, sizeof(*img));
+    if (data[0] == 0xFF && data[1] == 0xD8) {
+        jpeg_probe_t probe;
+        if (!jpeg_probe(data, size, &probe) || !probe.supported) return false;
+        /* tjpgd rejects some valid subsampling: those go straight to libjpeg. */
+        img->format = probe.is_progressive ? ARTWORK_FORMAT_JPEG_PROGRESSIVE :
+                      probe.tjpgd_incompatible ? ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE : ARTWORK_FORMAT_JPEG;
+        img->w = probe.native_w;
+        img->h = probe.native_h;
+        img->coeff_bytes = probe.coeff_bytes;
+    } else if (data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
+        unsigned color_type = 0, bit_depth = 0, interlace = 0;
+        img->format = ARTWORK_FORMAT_PNG;
+        if (!inspect_png(data, size, &img->w, &img->h, &img->png_bpp, &color_type, &bit_depth, &interlace))
+            return false;
+        img->png_streamable = png_streamable(bit_depth, color_type, interlace);
+    } else if (data[0] == 'B' && data[1] == 'M') {
+        img->format = ARTWORK_FORMAT_BMP;
+        if (!inspect_bmp(data, size, &img->w, &img->h)) return false;
+    }
+    return img->format != ARTWORK_FORMAT_UNKNOWN && img->w > 0 && img->h > 0;
+}
+
+static bool cover_side_within(const cover_image_t * img, size_t limit) {
+    return (size_t) img->w <= limit && (size_t) img->h <= limit;
+}
+
+/* Checks the size limits of the format. A PNG too big for a full decode
+ * becomes a streaming one when its layout allows it. */
+static bool cover_size_allowed(cover_image_t * img, int target_w, int target_h, size_t max_side) {
+    bool allowed;
+    if (img->format == ARTWORK_FORMAT_JPEG) {
+        allowed = jpeg_decode_dims_ok(img->w, img->h, target_w, target_h);
+    } else if (img->format == ARTWORK_FORMAT_JPEG_PROGRESSIVE || img->format == ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE) {
+        allowed = img->coeff_bytes <= MAX_JPEG_PROGRESSIVE_COEFF_BYTES && cover_side_within(img, MAX_JPEG_NATIVE_SIDE);
+        if (allowed && img->format == ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE) {
+            int w, h;
+            jpeg_libjpeg_scaled_dims(img->w, img->h, target_w, target_h, &w, &h);
+            allowed = w <= MAX_DECODED_COVER_SIDE && h <= MAX_DECODED_COVER_SIDE;
+        }
+    } else {
+        allowed = cover_side_within(img, max_side);
+        if (!allowed && img->png_streamable) {
+            img->format = ARTWORK_FORMAT_PNG_STREAMING;
+            allowed = cover_side_within(img, MAX_PNG_STREAMING_NATIVE_SIDE);
+        }
+    }
+    if (!allowed) DBG_LOG("cover_decode: format %d rejected by size (%dx%d target %dx%d)\n",
+                          (int) img->format, img->w, img->h, target_w, target_h);
+    return allowed;
+}
+
+/* Memory the decode needs. JPEG output is billed after scaling; its
+ * coefficients are not scaled, and are billed apart. */
+static size_t cover_decode_cost(const cover_image_t * img, uint32_t size, int target_w, int target_h) {
+    int w = img->w, h = img->h;
+    if (img->format == ARTWORK_FORMAT_JPEG) {
+        uint8_t scale = jpeg_scale_for_target(w, h, target_w, target_h);
+        w >>= scale;
+        h >>= scale;
+    } else if (img->format == ARTWORK_FORMAT_JPEG_PROGRESSIVE || img->format == ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE) {
+        jpeg_libjpeg_scaled_dims(img->w, img->h, target_w, target_h, &w, &h);
+    }
+    return artwork_estimate_decode_bytes(img->format, size, (size_t) w, (size_t) h,
+                                         (size_t) target_w, (size_t) target_h, img->coeff_bytes, img->png_bpp);
+}
+
+static cover_decode_result_t cover_decode_native(const cover_image_t * img, const uint8_t * data, uint32_t size,
+                                                 size_t max_side, int target_w, int target_h,
+                                                 artwork_cancel_fn cancel_cb, void * user_data,
+                                                 uint8_t ** out, int * out_w, int * out_h) {
+    switch (img->format) {
+        case ARTWORK_FORMAT_JPEG:
+            return decode_jpeg_rgb888(data, size, max_side, target_w, target_h, out, out_w, out_h);
+        case ARTWORK_FORMAT_JPEG_PROGRESSIVE:
+        case ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE:
+            return decode_jpeg_libjpeg_rgb888(data, size, max_side, target_w, target_h, out, out_w, out_h);
+        case ARTWORK_FORMAT_PNG_STREAMING:
+            return decode_png_streaming(data, size, max_side, target_w, target_h, cancel_cb, user_data,
+                                        out, out_w, out_h);
+        case ARTWORK_FORMAT_PNG:
+            return decode_png_rgb888(data, size, max_side, out, out_w, out_h);
+        case ARTWORK_FORMAT_BMP:
+            return decode_bmp_rgb888(data, size, max_side, out, out_w, out_h);
+        default:
+            return COVER_DECODE_FAIL_UNSUPPORTED;
+    }
+}
+
+/* Takes the coordinator's decode slot; on success the caller releases it. */
+static cover_decode_result_t cover_acquire_slot(artwork_priority_t prio, size_t bytes,
+                                                artwork_cancel_fn cancel_cb, void * user_data) {
+    uint32_t timeout_ms = prio == ARTWORK_PRIO_PLAYER ? 1000 : 300;
+    cover_decode_result_t result = cover_decode_acquire_result(
+        artwork_coordinator_acquire(prio, bytes, timeout_ms, cancel_cb, user_data));
+    if (result == COVER_DECODE_OK && artwork_coordinator_should_yield(prio, cancel_cb, user_data)) {
+        artwork_coordinator_release(prio);
+        return COVER_DECODE_FAIL_CANCELLED;
+    }
+    return result;
 }
 
 cover_decode_result_t cover_decode_to_rgb565_ex(const uint8_t * data, uint32_t size,
@@ -1347,230 +1367,57 @@ cover_decode_result_t cover_decode_to_rgb565_ex(const uint8_t * data, uint32_t s
     if (cancel_cb && cancel_cb(user_data)) return COVER_DECODE_FAIL_CANCELLED;
 
     size_t max_side = (target_w <= ALBUMART_THUMBNAIL_SIZE && target_h <= ALBUMART_THUMBNAIL_SIZE) ? MAX_THUMBNAIL_COVER_SIDE : MAX_PLAYER_COVER_SIDE;
+    cover_image_t img;
+    if (!cover_inspect(data, size, &img)) return COVER_DECODE_FAIL_UNSUPPORTED;
+    if (!cover_size_allowed(&img, target_w, target_h, max_side)) return COVER_DECODE_FAIL_OVERSIZED;
 
-    /* 1. Inspect dimensions before allocating any native buffer */
-    int native_w = 0, native_h = 0;
-    artwork_format_t fmt = ARTWORK_FORMAT_UNKNOWN;
-    uint64_t progressive_coeff_bytes = 0;
-    uint32_t png_native_bpp = 0;
-    unsigned png_color_type = 0, png_bit_depth = 0, png_interlace = 0;
-
-    if (data[0] == 0xFF && data[1] == 0xD8) {
-        /* jpeg_probe()'s own SOF parse supplies native_w/native_h for every
-         * branch below -- none of them re-parse via a second jd_prepare()
-         * call. Doing that for the "ordinary baseline" case used to be how
-         * this dispatched (a since-removed inspect_jpeg() helper), but that
-         * meant a file whose ordinary-looking SOF0 still trips up tjpgd's
-         * own jd_prepare() (fat Huffman tables, unusual SOS selectors,
-         * sequential-multiscan, ...) would hit that failure HERE and return
-         * permanently-unsupported before ever reaching decode_jpeg_rgb888()
-         * below, let alone that function's own libjpeg fallback -- silently
-         * defeating the fallback for exactly the files it exists for. */
-        jpeg_probe_t probe;
-        if (!jpeg_probe(data, size, &probe) || !probe.supported) return COVER_DECODE_FAIL_UNSUPPORTED;
-        if (probe.is_progressive) {
-            fmt = ARTWORK_FORMAT_JPEG_PROGRESSIVE;
-        } else if (probe.tjpgd_incompatible) {
-            /* Baseline JPEG, but a chroma-subsampling combination tjpgd's
-             * own minimal SOF0 whitelist rejects (e.g. vertical-only/4:4:0
-             * subsampling -- valid JPEG, just rare). Routed straight to the
-             * libjpeg fallback; tjpgd would fail this for the same reason
-             * this whole case exists, so there's no point trying it first. */
-            fmt = ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE;
-        } else {
-            /* Ordinary baseline: try tjpgd first, below, via
-             * decode_jpeg_rgb888() -- if THAT fails, the ARTWORK_FORMAT_JPEG
-             * branch further down retries through libjpeg using these same
-             * native dimensions and coefficient estimate. */
-            fmt = ARTWORK_FORMAT_JPEG;
-        }
-        native_w = probe.native_w;
-        native_h = probe.native_h;
-        progressive_coeff_bytes = probe.coeff_bytes;
-    } else if (data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
-        fmt = ARTWORK_FORMAT_PNG;
-        if (!inspect_png(data, size, &native_w, &native_h, &png_native_bpp, &png_color_type, &png_bit_depth, &png_interlace)) return COVER_DECODE_FAIL_UNSUPPORTED;
-    } else if (data[0] == 'B' && data[1] == 'M') {
-        fmt = ARTWORK_FORMAT_BMP;
-        if (!inspect_bmp(data, size, &native_w, &native_h)) return COVER_DECODE_FAIL_UNSUPPORTED;
-    } else {
-        return COVER_DECODE_FAIL_UNSUPPORTED;
+    bool cached_bmp = img.format == ARTWORK_FORMAT_BMP && img.w == img.h &&
+                      cache_bmp_layout(data, size, img.w, target_w, target_h);
+    size_t cost = cached_bmp ? size + (size_t) target_w * target_h * 2
+                             : cover_decode_cost(&img, size, target_w, target_h);
+    cover_decode_result_t result = cover_acquire_slot(prio, cost, cancel_cb, user_data);
+    if (result == COVER_DECODE_FAIL_LOW_MEMORY && img.format == ARTWORK_FORMAT_PNG && img.png_streamable &&
+        cover_side_within(&img, MAX_PNG_STREAMING_NATIVE_SIDE)) {
+        /* Streaming needs only about the file size plus the scaled output. */
+        img.format = ARTWORK_FORMAT_PNG_STREAMING;
+        result = cover_acquire_slot(prio, cover_decode_cost(&img, size, target_w, target_h), cancel_cb, user_data);
     }
+    if (result != COVER_DECODE_OK) return result;
 
-    if (native_w <= 0 || native_h <= 0) return COVER_DECODE_FAIL_UNSUPPORTED;
-    if (fmt == ARTWORK_FORMAT_JPEG) {
-        if (!jpeg_decode_dims_ok(native_w, native_h, target_w, target_h)) {
-            DBG_LOG("cover_decode: JPEG rejected by dimension cap (%dx%d target %dx%d)\n",
-                    native_w, native_h, target_w, target_h);
-            return COVER_DECODE_FAIL_OVERSIZED;
-        }
-    } else if (fmt == ARTWORK_FORMAT_JPEG_PROGRESSIVE) {
-        /* Coefficients stay at native resolution even when output is scaled.
-         * Reject work beyond the device budget permanently, not on every play. */
-        if (progressive_coeff_bytes > MAX_JPEG_PROGRESSIVE_COEFF_BYTES)
-            return COVER_DECODE_FAIL_OVERSIZED;
-        if (native_w > MAX_JPEG_NATIVE_SIDE || native_h > MAX_JPEG_NATIVE_SIDE) {
-            DBG_LOG("cover_decode: progressive JPEG rejected by native dimension cap (%dx%d > %d)\n",
-                    native_w, native_h, MAX_JPEG_NATIVE_SIDE);
-            return COVER_DECODE_FAIL_OVERSIZED;
-        }
-    } else if (fmt == ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE) {
-        /* Single-scan input streams; multiscan costs are billed in admission.
-         * Use libjpeg's ceiling-rounded output size. */
-        if (progressive_coeff_bytes > MAX_JPEG_PROGRESSIVE_COEFF_BYTES)
-            return COVER_DECODE_FAIL_OVERSIZED;
-        if (native_w > MAX_JPEG_NATIVE_SIDE || native_h > MAX_JPEG_NATIVE_SIDE) {
-            DBG_LOG("cover_decode: libjpeg-baseline JPEG rejected by native dimension cap (%dx%d > %d)\n",
-                    native_w, native_h, MAX_JPEG_NATIVE_SIDE);
-            return COVER_DECODE_FAIL_OVERSIZED;
-        }
-        int sw, sh;
-        jpeg_libjpeg_scaled_dims(native_w, native_h, target_w, target_h, &sw, &sh);
-        if (sw > MAX_DECODED_COVER_SIDE || sh > MAX_DECODED_COVER_SIDE) {
-            DBG_LOG("cover_decode: libjpeg-baseline JPEG rejected by post-scale cap (%dx%d > %d)\n",
-                    sw, sh, MAX_DECODED_COVER_SIDE);
-            return COVER_DECODE_FAIL_OVERSIZED;
-        }
-    } else {
-        if ((size_t) native_w > max_side || (size_t) native_h > max_side) {
-            if (fmt == ARTWORK_FORMAT_PNG && png_streamable(png_bit_depth, png_color_type, png_interlace)) {
-                if (native_w > MAX_PNG_STREAMING_NATIVE_SIDE || native_h > MAX_PNG_STREAMING_NATIVE_SIDE) {
-                    DBG_LOG("cover_decode: streaming PNG rejected by hard native dimension cap (%dx%d > max %d)\n",
-                            native_w, native_h, MAX_PNG_STREAMING_NATIVE_SIDE);
-                    return COVER_DECODE_FAIL_OVERSIZED;
-                }
-                fmt = ARTWORK_FORMAT_PNG_STREAMING;
-            } else {
-                DBG_LOG("cover_decode: image rejected by dimension cap (%dx%d > max %zu)\n",
-                        native_w, native_h, max_side);
-                return COVER_DECODE_FAIL_OVERSIZED;
-            }
-        }
-    }
-
-    /* 2. Estimate required memory and acquire decode slot from coordinator.
-     * JPEG (baseline and progressive alike) bills the post-scale RGB888
-     * buffer via est_w/est_h -- progressive's real, dimension-dependent
-     * coefficient cost is billed separately via progressive_coeff_bytes,
-     * computed from the SOF's true native size, not this post-scale size. */
-    int est_w = native_w, est_h = native_h;
-    if (fmt == ARTWORK_FORMAT_JPEG) {
-        uint8_t scale = jpeg_scale_for_target(native_w, native_h, target_w, target_h);
-        est_w = native_w >> scale;
-        est_h = native_h >> scale;
-    } else if (fmt == ARTWORK_FORMAT_JPEG_PROGRESSIVE || fmt == ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE) {
-        jpeg_libjpeg_scaled_dims(native_w, native_h, target_w, target_h, &est_w, &est_h);
-    }
-    bool cache_scaled = fmt == ARTWORK_FORMAT_BMP && native_w == native_h &&
-        cache_bmp_layout(data, size, native_w, target_w, target_h);
-    size_t est_bytes = artwork_estimate_decode_bytes(fmt, size, (size_t) est_w, (size_t) est_h,
-                                                     (size_t) target_w, (size_t) target_h,
-                                                     progressive_coeff_bytes, png_native_bpp);
-    if (cache_scaled) est_bytes = size + (size_t) target_w * target_h * 2;
-    uint32_t timeout_ms = (prio == ARTWORK_PRIO_PLAYER) ? 1000 : 300;
-
-    artwork_acquire_result_t acq = artwork_coordinator_acquire(prio, est_bytes, timeout_ms,
-                                                               cancel_cb, user_data);
-    if (acq == ARTWORK_ACQUIRE_LOW_MEM && fmt == ARTWORK_FORMAT_PNG &&
-        png_streamable(png_bit_depth, png_color_type, png_interlace) &&
-        native_w <= MAX_PNG_STREAMING_NATIVE_SIDE && native_h <= MAX_PNG_STREAMING_NATIVE_SIDE) {
-        /* The full decode keeps several native-size buffers; the streaming one
-         * needs about the file size plus the scaled output. Retry under that
-         * smaller estimate before giving up. */
-        fmt = ARTWORK_FORMAT_PNG_STREAMING;
-        est_bytes = artwork_estimate_decode_bytes(fmt, size, (size_t) est_w, (size_t) est_h,
-                                                  (size_t) target_w, (size_t) target_h,
-                                                  progressive_coeff_bytes, png_native_bpp);
-        acq = artwork_coordinator_acquire(prio, est_bytes, timeout_ms, cancel_cb, user_data);
-    }
-    cover_decode_result_t acquire_result = cover_decode_acquire_result(acq);
-    if (acquire_result != COVER_DECODE_OK) return acquire_result;
-
-    /* 3. Check for preemption right before starting expensive native decode */
-    if (artwork_coordinator_should_yield(prio, cancel_cb, user_data)) {
-        artwork_coordinator_release(prio);
-        return COVER_DECODE_FAIL_CANCELLED;
-    }
-
-    if (cache_scaled) {
-        cover_decode_result_t result = cache_bmp_downscale(data, native_w, target_w, prio,
-                                                          cancel_cb, user_data, out_pixels);
+    if (cached_bmp) {
+        result = cache_bmp_downscale(data, img.w, target_w, prio, cancel_cb, user_data, out_pixels);
         artwork_coordinator_release(prio);
         return result;
     }
-    uint8_t * native_buf = NULL;
-    int decoded_w = 0, decoded_h = 0;
-    cover_decode_result_t dec_res = COVER_DECODE_FAIL_UNSUPPORTED;
 
-    if (fmt == ARTWORK_FORMAT_JPEG) {
-        dec_res = decode_jpeg_rgb888(data, size, max_side, target_w, target_h,
-                                     &native_buf, &decoded_w, &decoded_h);
-        if (dec_res == COVER_DECODE_FAIL_UNSUPPORTED) {
-            /* tjpgd itself failed on a file jpeg_probe() called "ordinary
-             * baseline" (fat Huffman table, unusual SOS selectors, ...) --
-             * retry through the libjpeg fallback instead of giving up. The
-             * tjpgd-sized admission already held is wrong for this (libjpeg
-             * needs a larger, 128KB+coeff_bytes workspace, not tjpgd's flat
-             * 32KB) -- release it and re-acquire under the correct estimate
-             * before attempting the real (expensive) decode. */
-            artwork_coordinator_release(prio);
-            if (progressive_coeff_bytes > MAX_JPEG_PROGRESSIVE_COEFF_BYTES)
-                return COVER_DECODE_FAIL_OVERSIZED;
-
-            jpeg_libjpeg_scaled_dims(native_w, native_h, target_w, target_h, &est_w, &est_h);
-            est_bytes = artwork_estimate_decode_bytes(ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE, size,
-                                                      (size_t) est_w, (size_t) est_h,
-                                                      (size_t) target_w, (size_t) target_h,
-                                                      progressive_coeff_bytes, png_native_bpp);
-            acq = artwork_coordinator_acquire(prio, est_bytes, timeout_ms, cancel_cb, user_data);
-            acquire_result = cover_decode_acquire_result(acq);
-            if (acquire_result != COVER_DECODE_OK) return acquire_result;
-
-            if (artwork_coordinator_should_yield(prio, cancel_cb, user_data)) {
-                artwork_coordinator_release(prio);
-                return COVER_DECODE_FAIL_CANCELLED;
-            }
-
-            dec_res = decode_jpeg_libjpeg_rgb888(data, size, max_side, target_w, target_h,
-                                                 &native_buf, &decoded_w, &decoded_h);
-        }
-    } else if (fmt == ARTWORK_FORMAT_JPEG_PROGRESSIVE || fmt == ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE) {
-        dec_res = decode_jpeg_libjpeg_rgb888(data, size, max_side, target_w, target_h,
-                                             &native_buf, &decoded_w, &decoded_h);
-    } else if (fmt == ARTWORK_FORMAT_PNG_STREAMING) {
-        dec_res = decode_png_streaming(data, size, max_side, target_w, target_h,
-                                       cancel_cb, user_data,
-                                       &native_buf, &decoded_w, &decoded_h);
-    } else if (fmt == ARTWORK_FORMAT_PNG) {
-        dec_res = decode_png_rgb888(data, size, max_side, &native_buf, &decoded_w, &decoded_h);
-    } else if (fmt == ARTWORK_FORMAT_BMP) {
-        dec_res = decode_bmp_rgb888(data, size, max_side, &native_buf, &decoded_w, &decoded_h);
-    }
-
-    if (dec_res != COVER_DECODE_OK || !native_buf || decoded_w <= 0 || decoded_h <= 0) {
-        free(native_buf);
+    uint8_t * native = NULL;
+    int native_w = 0, native_h = 0;
+    result = cover_decode_native(&img, data, size, max_side, target_w, target_h, cancel_cb, user_data,
+                                 &native, &native_w, &native_h);
+    if (result == COVER_DECODE_FAIL_UNSUPPORTED && img.format == ARTWORK_FORMAT_JPEG) {
+        /* tjpgd can fail on a JPEG that looked ordinary. libjpeg needs more
+         * memory, so the slot is taken again at its cost. */
         artwork_coordinator_release(prio);
-        return dec_res;
+        if (img.coeff_bytes > MAX_JPEG_PROGRESSIVE_COEFF_BYTES) return COVER_DECODE_FAIL_OVERSIZED;
+        img.format = ARTWORK_FORMAT_JPEG_LIBJPEG_BASELINE;
+        result = cover_acquire_slot(prio, cover_decode_cost(&img, size, target_w, target_h), cancel_cb, user_data);
+        if (result != COVER_DECODE_OK) return result;
+        result = cover_decode_native(&img, data, size, max_side, target_w, target_h, cancel_cb, user_data,
+                                     &native, &native_w, &native_h);
     }
 
-    /* 4. Check for preemption right after native decode */
-    if (artwork_coordinator_should_yield(prio, cancel_cb, user_data)) {
-        free(native_buf);
-        artwork_coordinator_release(prio);
-        return COVER_DECODE_FAIL_CANCELLED;
+    bool decoded = result == COVER_DECODE_OK && native && native_w > 0 && native_h > 0;
+    if (decoded && artwork_coordinator_should_yield(prio, cancel_cb, user_data)) {
+        decoded = false;
+        result = COVER_DECODE_FAIL_CANCELLED;
     }
-
-    /* 5. Perform fast cover-fit resize and immediately free native buffer */
-    uint16_t * resized = resize_cover_fit(native_buf, decoded_w, decoded_h, target_w, target_h);
-    free(native_buf);
-
-    /* 6. Release coordinator decode slot */
+    if (decoded) {
+        *out_pixels = resize_cover_fit(native, native_w, native_h, target_w, target_h);
+        if (!*out_pixels) result = COVER_DECODE_FAIL_ALLOC;
+    }
+    free(native);
     artwork_coordinator_release(prio);
-
-    if (!resized) return COVER_DECODE_FAIL_ALLOC;
-
-    *out_pixels = resized;
-    return COVER_DECODE_OK;
+    return result;
 }
 
 bool cover_decode_to_rgb565(const uint8_t * data, uint32_t size, int target_w, int target_h,

@@ -120,20 +120,9 @@ typedef struct { lv_obj_t * obj; int64_t tracks; } songs_bar_t;
  * only one bounded page of rows at a time. */
 #define GROUP_SONGS_PAGE_SIZE 200
 
-/* Settings > Update Music Database: reruns library_scan_once() (a full
- * rescan + tag re-read of MUSIC_ROOT_DIR, same as gui_init's startup call)
- * on a background thread -- a real library's tag reads are too slow to do
- * on the UI thread, same reasoning as every other pthread_create() in this
- * file -- then rebuilds the four prebuilt library screens (All Songs,
- * Artists, Albums, Album Artist), since unlike group_songs_screen/
- * artist_albums_screen (which rebuild their rows on every visit) these are
- * only ever built once at startup: each one's compact_list_set_paged_
- * provider() call captured a total_count at that build time, which a
- * rescan can make stale (more/fewer songs, artists, albums), so the whole
- * screen is rebuilt to pick up a fresh count rather than trying to patch
- * one in place. Playlists isn't one of these four -- see its own build_
- * playlists_screen()/populate_playlists_screen() comment for why it
- * doesn't need rebuilding here. */
+/* Background-thread library rescan modes (keeps slow tag reads off the UI
+ * thread). After rescanning, the four prebuilt paged screens (All Songs,
+ * Artists, Albums, Album Artist) are rebuilt to refresh their cached totals. */
 typedef enum {
     LIBRARY_RESCAN_NORMAL,
     LIBRARY_RESCAN_FORCE_METADATA,
@@ -188,6 +177,15 @@ void refresh_library_lists_in_place(void);
 void refresh_library_screens_after_reload(bool clear_thumbnail_cache);
 void refresh_targeted_nested_views(void);
 void request_now_playing_indicator_lookup(void);
+void now_playing_lookup_set_live(bool live);
+metadata_db_album_sort_t requested_album_sort(void);
+
+/* The Files screen (gui_library_files.c). Search is built after the other lists. */
+void gui_library_files_build(void);
+void gui_library_files_build_search(void);
+void gui_library_files_configure_search(library_search_config_t * config);
+void gui_library_files_apply_sorting(void);
+void gui_library_files_teardown(void);
 metadata_db_album_sort_t requested_group_album_sort(metadata_db_group_kind_t kind);
 bool resolve_album_display_row(int index, group_row_t * out);
 void set_album_disc_headers(const song_row_t * songs, int count,
@@ -340,6 +338,7 @@ void refresh_group_songs_from_database(void);
 void gui_library_refresh_most_played(void);
 void group_songs_replace_refreshed_entries(group_song_entry_t * entries, int count);
 void refresh_group_songs_now_playing_indicator(void);
+void refresh_artist_albums_now_playing_indicator(void);
 void refresh_group_thumbnail_binding(void);
 void set_group_songs_entries_owned(group_song_entry_t * entries, int count);
 uint64_t group_songs_entries_generation_get(void);

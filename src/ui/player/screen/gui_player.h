@@ -175,6 +175,9 @@ void on_file_selected_lazy_all_songs(int selected_index);
 void on_file_selected_lazy_all_songs_reverse(int selected_index);
 void on_file_selected_lazy_recently_added(int selected_index);
 void on_file_browser_selected(char ** new_playlist, int count, int selected_index);
+struct file_browser_index;
+void on_file_browser_index_selected(struct file_browser_index * index, unsigned playable_count,
+                                    unsigned selected_playable);
 void on_track_auto_advanced(int index);
 void play_track_at(int index);
 void play_track_at_from(int index, double start_seconds);
@@ -220,6 +223,7 @@ void reset_decoder_failure_tracking(void);
 extern bool user_seeking;
 extern bool deferred_resume_pending;
 extern double deferred_resume_position;
+extern lv_obj_t * volume_slider;
 bool build_saved_resume_playlist(char *** out_playlist, int * out_count, int * out_index);
 bool build_sd_card_resume_playlist(char *** out_playlist, int * out_count, int * out_index, double * out_position);
 bool gui_player_restore_sd_queue(bool is_boot);

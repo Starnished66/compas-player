@@ -75,28 +75,11 @@ bool bt_control_reconcile_source_settings(void);
 void bt_control_enable(void);
 void bt_control_disable(void);
 
-/* Whether any paired device currently has an active connection, for the
- * topbar/quick-drawer "is Bluetooth connected to something" icon. When the
- * bluetoothctl on this system supports filtering `devices` by property (the
- * same capability bt_control_list_paired_states() already detects and caches
- * for the `Paired` filter), a single `bluetoothctl devices Connected` call
- * answers it. Otherwise it falls back to `info` on each paired device, one
- * fork per device, so callers should poll at a throttled cadence, not every
- * frame. A failed `devices Connected` call on a system already known to
- * support it does NOT fall back, to avoid reintroducing the O(N) fork cost on
- * exactly the transient failures most likely during Bluetooth power-on -- see
- * the .c file's own comment. Returns 1/0/-1 (connected / not connected /
- * could not determine this cycle), not a bool -- callers should keep their
- * last known state on -1 rather than treat it as "nothing connected".
- *
- * Note the fast path answers a very slightly different question than the
- * per-device path: `devices Connected` reports any currently-connected
- * device, not only paired ones, so it can briefly disagree with the
- * per-device path during an in-progress pairing handshake. Given this is only
- * used for the icon (not anything pairing-sensitive), that's an accepted
- * tradeoff, not a bug. See the .c file's own comment on why the naive
- * per-device version noticeably competes with the UI thread for CPU on
- * systems with several paired devices. */
+/* Returns 1 if any device is connected, 0 if none, or -1 on query failure
+ * (callers should keep last known state on -1). Uses a single `devices Connected`
+ * call when supported (may briefly count an unpaired device during pairing)
+ * without falling back to per-device `info` forks on transient failure;
+ * otherwise forks `info` per paired device, so poll at a throttled cadence. */
 int bt_control_any_paired_connected(void);
 
 /* Returns the full per-device paired/connected breakdown instead of
@@ -126,17 +109,10 @@ bool bt_control_is_a2dp_source_connected(void);
  * call off the UI thread. */
 bool bt_control_get_connected_device_mac(char * out, size_t out_size);
 
-/* Writes the ACTUAL negotiated A2DP codec the connected accessory is
- * currently streaming with (e.g. "AAC", "LDAC", "SBC" -- whatever
- * `bluealsactl info` reports as "Selected codec") into out, and also the
- * negotiated sampling frequency in Hz -- the codec is only half of what tells
- * you which link you actually got. This is the real, live-negotiated codec,
- * NOT current_settings.bt_codec (this app's own PREFERRED codec setting,
- * Settings > Bluetooth > Codec) -- those can differ if the accessory doesn't
- * support the preferred one and bluealsa fell back to something else. Pass
- * NULL for out_sample_rate to skip the rate. Same subprocess cost as the
- * other bt_control_* calls here; call off the UI thread. Returns false (out
- * left untouched) if nothing's connected. */
+/* Writes the live-negotiated A2DP codec (from `bluealsactl info`, which may
+ * differ from preferred bt_codec) into out and optionally the sample rate in Hz
+ * (pass NULL to skip). Blocking subprocess call; run off the UI thread.
+ * Returns false (out unchanged) if nothing is connected. */
 bool bt_control_get_connected_device_stream(char * out, size_t out_size, unsigned int * out_sample_rate);
 
 /* Known devices only, no inquiry: safe to call while audio is streaming.
@@ -194,22 +170,10 @@ bool bt_control_reconnect_for_ssc_discovery(const char * mac, unsigned int rate,
                                             bt_control_cancel_callback_t cancel_cb,
                                             void * cancel_ctx);
 
-/* Output settings use the firmware's BlueALSA 5 service, with an
- * a2dp-source profile for this device sending audio OUT to
- * headphones/speakers. Changing either setting kills and relaunches that
- * service with the full combination implied by both current values (callers
- * pass both, not just the one that changed). This is a real running-service
- * restart, briefly interrupting in-progress Bluetooth audio; blocking, call
- * off the UI thread.
- *
- * dac_mode_enabled adds the a2dp-sink profile (so another device can
- * stream audio TO this one, using it as an external DAC) and, when
- * turning it on, also starts bluealsa-aplay to actually route that
- * incoming audio to the hardware output and makes the adapter
- * discoverable+pairable so a phone can find and connect to it as a sink
- * target; turning it off stops bluealsa-aplay and discoverability again.
- * volume_sync_enabled selects whether the app mirrors volume through the
- * BlueALSA 5 control API. */
+/* Restarts BlueALSA 5 with both settings applied (briefly interrupts active BT
+ * audio; blocking, call off the UI thread). dac_mode_enabled adds a2dp-sink,
+ * starts/stops bluealsa-aplay routing, and toggles adapter discoverability;
+ * volume_sync_enabled toggles volume mirroring via the BlueALSA 5 control API. */
 bool bt_control_apply_output_settings(bool dac_mode_enabled, bool volume_sync_enabled);
 
 /* Select the outgoing BlueALSA 5 encoder preference. `codec` is one of
@@ -271,18 +235,10 @@ void bt_control_source_volume_sync_stop(void);
 bool bt_control_source_volume_sync_is_running(void);
 bool bt_control_source_volume_sync_consume_percent(int * out_percent);
 
-/* Fast disconnect detection for a2dp-source output PCM via `bluealsactl monitor`.
- * Confirms absence after a short grace interval: sample-rate/codec changes can
- * remove and re-create the same PCM without disconnecting the headphones.
- *
- * Same start/stop lifecycle convention as bt_control_source_volume_sync_start()/
- * _stop() just above -- start whenever Bluetooth output is actually in use,
- * stop when it isn't, both idempotent. bt_control_output_disconnect_consume()
- * is edge-triggered: true (and clears itself) the first poll after a real
- * removal remained absent through the grace interval, false otherwise.
- * A matching addition cancels a pending or unconsumed removal. EOF does not
- * confirm absence; periodic polling remains the fallback for a lost monitor.
- * The consumer performs no subprocess calls or waits for this grace period. */
+/* Fast a2dp-source disconnect monitor via `bluealsactl monitor`, confirming
+ * removal only after a grace period so codec/rate reconfigures do not false-
+ * trigger. start/stop are idempotent; consume() is edge-triggered and non-
+ * blocking (a matching add cancels pending removal; EOF falls back to polling). */
 #define BT_OUTPUT_RECONFIGURE_GRACE_MS 750
 void bt_control_output_disconnect_watch_start(void);
 void bt_control_output_disconnect_watch_stop(void);

@@ -53,9 +53,6 @@ void push_screen_slot_cb(lv_event_t * e) {
     if (screen) nav_push(screen);
 }
 
-/* Not declared in any header: defined in gui.c. */
-extern lv_obj_t * stream_media_screen;
-
 /* Called by gui_theme.c after every accent change, including a new cover
  * while "Match album art" is on. */
 void gui_settings_accent_changed(bool color_changed) {

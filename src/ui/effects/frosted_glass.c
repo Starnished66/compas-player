@@ -125,6 +125,205 @@ static bool frosted_glass_render_layers(const uint8_t * r, const uint8_t * g, co
     return !frosted_glass_cancelled(cancel_cb, user_data);
 }
 
+static int clamp_int(int value, int low, int high) {
+    return value < low ? low : value > high ? high : value;
+}
+
+typedef struct {
+    int x, y, w, h;
+} crop_t;
+
+/* The small picture that gets blurred, one plane per channel. */
+typedef struct {
+    uint8_t * r;
+    uint8_t * g;
+    uint8_t * b;
+    uint8_t * tmp;
+} work_planes_t;
+
+static bool work_planes_alloc(work_planes_t * work) {
+    const size_t bytes = (size_t) FROSTED_RGB565_WORK_WIDTH * FROSTED_RGB565_WORK_HEIGHT;
+    work->r = malloc(bytes);
+    work->g = malloc(bytes);
+    work->b = malloc(bytes);
+    work->tmp = malloc(bytes);
+    return work->r && work->g && work->b && work->tmp;
+}
+
+static void work_planes_free(work_planes_t * work) {
+    free(work->r);
+    free(work->g);
+    free(work->b);
+    free(work->tmp);
+}
+
+/* The centred part of the source with the output's aspect ratio. */
+static crop_t center_crop(int source_width, int source_height, int out_width, int out_height) {
+    crop_t crop = { 0, 0, source_width, source_height };
+    if ((int64_t) source_width * out_height > (int64_t) source_height * out_width) {
+        crop.w = (int) ((int64_t) source_height * out_width / out_height);
+        if (crop.w < 1) crop.w = 1;
+        crop.x = (source_width - crop.w) / 2;
+    } else {
+        crop.h = (int) ((int64_t) source_width * out_height / out_width);
+        if (crop.h < 1) crop.h = 1;
+        crop.y = (source_height - crop.h) / 2;
+    }
+    return crop;
+}
+
+/* Averages the source pixels under each work pixel. The crop must be at least
+ * the work size. */
+static bool shrink_by_average(const uint16_t * source, int source_width, const crop_t * crop, bool mirror_y,
+                              const work_planes_t * work, frosted_glass_cancel_fn cancel_cb, void * user_data) {
+    const int w = FROSTED_RGB565_WORK_WIDTH;
+    const int h = FROSTED_RGB565_WORK_HEIGHT;
+    int x_start[FROSTED_RGB565_WORK_WIDTH];
+    int x_end[FROSTED_RGB565_WORK_WIDTH];
+    for (int x = 0; x < w; x++) {
+        x_start[x] = crop->x + (int) (((int64_t) x * crop->w) / w);
+        x_end[x] = crop->x + (int) (((int64_t) (x + 1) * crop->w) / w);
+    }
+
+    uint32_t acc_r[FROSTED_RGB565_WORK_WIDTH];
+    uint32_t acc_g[FROSTED_RGB565_WORK_WIDTH];
+    uint32_t acc_b[FROSTED_RGB565_WORK_WIDTH];
+
+    for (int y = 0; y < h; y++) {
+        if (frosted_glass_cancelled(cancel_cb, user_data)) return false;
+        int dst_y = mirror_y ? (h - 1 - y) : y;
+        int y0, y1;
+        if (!mirror_y) {
+            y0 = crop->y + (int) (((int64_t) dst_y * crop->h) / h);
+            y1 = crop->y + (int) (((int64_t) (dst_y + 1) * crop->h) / h);
+        } else {
+            y0 = crop->y + crop->h - (int) (((int64_t) (dst_y + 1) * crop->h) / h);
+            y1 = crop->y + crop->h - (int) (((int64_t) dst_y * crop->h) / h);
+        }
+        uint32_t cell_h = (uint32_t) (y1 - y0);
+
+        memset(acc_r, 0, sizeof(acc_r));
+        memset(acc_g, 0, sizeof(acc_g));
+        memset(acc_b, 0, sizeof(acc_b));
+
+        for (int sy = y0; sy < y1; sy++) {
+            if (frosted_glass_cancelled(cancel_cb, user_data)) return false;
+            const uint16_t * src_row = source + (size_t) sy * source_width;
+            for (int x = 0; x < w; x++) {
+                uint32_t r_sum = 0, g_sum = 0, b_sum = 0;
+                int sx_end = x_end[x];
+                for (int sx = x_start[x]; sx < sx_end; sx++) {
+                    uint16_t px = src_row[sx];
+                    r_sum += (px >> 11) & 0x1fu;
+                    g_sum += (px >> 5) & 0x3fu;
+                    b_sum += px & 0x1fu;
+                }
+                acc_r[x] += r_sum;
+                acc_g[x] += g_sum;
+                acc_b[x] += b_sum;
+            }
+        }
+
+        size_t dst_row_offset = (size_t) dst_y * w;
+        for (int x = 0; x < w; x++) {
+            uint32_t cell_w = (uint32_t) (x_end[x] - x_start[x]);
+            uint64_t count = (uint64_t) cell_w * cell_h;
+            if (count == 0) {
+                work->r[dst_row_offset + x] = 0;
+                work->g[dst_row_offset + x] = 0;
+                work->b[dst_row_offset + x] = 0;
+            } else {
+                work->r[dst_row_offset + x] = (uint8_t) (((uint64_t) acc_r[x] * 255u) / (count * 31u));
+                work->g[dst_row_offset + x] = (uint8_t) (((uint64_t) acc_g[x] * 255u) / (count * 63u));
+                work->b[dst_row_offset + x] = (uint8_t) (((uint64_t) acc_b[x] * 255u) / (count * 31u));
+            }
+        }
+    }
+    return true;
+}
+
+/* Interpolates, for a source smaller than the work size. */
+static bool resample_bilinear(const uint16_t * source, int source_width, int source_height, const crop_t * crop,
+                              bool mirror_y, const work_planes_t * work,
+                              frosted_glass_cancel_fn cancel_cb, void * user_data) {
+    const int w = FROSTED_RGB565_WORK_WIDTH;
+    const int h = FROSTED_RGB565_WORK_HEIGHT;
+    for (int y = 0; y < h; y++) {
+        if (frosted_glass_cancelled(cancel_cb, user_data)) return false;
+        uint32_t crop_y_fp = h > 1
+            ? (uint32_t) (((uint64_t) y * (uint32_t) (crop->h - 1) << 16) / (h - 1)) : 0;
+        if (mirror_y) crop_y_fp = ((uint32_t) (crop->h - 1) << 16) - crop_y_fp;
+        uint32_t sy_fp = ((uint32_t) crop->y << 16) + crop_y_fp;
+        int sy = (int) (sy_fp >> 16);
+        int sy1 = sy + 1 < source_height ? sy + 1 : sy;
+        uint32_t fy = sy_fp & 0xffffu;
+        for (int x = 0; x < w; x++) {
+            uint32_t sx_fp = (uint32_t) crop->x << 16;
+            if (w > 1) sx_fp += (uint32_t) (((uint64_t) x * (uint32_t) (crop->w - 1) << 16) / (w - 1));
+            int sx = (int) (sx_fp >> 16);
+            int sx1 = sx + 1 < source_width ? sx + 1 : sx;
+            uint32_t fx = sx_fp & 0xffffu;
+            uint16_t px[4] = {
+                source[(size_t) sy * source_width + sx], source[(size_t) sy * source_width + sx1],
+                source[(size_t) sy1 * source_width + sx], source[(size_t) sy1 * source_width + sx1]
+            };
+            uint8_t * planes[3] = { work->r, work->g, work->b };
+            for (int c = 0; c < 3; c++) {
+                uint32_t v[4];
+                for (int i = 0; i < 4; i++) {
+                    if (c == 0) v[i] = ((px[i] >> 11) & 0x1f) * 255u / 31u;
+                    else if (c == 1) v[i] = ((px[i] >> 5) & 0x3f) * 255u / 63u;
+                    else v[i] = (px[i] & 0x1f) * 255u / 31u;
+                }
+                uint32_t top = (v[0] * (65536u - fx) + v[1] * fx) >> 16;
+                uint32_t bottom = (v[2] * (65536u - fx) + v[3] * fx) >> 16;
+                planes[c][y * w + x] = (uint8_t) ((top * (65536u - fy) + bottom * fy) >> 16);
+            }
+        }
+    }
+    return true;
+}
+
+/* Blurred planes to the output picture and, with an overlay weight, a second
+ * one after it with the overlay blended in. */
+static uint8_t * render_output(const work_planes_t * work, int out_width, int out_height,
+                               int darken_num, int darken_den, uint32_t tint_rgb, int tint_weight,
+                               uint32_t overlay_rgb, int overlay_weight,
+                               frosted_glass_cancel_fn cancel_cb, void * user_data) {
+    const int w = FROSTED_RGB565_WORK_WIDTH;
+    size_t output_pixels = (size_t) out_width * (size_t) out_height;
+    uint8_t * out_bytes = malloc(output_pixels * (overlay_weight ? 4u : 2u));
+    uint32_t * x_fp_table = malloc((size_t) out_width * sizeof(*x_fp_table));
+    if (!out_bytes || !x_fp_table) goto fail;
+
+    /* x_fp is identical for every output row. Keep the existing fixed-point
+     * mapping exactly, but calculate its 64-bit division once per column. */
+    for (int x = 0; x < out_width; x++) {
+        if (frosted_glass_cancelled(cancel_cb, user_data)) goto fail;
+        x_fp_table[x] = out_width > 1
+            ? (uint32_t) (((uint64_t) x * (w - 1) << 16) / (out_width - 1)) : 0;
+    }
+    /* Keep the existing narrowing and upper clamp semantics in one lookup.
+     * In particular, preserve the platform's int conversion for extreme
+     * ratios instead of changing overflow behavior as part of this speedup. */
+    /* One table per channel: darken, then blend toward the tint before the
+     * dither, so a tinted backdrop is quantized once like an untinted one. */
+    int lut[3][256];
+    int overlay_lut[3][256];
+    frosted_glass_color_tables(lut, overlay_lut, darken_num, darken_den,
+                               tint_rgb, tint_weight, overlay_rgb, overlay_weight);
+    if (!frosted_glass_render_layers(work->r, work->g, work->b, w, FROSTED_RGB565_WORK_HEIGHT,
+                                     out_width, out_height, x_fp_table, lut, overlay_lut,
+                                     overlay_weight != 0, out_bytes, cancel_cb, user_data)) goto fail;
+    free(x_fp_table);
+    return out_bytes;
+
+fail:
+    free(out_bytes);
+    free(x_fp_table);
+    return NULL;
+}
+
 uint8_t * frosted_glass_blur_rgb565_layers_cancelable(const uint16_t * source,
                                                       int source_width, int source_height,
                                                       int out_width, int out_height,
@@ -145,196 +344,30 @@ uint8_t * frosted_glass_blur_rgb565_layers_cancelable(const uint16_t * source,
     }
     if (frosted_glass_cancelled(cancel_cb, user_data)) return NULL;
 
-    if (blur_radius < 0) blur_radius = 0;
-    if (blur_radius > 64) blur_radius = 64;
-    if (blur_passes < 0) blur_passes = 0;
-    if (blur_passes > 16) blur_passes = 16;
+    blur_radius = clamp_int(blur_radius, 0, 64);
+    blur_passes = clamp_int(blur_passes, 0, 16);
     if (darken_num < 0) darken_num = 0;
     if (darken_den <= 0) darken_den = 1;
-    if (tint_weight < 0) tint_weight = 0;
-    if (tint_weight > 256) tint_weight = 256;
-    if (overlay_weight < 0) overlay_weight = 0;
-    if (overlay_weight > 256) overlay_weight = 256;
+    tint_weight = clamp_int(tint_weight, 0, 256);
+    overlay_weight = clamp_int(overlay_weight, 0, 256);
 
     const int w = FROSTED_RGB565_WORK_WIDTH;
     const int h = FROSTED_RGB565_WORK_HEIGHT;
-    const size_t work_bytes = (size_t) w * (size_t) h;
-    uint8_t * r = malloc(work_bytes);
-    uint8_t * g = malloc(work_bytes);
-    uint8_t * b = malloc(work_bytes);
-    uint8_t * tmp = malloc(work_bytes);
-    if (!r || !g || !b || !tmp) {
-        free(r); free(g); free(b); free(tmp);
-        return NULL;
+    work_planes_t work;
+    uint8_t * out = NULL;
+    if (work_planes_alloc(&work)) {
+        crop_t crop = center_crop(source_width, source_height, out_width, out_height);
+        bool ok = crop.w >= w && crop.h >= h
+            ? shrink_by_average(source, source_width, &crop, mirror_y, &work, cancel_cb, user_data)
+            : resample_bilinear(source, source_width, source_height, &crop, mirror_y, &work, cancel_cb, user_data);
+        uint8_t * planes[3] = { work.r, work.g, work.b };
+        for (int c = 0; ok && c < 3; c++)
+            ok = frosted_glass_blur_passes(planes[c], work.tmp, w, h, blur_radius, blur_passes, cancel_cb, user_data);
+        if (ok) out = render_output(&work, out_width, out_height, darken_num, darken_den, tint_rgb, tint_weight,
+                                    overlay_rgb, overlay_weight, cancel_cb, user_data);
     }
-
-    /* Center-crop the input to the output aspect ratio before downsampling. */
-    int crop_x = 0, crop_y = 0;
-    int crop_w = source_width, crop_h = source_height;
-    if ((int64_t) source_width * out_height > (int64_t) source_height * out_width) {
-        crop_w = (int) ((int64_t) source_height * out_width / out_height);
-        if (crop_w < 1) crop_w = 1;
-        crop_x = (source_width - crop_w) / 2;
-    } else {
-        crop_h = (int) ((int64_t) source_width * out_height / out_width);
-        if (crop_h < 1) crop_h = 1;
-        crop_y = (source_height - crop_h) / 2;
-    }
-
-    if (crop_w >= w && crop_h >= h) {
-        int x_start[FROSTED_RGB565_WORK_WIDTH];
-        int x_end[FROSTED_RGB565_WORK_WIDTH];
-        for (int x = 0; x < w; x++) {
-            x_start[x] = crop_x + (int) (((int64_t) x * crop_w) / w);
-            x_end[x] = crop_x + (int) (((int64_t) (x + 1) * crop_w) / w);
-        }
-
-        uint32_t acc_r[FROSTED_RGB565_WORK_WIDTH];
-        uint32_t acc_g[FROSTED_RGB565_WORK_WIDTH];
-        uint32_t acc_b[FROSTED_RGB565_WORK_WIDTH];
-
-        for (int y = 0; y < h; y++) {
-            if (frosted_glass_cancelled(cancel_cb, user_data)) {
-                free(r); free(g); free(b); free(tmp);
-                return NULL;
-            }
-            int dst_y = mirror_y ? (h - 1 - y) : y;
-            int y0, y1;
-            if (!mirror_y) {
-                y0 = crop_y + (int) (((int64_t) dst_y * crop_h) / h);
-                y1 = crop_y + (int) (((int64_t) (dst_y + 1) * crop_h) / h);
-            } else {
-                y0 = crop_y + crop_h - (int) (((int64_t) (dst_y + 1) * crop_h) / h);
-                y1 = crop_y + crop_h - (int) (((int64_t) dst_y * crop_h) / h);
-            }
-            uint32_t cell_h = (uint32_t) (y1 - y0);
-
-            memset(acc_r, 0, sizeof(acc_r));
-            memset(acc_g, 0, sizeof(acc_g));
-            memset(acc_b, 0, sizeof(acc_b));
-
-            for (int sy = y0; sy < y1; sy++) {
-                if (frosted_glass_cancelled(cancel_cb, user_data)) {
-                    free(r); free(g); free(b); free(tmp);
-                    return NULL;
-                }
-                const uint16_t * src_row = source + (size_t) sy * source_width;
-                for (int x = 0; x < w; x++) {
-                    uint32_t r_sum = 0, g_sum = 0, b_sum = 0;
-                    int sx_end = x_end[x];
-                    for (int sx = x_start[x]; sx < sx_end; sx++) {
-                        uint16_t px = src_row[sx];
-                        r_sum += (px >> 11) & 0x1fu;
-                        g_sum += (px >> 5) & 0x3fu;
-                        b_sum += px & 0x1fu;
-                    }
-                    acc_r[x] += r_sum;
-                    acc_g[x] += g_sum;
-                    acc_b[x] += b_sum;
-                }
-            }
-
-            size_t dst_row_offset = (size_t) dst_y * w;
-            for (int x = 0; x < w; x++) {
-                uint32_t cell_w = (uint32_t) (x_end[x] - x_start[x]);
-                uint64_t count = (uint64_t) cell_w * cell_h;
-                if (count == 0) {
-                    r[dst_row_offset + x] = 0;
-                    g[dst_row_offset + x] = 0;
-                    b[dst_row_offset + x] = 0;
-                } else {
-                    r[dst_row_offset + x] = (uint8_t) (((uint64_t) acc_r[x] * 255u) / (count * 31u));
-                    g[dst_row_offset + x] = (uint8_t) (((uint64_t) acc_g[x] * 255u) / (count * 63u));
-                    b[dst_row_offset + x] = (uint8_t) (((uint64_t) acc_b[x] * 255u) / (count * 31u));
-                }
-            }
-        }
-    } else {
-        for (int y = 0; y < h; y++) {
-            if (frosted_glass_cancelled(cancel_cb, user_data)) {
-                free(r); free(g); free(b); free(tmp);
-                return NULL;
-            }
-            uint32_t crop_y_fp = h > 1
-                ? (uint32_t) (((uint64_t) y * (uint32_t) (crop_h - 1) << 16) / (h - 1)) : 0;
-            if (mirror_y) crop_y_fp = ((uint32_t) (crop_h - 1) << 16) - crop_y_fp;
-            uint32_t sy_fp = ((uint32_t) crop_y << 16) + crop_y_fp;
-            int sy = (int) (sy_fp >> 16);
-            int sy1 = sy + 1 < source_height ? sy + 1 : sy;
-            uint32_t fy = sy_fp & 0xffffu;
-            for (int x = 0; x < w; x++) {
-                uint32_t sx_fp = (uint32_t) crop_x << 16;
-                if (w > 1) sx_fp += (uint32_t) (((uint64_t) x * (uint32_t) (crop_w - 1) << 16) / (w - 1));
-                int sx = (int) (sx_fp >> 16);
-                int sx1 = sx + 1 < source_width ? sx + 1 : sx;
-                uint32_t fx = sx_fp & 0xffffu;
-                uint16_t px[4] = {
-                    source[(size_t) sy * source_width + sx], source[(size_t) sy * source_width + sx1],
-                    source[(size_t) sy1 * source_width + sx], source[(size_t) sy1 * source_width + sx1]
-                };
-                uint8_t * planes[3] = { r, g, b };
-                for (int c = 0; c < 3; c++) {
-                    uint32_t v[4];
-                    for (int i = 0; i < 4; i++) {
-                        if (c == 0) v[i] = ((px[i] >> 11) & 0x1f) * 255u / 31u;
-                        else if (c == 1) v[i] = ((px[i] >> 5) & 0x3f) * 255u / 63u;
-                        else v[i] = (px[i] & 0x1f) * 255u / 31u;
-                    }
-                    uint32_t top = (v[0] * (65536u - fx) + v[1] * fx) >> 16;
-                    uint32_t bottom = (v[2] * (65536u - fx) + v[3] * fx) >> 16;
-                    planes[c][y * w + x] = (uint8_t) ((top * (65536u - fy) + bottom * fy) >> 16);
-                }
-            }
-        }
-    }
-
-    if (!frosted_glass_blur_passes(r, tmp, w, h, blur_radius, blur_passes, cancel_cb, user_data) ||
-        !frosted_glass_blur_passes(g, tmp, w, h, blur_radius, blur_passes, cancel_cb, user_data) ||
-        !frosted_glass_blur_passes(b, tmp, w, h, blur_radius, blur_passes, cancel_cb, user_data)) {
-        free(r); free(g); free(b); free(tmp);
-        return NULL;
-    }
-
-    size_t output_pixels = (size_t) out_width * (size_t) out_height;
-    size_t output_bytes = output_pixels * (overlay_weight ? 4u : 2u);
-    uint8_t * out_bytes = malloc(output_bytes);
-    uint32_t * x_fp_table = malloc((size_t) out_width * sizeof(*x_fp_table));
-    if (!out_bytes || !x_fp_table) {
-        free(out_bytes);
-        free(x_fp_table);
-        free(r); free(g); free(b); free(tmp);
-        return NULL;
-    }
-    /* x_fp is identical for every output row. Keep the existing fixed-point
-     * mapping exactly, but calculate its 64-bit division once per column. */
-    for (int x = 0; x < out_width; x++) {
-        if (frosted_glass_cancelled(cancel_cb, user_data)) {
-            free(out_bytes); free(x_fp_table);
-            free(r); free(g); free(b); free(tmp);
-            return NULL;
-        }
-        x_fp_table[x] = out_width > 1
-            ? (uint32_t) (((uint64_t) x * (w - 1) << 16) / (out_width - 1)) : 0;
-    }
-    /* Keep the existing narrowing and upper clamp semantics in one lookup.
-     * In particular, preserve the platform's int conversion for extreme
-     * ratios instead of changing overflow behavior as part of this speedup. */
-    /* One table per channel: darken, then blend toward the tint before the
-     * dither, so a tinted backdrop is quantized once like an untinted one. */
-    int lut[3][256];
-    int overlay_lut[3][256];
-    frosted_glass_color_tables(lut, overlay_lut, darken_num, darken_den,
-                               tint_rgb, tint_weight, overlay_rgb, overlay_weight);
-    if (!frosted_glass_render_layers(r, g, b, w, h, out_width, out_height,
-                                    x_fp_table, lut, overlay_lut, overlay_weight != 0,
-                                    out_bytes, cancel_cb, user_data)) {
-        free(out_bytes); free(x_fp_table);
-        free(r); free(g); free(b); free(tmp);
-        return NULL;
-    }
-    free(x_fp_table);
-    free(r); free(g); free(b); free(tmp);
-    return out_bytes;
+    work_planes_free(&work);
+    return out;
 }
 
 uint8_t * frosted_glass_blur_rgb565_cancelable(const uint16_t * source,

@@ -456,20 +456,9 @@ static bool dac_gadget_may_be_bound(void) {
 }
 #endif
 
-/* Generic teardown of a configfs gadget directory -- doesn't
- * assume any particular function name is inside, unlike the stock stop
- * scripts (uac_device_config.sh's uac_stop(), usb_dev_mass_storage.sh's
- * storage_stop()), which each hardcode exactly one function name and
- * silently fail to finish (their targeted rm/rmdir just no-op on a path
- * that doesn't exist, and the final rmdir on the gadget dir itself then
- * fails since it's non-empty) if a MISMATCHED function from a different
- * mode's incomplete previous teardown is what's actually there. Confirmed
- * on a real device: this is exactly how android0 ended up permanently
- * stuck with a stale mass_storage.0 that DAC's own stop script couldn't
- * remove, silently corrupting every subsequent switch attempt. Called
- * after the stock stop scripts as a guarantee, not a replacement for
- * them -- they still do the real process-killing side effects (killall
- * adbd/adbserver.sh) this doesn't attempt to duplicate. */
+/* Generic configfs gadget teardown helpers: handle any leftover function name, unlike stock stop scripts that
+ * hardcode one function name and fail rmdir when a mismatched function remains. Called after stock stop scripts
+ * as a cleanup guarantee (stock scripts still handle daemon kills such as adbd/adbserver.sh). */
 static void write_udc(const char * gadget_dir, const char * value) {
     char path[300];
     snprintf(path, sizeof(path), "%s/UDC", gadget_dir);
@@ -644,18 +633,8 @@ static bool usb_mode_control_apply_gadget_locked(usb_mode_t mode) {
     const char * storage_device = mode == USB_MODE_STORAGE ? storage_backing_device() : "/dev/mmcblk0";
     usb_dac_bridge_stop(); /* no-op unless we're actually leaving DAC mode */
 
-    /* Deliberately does NOT call uac_device_config.sh's own "stop" --
-     * confirmed on a real device that uac_stop()'s very first line (`echo 0
-     * > /sys/class/usb_gadget/android0/soft_disconnect`, a stale reference
-     * to the legacy sysfs class path rather than the configfs one this
-     * script otherwise uses throughout) blocks indefinitely on this
-     * device/kernel. Every call ate the full subprocess timeout and never
-     * reached its actual cleanup code, which is how android0 ended up
-     * permanently stuck with stale leftover functions poisoning every
-     * later switch. force_clean_gadget_dir() below (which only touches the
-     * safe configfs paths, confirmed working directly against this exact
-     * leftover state) handles android0 teardown unconditionally instead,
-     * for both DAC and Storage. */
+    /* Do not run `uac_device_config.sh stop`: its write to legacy /sys/class/usb_gadget/android0/soft_disconnect
+     * blocks indefinitely on this kernel. force_clean_gadget_dir() below tears down android0 via configfs instead. */
 
     if (!stop_usb_adb()) return false;
 

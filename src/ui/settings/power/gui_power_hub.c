@@ -344,17 +344,8 @@ void start_power_off_countdown(void) {
 }
 
 void build_power_off_countdown_popup(void) {
-    /* lv_layer_sys(), not lv_layer_top() -- the status bar band lives on
-     * lv_layer_top() and several places in gui_shell_drawer_motion.c explicitly
-     * re-foreground it above every other lv_layer_top() sibling (quick
-     * drawer, drag motion, etc: "the status bar stays above THAT"), which
-     * fought back against this popup's own one-time move-to-foreground and
-     * left the status bar rendering uncovered/unblurred as a strip across
-     * the top. lv_layer_sys() is documented as always above both the
-     * normal screen AND lv_layer_top(), so this needs no z-order fight at
-     * all -- already the pattern used elsewhere in this codebase (see
-     * gui_lyrics.c/gui_network.c/gui_settings.c's own mask objects) for
-     * anything that must cover literally everything. */
+    /* Place on lv_layer_sys() rather than lv_layer_top() so drawer/status-bar
+     * foregrounding on lv_layer_top() cannot draw above this full-screen overlay. */
     lv_obj_t * top = lv_layer_sys();
 
     power_action_overlay.backdrop = lv_obj_create(top);

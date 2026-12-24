@@ -11,6 +11,10 @@
 #include "lvgl/lvgl.h"
 #include "../../assets/assets.h"
 #include "../../application/gui.h"
+#include "../../shell/gui_navigation.h"
+#include "../../shell/gui_notifications.h"
+#include "../../../audio/engine/audio.h"
+#include "gui_player.h"
 #include "../../widgets/builders/screen_builders.h"
 
 #include "../../../core/persistence/settings.h"
@@ -51,27 +55,6 @@ typedef struct {
 #define LYRICS_AUTO_FOLLOW_RESUME_MS 3000L
 #define LYRICS_FONT_SIZE_OPTION_COUNT (sizeof(lyrics_font_size_options) / sizeof(lyrics_font_size_options[0]))
 
-extern lv_font_t app_font_lyrics;
-extern void enable_gesture_bubble_recursive(lv_obj_t * parent);
-extern lv_obj_t * add_pill_row_base(lv_obj_t * parent, const char * text);
-extern void show_error_toast(const char * msg);
-extern void gui_navigation_invalidate_font_snapshots(void);
-
-
-extern lv_style_t style_theme_screen_bg;
-extern lv_style_t style_theme_text_primary;
-extern lv_style_t style_theme_text_secondary;
-extern lv_style_t style_theme_row;
-extern lv_style_t style_theme_text_muted;
-extern lv_style_t style_theme_list_padding;
-extern lv_style_t style_button_pressed;
-
-extern void nav_push(lv_obj_t * screen);
-extern void nav_pop(void);
-extern void nav_reset_to_home(void);
-extern void finalize_screen_navigation(lv_obj_t * screen);
-extern void generic_back_cb(lv_event_t * e);
-
 static lv_obj_t * lyrics_screen;
 /* ---- Fullscreen lyrics view state -- see build_lyrics_screen() and the
  * async .lrc load / backdrop generation just above poll_cover_decode()'s
@@ -100,9 +83,6 @@ typedef struct {
     int lyrics_generation;
 } lyrics_backdrop_request_t;
 
-extern void audio_seek(double seconds);
-extern double audio_get_position_seconds(void);
-
 typedef struct {
     int generation;
     int for_index;
@@ -110,9 +90,6 @@ typedef struct {
     subsonic_server_t server;
     char song_id[64], artist[128], title[128];
 } lyrics_load_request_t;
-extern player_settings_t current_settings;
-extern lv_font_t app_font_22;
-extern void sync_player_topbar_visibility(lv_obj_t * screen);
 
 bool current_lyrics_plain_mode = false;
 static char * current_lyrics_plain_text = NULL;
@@ -616,16 +593,8 @@ static void lyrics_ensure_layout_width(bool force_layout_rebuild, int32_t row_wi
 static void lyrics_ensure_layout(bool force_layout_rebuild) {
     lyrics_ensure_layout_width(force_layout_rebuild, lyrics_target_row_width());
 }
-/* Re-syncs the row pool/spacer/empty-state to whatever current_lyrics_doc
- * currently holds -- called on every open (open_lyrics_screen() below) and
- * whenever lyrics_timer_cb() notices the doc changed while already open
- * (a track change while the user is looking at this screen). Always resets
- * scroll to the top and re-enables auto-follow, so both a fresh open and a
- * new track start from the same, predictable state rather than wherever a
- * previous track's manual scroll happened to leave it.
- *
- * force_layout_rebuild: gui_lyrics_refresh_layout() (font size / custom font
- * changed) must pass true -- see lyrics_ensure_layout() for the cache key. */
+/* Syncs the row pool, spacer, and empty state to current_lyrics_doc, resetting scroll to top and re-enabling auto-follow.
+ * Pass force_layout_rebuild=true when font size or custom font changes. */
 static void lyrics_reset_pool(bool force_layout_rebuild) {
     lyrics_cancel_follow_scroll();
     lyrics_update_empty_text();
@@ -760,21 +729,8 @@ static void lyrics_list_click_cb(lv_event_t * e) {
     void (*on_empty_tap)(void) = lyrics_embedded && lyrics_area_mode ? lyrics_look.on_empty_tap : NULL;
     if (on_empty_tap) on_empty_tap();
 }
-/* Shared shutdown for every way out of this screen (manual swipe-back below,
- * and lyrics_timer_cb()'s own auto-close when a track change resolves to no
- * lyrics) -- pauses the timer and drops the backdrop before nav_pop().
- * Real bug caught in review: the backdrop (~768KB RGB565, LYRICS_BACKDROP_
- * WIDTH x HEIGHT x 2) stayed allocated for the rest of the app's runtime
- * after leaving this screen -- not a leak (poll_lyrics_backdrop() already
- * frees the previous one before replacing it on the NEXT open), but a
- * needless standing hold on a device with ~56MB total RAM. Freed here
- * instead. lyrics_backdrop_img is re-hidden so a stale freed pointer in
- * current_lyrics_backdrop_dsc can't get redrawn before the next open's own
- * launch_lyrics_backdrop_decode() lands a fresh one -- open_lyrics_screen()
- * already falls back to a plain dark background for that brief window
- * regardless (see launch_lyrics_backdrop_decode()'s own comment), so this
- * costs nothing new on re-entry beyond that already-accepted, already-
- * documented gap. */
+/* Shared exit cleanup (manual close and auto-close on track change): cancels follow-scroll animation,
+ * pauses lyrics_timer, and hides the backdrop image before nav_pop(). */
 void gui_lyrics_prepare_exit(void) {
     lyrics_cancel_follow_scroll();
     lv_timer_pause(lyrics_timer);
@@ -841,46 +797,15 @@ static void lyrics_timer_update(bool animate_scroll) {
 
     if (current_lyrics_doc_for_index != lyrics_pool_synced_for_index ||
         current_lyrics_doc_generation != lyrics_pool_synced_generation) {
-        /* current_lyrics_doc_for_index changes synchronously the moment the
-         * track changes (gui_lyrics_load_track()), well before the
-         * background .lrc/tag load (poll_lyrics_load(), on gui.c's own
-         * slower 500ms poll) has had a chance to resolve -- gui_lyrics_load_
-         * track() clears current_lyrics_doc_valid/current_lyrics_plain_mode
-         * to false right away too, so judging "no lyrics" on that momentary
-         * state would misjudge a track that does have lyrics, and -- since
-         * lyrics_pool_synced_for_index would already match by the time the
-         * real result lands -- never get a second chance to display them.
-         * Wait until the load actually resolves (or confirm none was
-         * needed at all, e.g. a remote track: launch_lyrics_load() then
-         * never runs and lyrics_load_generation is left unbumped) before
-         * deciding anything. */
+        /* gui_lyrics_load_track() updates current_lyrics_doc_for_index and clears valid/plain flags immediately before the
+         * background load finishes. Wait until the generation matches (or stays unbumped for remote tracks) before deciding
+         * whether the new track has lyrics, otherwise a valid track would be treated as empty and never retried. */
         if (current_lyrics_doc_generation != lyrics_load_generation) return;
 
         if (!lyrics_embedded && !current_lyrics_doc_valid && !current_lyrics_plain_mode) {
-            /* The song this screen was showing lyrics for changed (manual
-             * skip or natural end-of-track advance) and the new one has
-             * none -- close back out instead of sitting on the "No
-             * synchronized lyrics found" placeholder for a track the user
-             * never asked to view lyrics for. open_lyrics_screen() already
-             * pre-syncs lyrics_pool_synced_for_index before this timer's
-             * first tick, so this branch only ever fires for a genuine
-             * track change while already open, never the initial open of a
-             * track that already has no lyrics (that case still shows the
-             * placeholder, unchanged).
-             *
-             * Real bug caught in cross-check: close_lyrics_screen() calls
-             * nav_pop(), which does a REAL stack decrement and its own
-             * screen_transition_slide(). A user's live back-swipe (still
-             * being dragged, gui_shell_gestures.c's back_swipe_tracking) already has
-             * slide_transition_active set, so that nested transition would
-             * return NULL and fall back to an immediate lv_screen_load()
-             * out from under the still-live-dragged overlay -- and the
-             * back-swipe's own nav_pop_stack_only() at release would then
-             * double-decrement the stack (commit) or strand a
-             * paused/hidden Lyrics screen that's no longer even on the
-             * stack (cancel). Defer instead: the condition above isn't
-             * consumed by this early return, so it retries every tick
-             * until the gesture resolves and this fires cleanly. */
+            /* Auto-close when the track changes while open and the new track has no lyrics (initial open pre-syncs the index so it keeps the placeholder).
+             * Defer while a navigation transition or live back-swipe is active: calling nav_pop() mid-swipe would corrupt the nav stack
+             * or load a screen under the dragged overlay. Returning early leaves the mismatch intact to retry on the next tick. */
             if (gui_navigation_transition_in_progress()) return;
             close_lyrics_screen();
             return;
@@ -1311,11 +1236,6 @@ void lyrics_font_size_settings_row_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     open_lyrics_font_size_screen();
 }
-
-
-extern void player_transition_mark_dirty(void);
-extern bool audio_is_playing(void);
-extern const char * asset_path(const char * name);
 
 void gui_lyrics_init(void) {
     lyrics_screen = build_lyrics_screen();

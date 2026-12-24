@@ -52,21 +52,10 @@ typedef struct {
     bool has_submenu_mode;
 } theme_file_t;
 
-/**
- * Parses a pure native .theme file from the filesystem.
- *
- * Security Note:
- * - Icon paths parsed into icon_root, drawer_root, and icon_overrides (source/relpath)
- *   are UNTRUSTED external input. The consumer MUST validate that paths resolve
- *   within safe allowed roots and do not access reserved plugin storage/secrets
- *   or escape directories via traversal or symlinks before opening or exposing them.
- *
- * Requirements:
- * - Does not call LVGL, modify global state, or persist anything.
- * - Leaves `out` completely untouched on failure.
- * - If parsing succeeds, returns true.
- * - On failure, returns false and fills `error` (if non-NULL and error_size > 0).
- */
+/* Parses a native .theme file without touching LVGL, global state, or disk persistence.
+ * Returns true on success; on failure returns false, leaves `out` untouched, and fills `error` (if non-NULL and error_size > 0).
+ * Security: parsed icon_root, drawer_root, and icon_overrides paths are untrusted; consumers must validate
+ * they stay inside allowed roots and cannot escape via traversal/symlinks or touch reserved plugin storage/secrets. */
 bool theme_file_parse(const char *path, theme_file_t *out, char *error, size_t error_size);
 
 #endif /* THEME_FILE_H */

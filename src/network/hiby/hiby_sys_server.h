@@ -3,16 +3,9 @@
 
 #include <stdbool.h>
 
-/* Outbound playback status reporting to /var/run/sys_server.
- *
- * Reports playback status, metadata, position, and absolute volume to the
- * system service sys_server, which relays them as D-Bus PropertiesChanged
- * signals for AVRCP queries (e.g. car displays, headphones with screens).
- *
- * Target-only: /var/run/sys_server exists on real hardware. Failures to connect
- * or send are silently ignored. Safe to call from any thread. Reports are
- * copied into bounded latest-value slots; socket I/O and Bluetooth queries
- * run on a background worker. Intermediate updates may be coalesced. */
+/* Target-only outbound AVRCP reporting to /var/run/sys_server (relayed as D-Bus PropertiesChanged; errors ignored).
+ * Safe from any thread: updates are copied into bounded latest-value slots (coalescing intermediates),
+ * while socket I/O and Bluetooth queries run on a background worker. */
 
 void hiby_sys_server_report_playback_status(bool playing);
 

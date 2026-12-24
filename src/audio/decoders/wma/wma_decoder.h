@@ -4,19 +4,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* WMA (v1/v2 "WMA Standard", the lossy codecs -- not WMA Pro or WMA
- * Lossless) decoding, driven by src/asf_demux.c for container parsing. A
- * from-scratch reimplementation of the algorithm described by FFmpeg's
- * libavcodec/wma.c + wmadec.c (the codec itself was never officially
- * published by Microsoft; FFmpeg's decoder is the practical reference).
- * The Huffman/critical-band/LSP-codebook constants in wma_tables.h are
- * format-mandated numeric data (an encoder and decoder must agree on them
- * bit-for-bit), not creative expression, and were pulled out with a small
- * extraction script rather than hand-copied.
- *
- * Verified against a real ground-truth file: a 440Hz sine wave encoded to
- * WMAv2/128kbps with ffmpeg, decoded here and compared against ffmpeg's
- * own decode of the same file. */
+/* Lossy WMA v1/v2 ("WMA Standard", not Pro or Lossless) decoder paired with
+ * src/asf_demux.c, implementing the algorithm referenced in FFmpeg's wmadec.
+ * Table constants in wma_tables.h are format-mandated codec tables. */
 
 #include "../../engine/decoder_result.h"
 

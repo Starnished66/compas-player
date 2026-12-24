@@ -15,6 +15,7 @@
 #include "../text/rendering/gui_text_input.h"
 #include "../widgets/builders/screen_builders.h"
 #include "../shell/gui_navigation.h"
+#include "../shell/gui_shell.h"
 #include "../../library/metadata/parsing/metadata.h"
 #include "../../audio/engine/audio.h"
 #include "../../core/persistence/settings.h"
@@ -25,37 +26,9 @@
 #include <string.h>
 #include <limits.h>
 
-
-extern lv_style_t list_row_style;
-extern lv_style_t list_row_pressed_style;
-extern lv_style_t style_theme_text_muted;
-extern lv_style_t style_theme_screen_bg;
-extern player_settings_t current_settings;
-
-extern void nav_push(lv_obj_t * screen);
-extern void nav_pop(void);
-extern void row_label_enable_marquee(lv_obj_t * label);
-extern void register_swipe_dead_zone(lv_obj_t * obj);
-extern void unregister_swipe_dead_zone(lv_obj_t * obj);
-extern void play_track_at(int target);
-extern void audio_engine_toggle_play_pause(void);
-extern void audio_engine_next_track(void);
-extern void audio_engine_prev_track(void);
-
-
-
-/* ---- Plugin list screens (src/plugins/manager/plugin_list_screens.c's gui_plugin_show_list()
- * bridge) ----
- *
- * A small pool of reusable screens, not one shared screen, because a plugin
- * can chain plugin.show_list() calls (e.g. Audiobooks: pick a book -> pick
- * a chapter) -- nav_push() treats pushing the screen already on top of the
- * stack as a no-op reload rather than a real push (see its own comment), so
- * a single shared screen would make Back skip the first list entirely once
- * a second was opened on top of it. Four levels covers any realistic
- * plugin nesting depth with headroom under NAV_STACK_MAX (16); reusing a
- * still-on-the-stack slot beyond that is a known, accepted bound rather
- * than something plugins are expected to hit. */
+/* Reusable pool of plugin list screens because nav_push() treats pushing the
+ * current top screen as a reload, so chained plugin.show_list() calls need
+ * distinct screens for Back. Four slots bound typical nesting under NAV_STACK_MAX. */
 static lv_obj_t * plugin_list_screens[PLUGIN_LIST_SCREEN_POOL_SIZE];
 static lv_obj_t * plugin_list_title_labels[PLUGIN_LIST_SCREEN_POOL_SIZE];
 static lv_obj_t * plugin_list_lists[PLUGIN_LIST_SCREEN_POOL_SIZE];
@@ -817,28 +790,9 @@ void gui_plugin_play_paths(const char * const * paths, int count, int start_inde
     else on_file_selected_stay(new_playlist, count, start_index);
 }
 
-/* Same shape as gui_plugin_play_paths() above, for a remote-provider queue
- * (plugin.play_remote()/queue_remote_list()): builds one synthetic
- * "remote://<provider>/<track_id>" playlist[] entry per track (see
- * remote_track.h's own comment on why this, not the real stream_url, is
- * what playlist[]/last_track/Favorites ever see) and publishes the
- * matching descriptor table before handing off to the same on_file_
- * selected() every other play-launch path uses. plugin_events.c has
- * already validated every field (bounded lengths, non-empty provider/
- * track_id) before calling this -- this function re-validates anyway
- * (every remote_track_make_key() result checked, no unconditional malloc)
- * rather than trusting a caller-supplied invariant, since a NULL/failed
- * allocation or an unvalidated key here would otherwise reach strdup()
- * with an uninitialized buffer.
- *
- * Nothing is published until the ENTIRE new queue (both the playlist[]
- * strings and the remote_track_meta_t table) is ready to go: new_playlist
- * is fully built (and freed again on any failure) before
- * remote_track_meta_set_all() is even called, and that call's own
- * all-or-nothing publish (see its own comment) means a malformed or OOM
- * failure at either step leaves whatever was already playing completely
- * untouched, never a playlist[] that references a since-replaced (or
- * never-published) remote_track_meta_t table. */
+/* Builds synthetic "remote://<provider>/<track_id>" playlist entries and
+ * publishes the metadata table all-or-nothing before handoff. Re-validates
+ * every key and allocation so any failure leaves current playback untouched. */
 void gui_plugin_play_remote_tracks(const remote_track_meta_t * tracks, int count, int start_index) {
     if (count <= 0) return;
     if (!gui_player_local_playback_allowed()) return;
@@ -1638,22 +1592,9 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
         }
     }
 
-    /* WHY BLIND ROUND-ROBIN IS WRONG:
-     * A common pattern is: open plugin settings list (slot 0) -> tap an option
-     * to open a child list (slot 1) -> back (to slot 0) -> tap a DIFFERENT
-     * option. If we just blindly used pool_next, that second child descent
-     * would wrap to slot 0 -- overwriting the STILL-LIVE parent screen
-     * underneath it, and failing to increment the nav stack since we'd push a
-     * screen already at the top.
-     *
-     * We fix this narrow but common pattern by checking liveness across the
-     * whole nav stack. Note: the pool can still be exhausted by deep
-     * SIMULTANEOUS nesting (e.g., 3+ levels deep without popping). In that
-     * exhaustion case, we fall back to the old round-robin behavior, which
-     * IS still destructive: it silently overwrites a still-navigably-reachable
-     * ancestor screen's content AND releases its Lua callback references (unlike
-     * row truncation which just degrades gracefully).
-     */
+    /* Pick a slot not currently on the nav stack so opening a child list after
+     * Back cannot overwrite its live parent. Falls back to round-robin if every
+     * slot is simultaneously nested, overwriting an ancestor and its Lua refs. */
     if (slot < 0) {
         slot = plugin_settings_list_pool_next;
         for (int i = 0; i < PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE; i++) {

@@ -6,20 +6,11 @@
 
 #define HW_VOLUME_MAX_RAW 230 /* hardware volume raw value: full attenuation / silence */
 
-/* Shared PCM output device for the target build -- local hardware (via tinyalsa),
- * a connected Bluetooth accessory, or USB DAC (PCM via aplay, DSD via tinyalsa). Used by both
- * audio.c's playback thread and usb_dac_bridge.c's USB DAC bridge thread.
- *
- * The implementation enforces one owner thread from a successful ensure() until
- * its close(). Calls to ensure()/write()/close() from another thread fail or
- * no-op immediately (writes return false with zero frames), including when the
- * owner is blocked in device I/O; this keeps a timed-out USB DAC bridge writer
- * from sharing or destroying handles used by a later playback owner. Any failed
- * ensure() releases its reservation so another caller can retry. The owner
- * must close before exiting its thread. Route setters and state queries may
- * still be called from other threads; they never wait for device I/O.
- *
- * Target build only; host simulator uses SDL. */
+/* Shared target-build PCM/DSD output device (local tinyalsa, Bluetooth/USB via aplay, USB DSD via tinyalsa); host simulator uses SDL.
+ * Enforces a single owner thread from a successful ensure() until close(): non-owner ensure()/write()/close() calls fail or no-op
+ * immediately (writes return false with 0 frames), even while the owner is blocked in device I/O.
+ * A failed ensure() releases its reservation; the owner must close() before exiting its thread.
+ * Route setters and state queries are safe from any thread and never wait on device I/O. */
 
 /* Coherent output snapshot. Bluetooth and USB PCM use ALSA plug conversion;
  * only local output and direct USB DSD report the negotiated hardware format. */
@@ -86,23 +77,11 @@ bool audio_output_dop_supported(void);
  * Call from the output owner thread. */
 bool audio_output_dop_rate_refused(unsigned int sample_rate);
 
-/* Writes frames to whatever audio_output_ensure() last successfully opened.
- * Blocks until delivery completes (tinyalsa pcm_writei() for local hardware;
- * pipe back-pressure from aplay's ALSA write for BT/USB).
- *
- * If out_frames_written is non-NULL, stores the exact number of frames
- * successfully delivered before any error occurred (allowing callers to
- * retry only the remaining undelivered suffix without duplicating audio).
- *
- * Bluetooth uses a stable S24 pipe; narrow samples are widened exactly
- * before writing. The local and USB S24 paths require write_s24().
- * Returns true if ALL requested frames were successfully delivered.
- * Returns false on partial delivery, write error, or if no device is open.
- * A call from a thread that does not own the current ensure() reservation
- * returns false immediately with zero frames.
- *
- * When nothing is open, sleeps for the chunk's nominal playback duration and
- * returns false with *out_frames_written = 0. */
+/* Blocks to write S16 frames to the open output (local tinyalsa, or BT/USB aplay pipe; BT widens S16 into its S24 pipe).
+ * Local and USB S24 paths require audio_output_write_s24(). Returns true only if all frames were delivered.
+ * If out_frames_written is non-NULL, stores the exact count delivered before any error.
+ * Returns false with 0 frames immediately if called from a non-owner thread; if no device is open, sleeps for the chunk duration
+ * and returns false with *out_frames_written = 0. */
 bool audio_output_write(const int16_t * buf, uint64_t frames, unsigned int channels, uint64_t * out_frames_written);
 
 /* Playback health counters, plain atomics written by the audio thread
@@ -150,19 +129,10 @@ bool audio_output_is_bluetooth_requested(void);
  * negotiated Bluetooth transport format when required. */
 bool audio_output_supports_wide_path(void);
 
-/* Ground truth for whether the device open RIGHT NOW is actually
- * running at PCM_FORMAT_S24_LE (for local output, genuinely negotiated
- * hw_params result; for Bluetooth/USB, the format this app successfully spawned
- * aplay with) -- not merely what a caller last asked for. A caller that
- * requested want_s24=true via audio_output_ensure()
- * can still end up here false: hw_params negotiation for S24_LE may have failed and
- * open_device() fell back to S16_LE (see its own comment). Callers that
- * decoded/processed a chunk assuming the wide path must re-check this
- * AFTER audio_output_ensure() returns and before choosing which write
- * function to call -- audio_output_write_s24() unconditionally refuses to
- * write while the active format isn't S24_LE, so trusting a pre-negotiation
- * prediction instead of this can turn a route change or a negotiation
- * failure into a hard write failure that aborts playback. */
+/* Ground truth for whether the currently open device is actually running in PCM_FORMAT_S24_LE
+ * (negotiated hw_params for local, or spawned aplay format for BT/USB), not merely what was requested.
+ * Callers must re-check this after audio_output_ensure() before calling audio_output_write_s24(),
+ * which refuses writes when S24_LE is inactive (e.g. after S16_LE fallback or route change). */
 bool audio_output_is_s24_active(void);
 
 /* Clears any remembered "S24_LE hw_params negotiation failed at this
@@ -185,18 +155,9 @@ void audio_output_close(void);
  * audio_output_ensure() call. */
 void audio_output_set_bt_requested(bool requested);
 
-/* Routes subsequent audio_output_ensure()/_write() calls to an external
- * USB audio device (DAC/amp) instead of local hardware, or back again --
- * mirrors audio_output_set_bt_requested() above exactly, just targeting a
- * resolved ALSA device string (from usb_audio_output_is_connected(),
- * usb_audio_output.h) instead of the fixed "bluealsa" literal. Takes
- * priority over Bluetooth if both are somehow requested at once (see
- * audio_output.c's open_device()) -- a user physically plugging something
- * in is a more deliberate, more recent signal than an already-standing
- * Bluetooth connection. alsa_device is copied internally (safe to pass a
- * stack buffer); ignored when requested is false. Only takes effect on
- * the next audio_output_ensure() call, same lazy-reopen behavior as a
- * format change. */
+/* Routes subsequent audio_output_ensure()/_write() calls to an external USB ALSA device string (or back to local when false).
+ * Takes priority over Bluetooth if both are requested. `alsa_device` is copied internally and ignored when `requested` is false.
+ * Safe from any thread; takes effect lazily on the next audio_output_ensure() call. */
 void audio_output_set_usb_requested(bool requested, const char * alsa_device);
 
 /* R3 Pro II output-port routing. Picks a route (3.5mm headset vs. 4.4mm

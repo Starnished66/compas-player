@@ -3,17 +3,10 @@
 
 #include <stdbool.h>
 
-/* Folders on the SD card that hold programs the player runs as root: the
- * external apps (.apps, with their data in .apps-data) and the emulators
- * (.emulators). A plugin must never be able to put a file there, so every
- * plugin API that writes, creates, moves or downloads checks its target
- * with these. Reading stays allowed.
- *
- * The match is lexical (case-insensitive, "." and ".." collapsed, relative
- * paths resolved against the working directory) and also by identity: a
- * path whose existing part leads into one of the folders by any other name
- * (vfat short names such as APPS~1, a link, another mount point of the card)
- * is the same folder. */
+/* Guards root-executed SD program folders (.apps, .apps-data, .emulators)
+ * against plugin write/create/move/download APIs (reads stay allowed).
+ * Matches lexically (case-insensitive, normalized) and by filesystem identity
+ * so VFAT short names (APPS~1), symlinks, and alternate mounts are caught. */
 
 /* True when path is one of the reserved folders or anything below them. */
 bool plugin_path_in_program_dirs(const char * path);

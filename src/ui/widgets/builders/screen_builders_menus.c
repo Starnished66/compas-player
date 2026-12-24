@@ -74,17 +74,8 @@ void icon_grid_refresh_tile(lv_obj_t * tile) {
  * on real hardware as the cause of Stream Media reading as mostly empty. */
 #define ICON_GRID_REFERENCE_ROWS 3
 
-/* On-screen icon footprint (longest edge, in px) every icon-grid tile
- * targets, regardless of its source PNG's native resolution -- icons in the
- * "category" folder (Music, Home) are 100x100 and were the ones the old
- * flat lv_image_set_scale(img, 340) constant was tuned against
- * (100*340/256 = ~133px), but the "stream_media" icons and
- * wireless/dlna.png are natively 212x190, over 2x bigger. Applying that
- * same flat scale to those rendered them at ~280x252px -- nearly a whole
- * tile's height on its own -- which is what was pushing Stream Media's
- * row-2 labels out of their tiles entirely (confirmed on real hardware).
- * Scaling per-tile against each source image's actual size keeps every
- * icon the same size on screen instead. */
+/* Target longest-edge icon size in px for icon-grid tiles regardless of source PNG resolution (category icons
+ * are 100x100 while stream_media/dlna icons are 212x190; a flat scale factor would overflow tiles). */
 #define ICON_GRID_TARGET_ICON_PX 133
 
 typedef struct {

@@ -81,16 +81,8 @@ static bool parse_timestamp_ms(const char * s, size_t len, size_t * consumed, ui
         frac_ms = atoi_n(digits, 3);
     }
 
-    /* atoi_n()'s 8-digit cap keeps `minutes`/`seconds` themselves from
-     * overflowing signed accumulation, but a capped value this large
-     * (up to 99999999) still overflows a uint32_t once multiplied by
-     * 60000/1000 below -- well-defined wraparound, not UB, but it can
-     * alias a malformed timestamp into an apparently-small, seemingly
-     * valid value instead of reliably becoming the LYRICS_MAX_TIME_MS
-     * clamp the caller (lyrics_parse_buffer()) applies afterward. Summing
-     * in a wider type first and clamping before narrowing closes that:
-     * the largest possible sum here (~6*10^12) is nowhere near
-     * UINT64_MAX, so this addition itself can never wrap. */
+    /* Sum in uint64_t and clamp to LYRICS_MAX_TIME_MS before narrowing to uint32_t: atoi_n()'s 8-digit cap
+     * still overflows uint32_t when multiplied by 60000 and would otherwise wrap into a small valid timestamp. */
     uint64_t total_ms = (uint64_t) minutes * 60000u + (uint64_t) seconds * 1000u + (uint64_t) frac_ms;
     if (total_ms > LYRICS_MAX_TIME_MS) total_ms = LYRICS_MAX_TIME_MS;
     *out_ms = (uint32_t) total_ms;

@@ -17,3 +17,4 @@ void gui_plugin_close_confirmation(void);
 bool gui_plugin_show_menu(const char * title, const char * const * items, int count, int selected_index);
 void gui_plugin_close_menu(void);
 void configure_scrolling_row_label(lv_obj_t * label, int32_t width);
+void plugin_text_entry_done_cb(const char * text, void * user_data);

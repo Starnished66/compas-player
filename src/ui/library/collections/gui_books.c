@@ -11,31 +11,16 @@
 #include <stdatomic.h>
 #include "lvgl/lvgl.h"
 #include "../../assets/assets.h"
+#include "../../shell/gui_navigation.h"
+#include "../../shell/gui_notifications.h"
 #include "../../widgets/builders/screen_builders.h"
 #include "../../../library/metadata/db/metadata_db.h"
 #include "../../../core/text/text_reader.h"
 #include "../../../plugins/manager/plugin_manager.h"
 
-extern lv_style_t style_theme_screen_bg;
-extern lv_style_t style_theme_text_primary;
-extern lv_style_t style_theme_text_secondary;
-extern lv_style_t style_theme_row;
-extern lv_style_t style_theme_text_muted;
-extern lv_style_t style_theme_list_padding;
-extern lv_style_t style_button_pressed;
-
-extern const char * basename_of(const char * path);
-
 /* gui_font_role_t defined in gui_theme.h */
 
 #define BOOKS_SCAN_TIMEOUT_MS 8000
-extern void nav_push(lv_obj_t * screen);
-extern void nav_pop(void);
-extern void nav_reset_to_home(void);
-extern void finalize_screen_navigation(lv_obj_t * screen);
-extern void generic_back_cb(lv_event_t * e);
-extern void show_error_toast(const char * msg);
-extern void show_info_toast(const char * msg);
 
 #ifdef HOST_BUILD
 #define BOOKS_ROOT_DIR "./music/Books"

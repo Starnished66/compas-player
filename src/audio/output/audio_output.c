@@ -173,28 +173,9 @@ typedef enum {
     OUTPUT_TARGET_USB,
 } output_target_t;
 
-/* requested_target is set from the GUI thread (poll_refresh_bt_icon() ->
- * audio_set_bt_output()/usb_dac_bridge_set_bt_output(), or the USB Audio
- * Output poll -> audio_output_set_usb_requested()); active_target records
- * which output audio_output_ensure() actually has open right now, so a
- * mismatch between the two (checked in audio_output_ensure(), same place a
- * sample-rate change is checked) is what triggers a reopen -- same lazy,
- * only-reopen-when-something-actually-changed shape the rate/channel check
- * already had, just with one more axis. tinyalsa itself only ever talks to
- * numbered hw: cards, so both Bluetooth and USB are a completely separate
- * mechanism from local playback: pipe raw PCM into `aplay -D <target>`,
- * letting the real ALSA library (which aplay is linked against, unlike
- * this app) resolve the target through its own plugin system -- for
- * Bluetooth, "bluealsa" through /etc/alsa/conf.d/20-bluealsa.conf
- * (confirmed by reading that file directly: `pcm.bluealsa` is already
- * `type plug` wrapping the raw bluealsa ioplug with `device
- * 00:00:00:00:00:00`, BlueALSA's own "most recently connected device"
- * default, and `profile a2dp`, so no MAC address bookkeeping is needed
- * here); for USB, a resolved `plughw:<card>,0` string from usb_audio_
- * output.c (also "plug"-wrapped, same reasoning: an arbitrary external DAC
- * isn't guaranteed to natively support whatever rate this app is decoding
- * at). Either way the "plug" wrapper transparently handles the caller's
- * sample rate without this code needing its own resampler. */
+/* requested_target is set from the GUI thread; audio_output_ensure() reopens lazily whenever it differs from active_target.
+ * tinyalsa only opens local hw: cards, so BT ("bluealsa") and USB ("plughw:<card>,0") pipe raw PCM to `aplay -D <target>`,
+ * letting ALSA's plug plugin handle resampling and BlueALSA's default A2DP device routing. */
 static output_target_t requested_target = OUTPUT_TARGET_LOCAL;
 static output_target_t active_target = OUTPUT_TARGET_LOCAL;
 static pid_t bt_aplay_pid = -1;
@@ -228,30 +209,8 @@ static enum pcm_format active_format = PCM_FORMAT_S16_LE;
  * DOP_EN switch on. Written under state_mutex like active_format. */
 static bool active_dop = false;
 
-/* Record of an observed hw_params rejection of PCM_FORMAT_S24_LE at a
- * specific (channels, sample_rate) -- set only inside open_device()'s
- * S16_LE fallback below. Exists so a real, reproducible rejection (S24_LE
- * period_size/period_count are explicitly unvalidated -- see open_device()'s
- * own TODO) doesn't get re-attempted on every single chunk of the same
- * track: without this, audio_output_ensure()'s format-mismatch check below
- * would see "S24_LE requested, S16_LE active" as a change worth reopening
- * for on every call, driving a close+reopen+fail+fallback cycle every chunk
- * for the rest of the track instead of settling once.
- *
- * Deliberately NOT permanent for the process's whole lifetime, though: a
- * single pcm_open() failure isn't necessarily a hardware fact -- it could be
- * transient (brief resource contention, a momentarily-busy device) rather
- * than "this config never works." Caching it forever would silently
- * downgrade every later track at this same (channels, rate) to S16_LE for
- * the rest of the session even after whatever caused the one failure has
- * long since cleared. audio_output_reset_s24_probe() clears this, called
- * once per NEW track becoming current (see its own doc comment and callers)
- * -- frequent enough that a real, reproducible hardware limitation still
- * gets caught again almost immediately (so the per-chunk thrashing this
- * exists to prevent stays prevented within any one track), infrequent
- * enough (once per track, not once per chunk) that a transient failure only
- * costs one extra failed pcm_open() attempt before the next track gets a
- * clean shot at S24_LE again. */
+/* Caches an S24_LE hw_params rejection for (channels, sample_rate) so audio_output_ensure() does not retry and fall back on every chunk.
+ * Cleared once per new track by audio_output_reset_s24_probe() so a transient failure does not downgrade the whole session to S16_LE. */
 static bool s24_unsupported_known = false;
 static unsigned int s24_unsupported_channels = 0;
 static unsigned int s24_unsupported_rate = 0;
@@ -566,25 +525,9 @@ static bool open_device(unsigned int channels, unsigned int sample_rate, bool lo
             config.period_size = sample_rate <= 48000 ? 512 : 1024;
             config.period_count = 4;
         } else {
-            /* Standard buffer tuning targets a constant ~170-190ms of
-             * underrun tolerance regardless of sample rate, not a constant
-             * frame count. period_size was previously a flat 2048 frames at
-             * every rate -- ~186ms at 44.1kHz, but only ~85ms at 96kHz and
-             * ~43ms at 192kHz, since a fixed frame count covers proportionally
-             * less wall-clock time as the rate rises. That halved-or-worse
-             * buffer margin at high sample rates was the primary suspect in a
-             * real user report of stutter on 24-bit/96kHz FLAC (investigated
-             * with Codex/Grok/Gemini -- all three independently converged on
-             * this as the dominant cause; see local/notes/development/ISSUES.md).
-             *
-             * period_count=4 is a hardware-validated constant, not a free
-             * variable: tools/s24_hw_params_probe.c swept period_count in
-             * {2,3,4} at period_size in {512,1024,2048,4096,8192} across
-             * every standard rate 44.1kHz-384kHz and both S16_LE/S24_LE on a
-             * real R1 -- period_count 2 and 3 failed hw_params (EINVAL) in
-             * every single case; only 4 ever worked. Only period_size is
-             * scaled here. Above 192kHz, 16384 x 4 was verified on the R1;
-             * other boards fall back to 8192 if the larger buffer fails. */
+            /* Standard buffer targets ~170 to 190 ms across sample rates by scaling period_size (fixed frame counts starve high rates).
+             * period_count must stay 4: hw_params rejects 2 and 3 with EINVAL on R1 across all tested rates and formats.
+             * Above 192 kHz, 16384x4 works on R1; other boards fall back to 8192 if open fails. */
             if (sample_rate <= 48000) {
                 config.period_size = 2048;  /* ~186ms @ 44.1kHz, ~171ms @ 48kHz */
             } else if (sample_rate <= 96000) {

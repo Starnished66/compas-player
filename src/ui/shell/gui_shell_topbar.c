@@ -116,6 +116,96 @@ void sync_player_topbar_visibility(lv_obj_t * screen) {
     if (screen != gui_player_get_screen() && player_transition_cache_is_dirty())
         lv_async_call(player_transition_cache_async_cb, NULL);
 }
+/* A row of glyphs as tall as the bar and as wide as its children. The fixed
+ * height keeps it centred when a taller icon appears. */
+static lv_obj_t * topbar_row(lv_obj_t * band) {
+    lv_obj_t * row = lv_obj_create(band);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, LV_SIZE_CONTENT, STATUS_BAR_CLEARANCE);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 0, 0);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    return row;
+}
+
+static lv_obj_t * topbar_text(lv_obj_t * parent, const char * text, const lv_font_t * font) {
+    lv_obj_t * label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    style_topbar_text(label, font);
+    return label;
+}
+
+static lv_obj_t * topbar_image(lv_obj_t * parent, const char * src, void (*layout)(lv_obj_t *)) {
+    lv_obj_t * image = lv_image_create(parent);
+    lv_image_set_src(image, src);
+    layout(image);
+    return image;
+}
+
+/* An icon its own refresh function shows when it applies. In a row, a hidden
+ * icon takes no space. */
+static lv_obj_t * topbar_hidden_image(lv_obj_t * parent, const char * src, void (*layout)(lv_obj_t *)) {
+    lv_obj_t * image = topbar_image(parent, src, layout);
+    lv_obj_add_flag(image, LV_OBJ_FLAG_HIDDEN);
+    return image;
+}
+
+/* The rows below are aligned after their children exist: LVGL does not align
+ * them again as they grow. The digits are placeholders until the first refresh. */
+
+static void build_topbar_clock(lv_obj_t * band) {
+    clock_topbar_group = topbar_row(band);
+    for (int i = 0; i < 5; i++)
+        clock_topbar_digit[i] = topbar_text(clock_topbar_group, i == 2 ? ":" : "0", topbar_digit_font());
+    clock_topbar_ampm = topbar_text(clock_topbar_group, TR("AM"), topbar_ampm_font());
+    lv_obj_add_flag(clock_topbar_ampm, LV_OBJ_FLAG_HIDDEN); /* shown in 12-hour mode */
+    lv_obj_align(clock_topbar_group, LV_ALIGN_CENTER, 0, 0);
+}
+
+/* Volume, outputs, play state and Bluetooth codec, from the left edge. */
+static void build_topbar_volume(lv_obj_t * band) {
+    volume_topbar_group = topbar_row(band);
+#if defined(BOARD_TEMPOTEC_V1)
+    /* The V1's scaled glyphs need a gap; the other boards' have their own inset. */
+    lv_obj_set_style_pad_column(volume_topbar_group, BOARD_SCALE_PX(2), 0);
+#endif
+    volume_topbar_icon = topbar_image(volume_topbar_group, topbar_icon("volume_2"), layout_volume_topbar_image);
+    for (int i = 0; i < 3; i++)
+        volume_topbar_digit[i] = topbar_text(volume_topbar_group, "0", topbar_digit_font());
+    volume_topbar_headphone = topbar_hidden_image(volume_topbar_group, topbar_icon("headphones"),
+                                                  layout_headphone_topbar_image);
+    a2dp_status_icon = topbar_hidden_image(volume_topbar_group, topbar_icon("audio_lines"),
+                                           layout_a2dp_topbar_image);
+    usb_audio_status_icon = topbar_hidden_image(volume_topbar_group, topbar_icon("usb"),
+                                                layout_usb_audio_topbar_image);
+    play_pause_status_icon = topbar_hidden_image(volume_topbar_group, topbar_icon("play"),
+                                                 layout_play_pause_topbar_image);
+    bt_codec_status_icon = topbar_hidden_image(volume_topbar_group, bt_codec_get_asset(BT_CODEC_TYPE_SBC),
+                                               layout_codec_topbar_image);
+    lv_obj_align(volume_topbar_group, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(4), 0);
+}
+
+/* The battery silhouette is one image per state. The percentage sits to its
+ * left, hidden while the real level is unknown. */
+static void build_topbar_battery(lv_obj_t * band) {
+    battery_icon_frame = topbar_image(band, topbar_icon("battery"), layout_battery_topbar_image);
+    lv_obj_align(battery_icon_frame, LV_ALIGN_RIGHT_MID, -BOARD_SCALE_PX(4), 0);
+
+    battery_topbar_group = topbar_row(band);
+    for (int i = 0; i < 3; i++)
+        battery_topbar_digit[i] = topbar_text(battery_topbar_group, "0", topbar_digit_font());
+    topbar_text(battery_topbar_group, "%", topbar_digit_font());
+    lv_obj_align_to(battery_topbar_group, battery_icon_frame, LV_ALIGN_OUT_LEFT_MID, -BOARD_SCALE_PX(2), 0);
+}
+
+static void build_topbar_radios(lv_obj_t * band) {
+    wifi_icon = topbar_hidden_image(band, topbar_icon("wifi_off"), layout_radio_topbar_image);
+    lv_obj_align(wifi_icon, LV_ALIGN_RIGHT_MID, -BOARD_SCALE_PX(105), 0);
+    bt_status_icon = topbar_hidden_image(band, topbar_icon("bluetooth"), layout_bluetooth_topbar_image);
+    lv_obj_align(bt_status_icon, LV_ALIGN_RIGHT_MID, -BOARD_SCALE_PX(145), 0);
+}
+
 void build_status_bar(void) {
 #if defined(BOARD_TEMPOTEC_V1)
     topbar_v1_layout_signature_valid = false;
@@ -123,217 +213,24 @@ void build_status_bar(void) {
 #endif
     battery_topbar_anchored_width = -1;
     lv_obj_t * bar = lv_layer_top();
-
-    /* Every plain lv_obj_create() gets LV_OBJ_FLAG_SCROLLABLE by default
-     * (confirmed in lv_obj.c's base constructor), including layer_top
-     * itself -- nothing ever removes it since we only ever add children to
-     * this layer, never scroll it. Left alone, lv_indev_find_scroll_obj()
-     * walks the pressed object's FULL ancestor chain (see lv_indev_scroll.c)
-     * looking for a scrollable object with overflow, and can end up
-     * "claiming" a touch as a scroll of layer_top instead of delivering it
-     * as a normal press/click/gesture to whatever real widget was actually
-     * touched (this is exactly what silently broke the quick-drawer's
-     * swipe-up-to-close gesture, and is a very plausible cause of the
-     * drawer's on-screen buttons appearing unresponsive on the real
-     * touchscreen -- a real finger tap always has a few px of jitter, unlike
-     * a synthetic zero-movement click, and that's enough to trigger this
-     * scroll-vs-click arbitration). */
+    /* Scrollable by default, and then LVGL takes a slightly moving tap
+     * anywhere under it for a scroll. */
     lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* A dedicated band sized exactly to STATUS_BAR_CLEARANCE, with every
-     * status bar element vertically MID-aligned within it, rather than
-     * each element aligned to the full-screen top layer with a small
-     * hand-tuned Y offset -- the old per-element offsets (1, -3) put
-     * everything within a few px of the true screen top regardless of how
-     * tall STATUS_BAR_CLEARANCE actually was, so shrinking the clearance
-     * left all the real content hugging y=0 with dead space below it
-     * instead of using the newly smaller band evenly. */
     lv_obj_t * band = lv_obj_create(bar);
     status_bar_band = band;
     lv_obj_remove_style_all(band);
-    /* Status glyphs and digits are white independently of theme colors.
-     * Give them a stable surface when Home or another page uses a light theme. */
+    /* The glyphs are white in every theme, so the band stays black. */
     lv_obj_set_style_bg_color(band, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(band, LV_OPA_COVER, 0);
     lv_obj_set_size(band, lv_pct(100), STATUS_BAR_CLEARANCE);
     lv_obj_set_pos(band, 0, 0);
     lv_obj_remove_flag(band, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* Centered clock -- use fixed board-specific faces so the clock,
-     * volume and battery readouts share one natural, accessibility-independent
-     * text size. */
-    clock_topbar_group = lv_obj_create(band);
-    lv_obj_remove_style_all(clock_topbar_group);
-    lv_obj_set_size(clock_topbar_group, LV_SIZE_CONTENT, STATUS_BAR_CLEARANCE);
-    lv_obj_set_flex_flow(clock_topbar_group, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(clock_topbar_group, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(clock_topbar_group, 0, 0);
-    lv_obj_remove_flag(clock_topbar_group, LV_OBJ_FLAG_SCROLLABLE);
-
-    for (int i = 0; i < 5; i++) {
-        clock_topbar_digit[i] = lv_label_create(clock_topbar_group);
-        lv_label_set_text(clock_topbar_digit[i], i == 2 ? ":" : "0");
-        style_topbar_text(clock_topbar_digit[i], topbar_digit_font());
-    }
-    clock_topbar_ampm = lv_label_create(clock_topbar_group);
-    lv_label_set_text(clock_topbar_ampm, TR("AM"));
-    style_topbar_text(clock_topbar_ampm, topbar_ampm_font());
-    lv_obj_add_flag(clock_topbar_ampm, LV_OBJ_FLAG_HIDDEN); /* refresh_clock_label() unhides this if clock_24h is off */
-
-    /* LAST, after every child exists -- see the matching comment on
-     * volume_topbar_group's own align() call below for why (LV_SIZE_CONTENT
-     * doesn't retroactively re-run an earlier alignment as children grow
-     * it). refresh_clock_label() (called right after build_status_bar() in
-     * gui_init) immediately overwrites these placeholder "0"/":" sprites
-     * with the real time, so there's no visible flash of "00:00". */
-    lv_obj_align(clock_topbar_group, LV_ALIGN_CENTER, 0, 0);
-
-    /* Icon row: speaker icon, red volume number, headphone-out icon, etc.
-     * Anchored at the left margin independently of the centered clock.
-     * A flex row lets hidden digit slots (see
-     * refresh_volume_topbar()) collapse cleanly instead of leaving a gap. */
-    volume_topbar_group = lv_obj_create(band);
-    lv_obj_remove_style_all(volume_topbar_group);
-    /* Keep the row's vertical center stable as status icons appear.  Some
-     * normalized image canvases are taller than the initially-visible 30 px
-     * speaker (for example po.png becomes 38 px).  With content height,
-     * unhiding one grows this already-aligned group downward because
-     * lv_obj_align_to() does not continuously re-center it. */
-    lv_obj_set_size(volume_topbar_group, LV_SIZE_CONTENT, STATUS_BAR_CLEARANCE);
-    lv_obj_set_flex_flow(volume_topbar_group, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(volume_topbar_group, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    /* Digit sprites already carry a small transparent inset on the full-size
-     * boards; keep their existing zero-gap row there. The V1's scaled icon
-     * set needs one physical pixel between its denser status glyphs. */
-#if defined(BOARD_TEMPOTEC_V1)
-    /* On the V1, proportional glyph scaling makes a one-pixel flex gap
-     * legible between the denser set of output/status indicators. */
-    lv_obj_set_style_pad_column(volume_topbar_group, BOARD_SCALE_PX(2), 0);
-#else
-    lv_obj_set_style_pad_column(volume_topbar_group, 0, 0);
-#endif
-    lv_obj_remove_flag(volume_topbar_group, LV_OBJ_FLAG_SCROLLABLE);
-
-    /* Normalize against the sprite's measured visible glyph bounds. */
-    volume_topbar_icon = lv_image_create(volume_topbar_group);
-    lv_image_set_src(volume_topbar_icon, topbar_icon("volume_2"));
-    layout_volume_topbar_image(volume_topbar_icon);
-
-    /* White by default (the sprite's own native color, no recolor style
-     * applied at creation); refresh_volume_topbar() below switches each
-     * digit to a flat (255,0,0) recolor once the level reaches
-     * volume_warn_threshold_percent, matching the stock player's own
-     * config-driven behavior (see device_config.h) instead of the flat
-     * always-red guess from the previous round. */
-    for (int i = 0; i < 3; i++) {
-        volume_topbar_digit[i] = lv_label_create(volume_topbar_group);
-        lv_label_set_text(volume_topbar_digit[i], "0");
-        style_topbar_text(volume_topbar_digit[i], topbar_digit_font());
-    }
-
-    /* Headphone-out glyph (topbar/po.png) -- starts hidden and is shown
-     * by refresh_headphone_icon() when a headphone/dongle is plugged in
-     * (see headphone_status.h). */
-    volume_topbar_headphone = lv_image_create(volume_topbar_group);
-    lv_image_set_src(volume_topbar_headphone, topbar_icon("headphones"));
-    layout_headphone_topbar_image(volume_topbar_headphone);
-    lv_obj_add_flag(volume_topbar_headphone, LV_OBJ_FLAG_HIDDEN);
-
-    /* Same flex row as the headphone-jack glyph above, not a separate fixed
-     * position -- shown/hidden independently by its own real A2DP state
-     * (poll_refresh_bt_icon()), so it naturally sits right next to the jack
-     * glyph when both a wired and a Bluetooth output are connected at once,
-     * or takes the jack glyph's spot on its own when only Bluetooth is (the
-     * flex row's own hidden-children-collapse behavior, already relied on
-     * by the volume digit slots above, does this for free -- no manual
-     * "replace" logic needed). */
-    a2dp_status_icon = lv_image_create(volume_topbar_group);
-    lv_image_set_src(a2dp_status_icon, topbar_icon("audio_lines"));
-    layout_a2dp_topbar_image(a2dp_status_icon);
-    lv_obj_add_flag(a2dp_status_icon, LV_OBJ_FLAG_HIDDEN); /* shown by poll_refresh_bt_icon() once an A2DP source PCM exists */
-
-    /* Same flex-collapse shape as the headphone/A2DP glyphs above -- shown/
-     * hidden by poll_usb_audio_output() once an external USB audio device
-     * (DAC/amp) is detected, entirely automatically, no Settings toggle
-     * anywhere (unlike Storage/USB DAC/ADB in the manual USB Mode screen --
-     * this is meant to feel like the wired headphone jack, not a mode you
-     * switch into). */
-    usb_audio_status_icon = lv_image_create(volume_topbar_group);
-    /* Uses topbar/usb.png for the topbar status row. */
-    lv_image_set_src(usb_audio_status_icon, topbar_icon("usb"));
-    layout_usb_audio_topbar_image(usb_audio_status_icon);
-    lv_obj_add_flag(usb_audio_status_icon, LV_OBJ_FLAG_HIDDEN);
-
-    /* Rightmost in this row -- always after whichever headphone-output
-     * glyph(s) above are currently shown, per the same flex-collapse
-     * reasoning. play.png while actually playing, pause.png while paused,
-     * hidden entirely when stopped/nothing loaded --
-     * refresh_play_pause_topbar(). */
-    play_pause_status_icon = lv_image_create(volume_topbar_group);
-    lv_image_set_src(play_pause_status_icon, topbar_icon("play"));
-    layout_play_pause_topbar_image(play_pause_status_icon);
-    lv_obj_add_flag(play_pause_status_icon, LV_OBJ_FLAG_HIDDEN);
-
-    /* Negotiated Bluetooth codec indicator (e.g. sbc.png, aac.png, aptx.png,
-     * aptx_hd.png, ldac.png, ssc.png, uat.png) -- rightmost in volume_topbar_group,
-     * lowest priority on the left side. Shows when an A2DP source PCM is
-     * connected and fits without colliding with clock_topbar_group.
-     * Hidden by default. */
-    bt_codec_status_icon = lv_image_create(volume_topbar_group);
-    lv_image_set_src(bt_codec_status_icon, bt_codec_get_asset(BT_CODEC_TYPE_SBC));
-    layout_codec_topbar_image(bt_codec_status_icon);
-    lv_obj_add_flag(bt_codec_status_icon, LV_OBJ_FLAG_HIDDEN);
-
-    lv_obj_align(volume_topbar_group, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(4), 0);
-
-    /* One Lucide image owns the complete battery silhouette. Swapping whole
-     * states avoids the old independently-rounded frame/fill/terminal seams. */
-    battery_icon_frame = lv_image_create(band);
-    lv_image_set_src(battery_icon_frame, topbar_icon("battery"));
-    layout_battery_topbar_image(battery_icon_frame);
-    lv_obj_align(battery_icon_frame, LV_ALIGN_RIGHT_MID, -BOARD_SCALE_PX(4), 0);
-
-    /* Sprite digits (topbar/N.png + percent.png), same treatment as the
-     * clock/volume readouts above -- up to 3 digit slots (0-100, same
-     * leading-slot-hiding scheme as volume_topbar_digit) plus a trailing
-     * percent sign. The whole group is hidden outright when the real
-     * percent is unknown (battery_get_percent() < 0, e.g. host with no
-     * /sys/class/power_supply) -- same "icon only, no fake reading" honesty
-     * the old blank-text label had. */
-    battery_topbar_group = lv_obj_create(band);
-    lv_obj_remove_style_all(battery_topbar_group);
-    lv_obj_set_size(battery_topbar_group, LV_SIZE_CONTENT, STATUS_BAR_CLEARANCE);
-    lv_obj_set_flex_flow(battery_topbar_group, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(battery_topbar_group, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(battery_topbar_group, 0, 0);
-    lv_obj_remove_flag(battery_topbar_group, LV_OBJ_FLAG_SCROLLABLE);
-
-    for (int i = 0; i < 3; i++) {
-        battery_topbar_digit[i] = lv_label_create(battery_topbar_group);
-        lv_label_set_text(battery_topbar_digit[i], "0");
-        style_topbar_text(battery_topbar_digit[i], topbar_digit_font());
-    }
-    lv_obj_t * battery_topbar_percent = lv_label_create(battery_topbar_group);
-    lv_label_set_text(battery_topbar_percent, "%");
-    style_topbar_text(battery_topbar_percent, topbar_digit_font());
-
-    /* Anchored to battery_icon itself (not a hand-tuned x) rather than a
-     * fixed band offset, since the group's own width varies with the
-     * digit count (1-3) -- LAST, after every child exists, same reasoning
-     * as volume_topbar_group's align() below. */
-    lv_obj_align_to(battery_topbar_group, battery_icon_frame, LV_ALIGN_OUT_LEFT_MID, -BOARD_SCALE_PX(2), 0);
-
-    wifi_icon = lv_image_create(band);
-    lv_image_set_src(wifi_icon, topbar_icon("wifi_off"));
-    layout_radio_topbar_image(wifi_icon);
-    lv_obj_align(wifi_icon, LV_ALIGN_RIGHT_MID, -BOARD_SCALE_PX(105), 0);
-    lv_obj_add_flag(wifi_icon, LV_OBJ_FLAG_HIDDEN); /* shown by refresh_wifi_icon() once wifi_control_is_enabled() */
-
-    bt_status_icon = lv_image_create(band);
-    lv_image_set_src(bt_status_icon, topbar_icon("bluetooth"));
-    layout_bluetooth_topbar_image(bt_status_icon);
-    lv_obj_align(bt_status_icon, LV_ALIGN_RIGHT_MID, -BOARD_SCALE_PX(145), 0);
-    lv_obj_add_flag(bt_status_icon, LV_OBJ_FLAG_HIDDEN); /* shown by refresh_bt_icon() once bt_control_is_powered() */
+    build_topbar_clock(band);
+    build_topbar_volume(band);
+    build_topbar_battery(band);
+    build_topbar_radios(band);
 
     shell_theme_styles_init();
     topbar_add_glyph_style(band);

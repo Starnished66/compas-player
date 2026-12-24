@@ -4,17 +4,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* Blocking worker-only API: returns true if connected to an access point,
- * checking `wpa_cli -i wlan0
- * status` for "wpa_state=COMPLETED". On success, populates
- * *out_signal_level with a 0 (weakest) - 3 (strongest) bucket derived from
- * `wpa_cli -i wlan0 signal_poll`'s RSSI reading; these are conventional
- * RSSI buckets, not values extracted from the stock firmware. Returns false
- * (leaving *out_signal_level untouched) if not connected, or if
- * wpa_cli/wpa_supplicant aren't available at all (wifi off, or no wlan0
- * supplicant instance -- always the case on the host simulator); callers
- * should show the disconnected icon in every such case. Call from a worker
- * thread, never directly from the UI thread. */
+/* Blocking worker-only query (never call on UI thread). Returns true when
+ * wlan0 reports wpa_state=COMPLETED and sets *out_signal_level to 0..3 from
+ * signal_poll RSSI; returns false (leaving *out_signal_level untouched) when
+ * disconnected or wpa_supplicant is unavailable. */
 bool wifi_get_status(int * out_signal_level);
 /* Association only (wpa COMPLETED); skips the signal_poll query. */
 bool wifi_get_connected(void);

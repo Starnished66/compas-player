@@ -94,19 +94,10 @@
 #endif
 #define QUICK_DRAWER_TOGGLE_SLOTS (QD_TOGGLE_COUNT + PLUGIN_QUICK_TOGGLE_CAPACITY)
 
-/* ---- Expanded area ----------------------------------------------------
- * The handle under the first toggle row reveals the remaining tiles.
- * Above twelve tiles, the slider space holds additional four-column rows.
- * Otherwise both slider rails shift down by the revealed height, and the
- * now-playing card hides for the duration -- there is no room for both.
- *
- * The rows live inside quick_drawer_expansion_box, whose HEIGHT is the
- * animation: LVGL clips children to their parent, so growing the box from
- * zero wipes the rows into view without touching their own geometry. One
- * resize per frame, rather than fading ~18 objects individually -- a
- * subtree opacity would force a composited layer every frame, which this
- * file already avoids for drawer motion (see quick_drawer_begin_bitmap_
- * motion()'s own snapshot reasoning). */
+/* Expanded drawer area: reveals extra toggle rows inside quick_drawer_expansion_box
+ * by animating its height (LVGL clips children, avoiding per-frame layer opacity).
+ * Above 12 tiles, extra 4-column rows use the slider space; otherwise sliders
+ * shift down and the now-playing card hides while expanded. */
 /* A toggle row is ~123px of content (84px icon + name + state caption), so
  * a 148 pitch leaves ~25px between rows where 128 left ~5. The taller panel
  * pays for it: fully expanded, the volume rail now ends at 724 against a
@@ -155,17 +146,9 @@ typedef struct {
     bool active;
 } shell_job_t;
 
-/* The drawer's four "on" toggle icons are a filled circle in the stock
- * #009FF6 with a near-white glyph on top. LVGL image_recolor mixes every
- * pixel toward the recolor colour, so gui_theme_accent_style() would tint
- * the glyph as well -- the same COVER-flattening problem gui_player.c
- * documents for btn_play.png/btn_pause.png. Rewrite the circle in decoded
- * pixels instead, exactly as recolor_play_btn_accent() does there: keep the
- * glyph (and every anti-aliased step toward it) by mixing the accent toward
- * white in proportion to how white the source pixel already was. A pixel's
- * minimum channel is that measure -- 0 across the saturated stock blue, 223+
- * inside the near-white glyph -- so the circle lands on the exact accent and
- * the glyph stays the glyph. */
+/* Active drawer toggle circles are recolored in decoded pixels (mixing accent
+ * toward white by each pixel's minimum RGB channel) instead of LVGL
+ * image_recolor, which would tint the near-white glyph along with the circle. */
 typedef enum {
     QD_TOGGLE_WIFI = 0,
     QD_TOGGLE_BT,

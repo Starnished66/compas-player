@@ -41,7 +41,6 @@
 #endif
 #endif
 
-extern player_settings_t current_settings;
 extern char ** environ;
 
 #define EMULATOR_SUBTITLE_MAX 288 /* up to eight system names */

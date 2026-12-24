@@ -500,17 +500,8 @@ static int l_plugin_queue_add(lua_State * L) {
     return 1;
 }
 
-/* ---- plugin.playlist_* -- CRUD over .m3u playlists under PLAYLISTS_DIR,
- * exactly where the native Playlists screen looks. playlist_create()/
- * playlist_delete() also update metadata_db's playlist-existence cache
- * (metadata_db_playlist_insert_one()/_delete_one(), reachable here via
- * gui.h's own #include "metadata_db.h") so a plugin-created/deleted
- * playlist shows up/disappears there immediately instead of needing a full
- * rescan -- matching every native call site (gui.c's own
- * add_to_playlist_confirm_cb()/playlist_delete_row_cb() and friends).
- * playlist_add()/playlist_remove() only edit a playlist's contents, which
- * that cache never tracks (confirmed against every native call site doing
- * the same), so they call playlist_files_append()/_remove() alone. ---- */
+/* plugin.playlist_* CRUD over .m3u files in PLAYLISTS_DIR: create/delete also update metadata_db's playlist cache
+ * so changes appear immediately without a rescan; add/remove edit file contents only, which the cache does not track. */
 
 static bool plugin_playlist_name_valid(const char * name) {
     if (!name || !name[0] || strlen(name) > 200 || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return false;

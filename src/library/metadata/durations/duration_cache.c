@@ -14,21 +14,9 @@
 #include <sys/prctl.h>
 #endif
 
-/* One worker thread does everything slow: loading the file, folding recent
- * puts into the sorted table, and writing it back. Callers only ever take the
- * lookup mutex for a bounded lookup or an array append.
- *
- *   pending  : puts not yet seen by the worker (searched first)
- *   inflight : the batch the worker is merging right now (searched second)
- *   table    : the immutable sorted table (searched last; swapped whole)
- *
- * A "storage epoch" counts card changes (removal, insertion, library reopen).
- * Every load, merge and write job remembers the epoch it started in and is
- * discarded if it no longer matches, and so is every put: callers take the
- * epoch before they read the cache and hand it back with the result, so a
- * record measured on a removed card never reaches the replacement. The
- * directory is opened when the file is loaded and writes go through that
- * handle, so a write can only land on the filesystem it was loaded from. */
+/* One worker handles file load, merging, and atomic writes; callers only lock dc_lock for lookup or append.
+ * Lookup order: pending, inflight, then immutable table (swapped whole). Every job and put carries dc_epoch
+ * so card changes discard stale work; writes go through the opened dirfd so they only hit the loaded filesystem. */
 #define DURATION_MERGE_AT 96u
 #define DURATION_WORKER_STACK (128u * 1024u)
 

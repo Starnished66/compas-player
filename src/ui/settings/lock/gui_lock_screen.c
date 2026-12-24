@@ -639,17 +639,9 @@ static void lock_touch_timer_cb(lv_timer_t * timer) {
         }
     }
 
-    /* Deliberately a separate `if`, not `else if` chained to the deadzone-
-     * confirm block above -- on the exact tick the deadzone confirms and
-     * sets lock_swipe_tracking, this block must ALSO run so lock_swipe_
-     * last_v/last_velocity are sampled from the real touch position right
-     * away, not left at the confirm block's own zero-initialization. A fast
-     * flick that crosses the deadzone and releases on the very next tick
-     * would otherwise see last_v/last_velocity still 0 at release and
-     * wrongly fall through to the halfway-position cancel path despite the
-     * confirmed upward movement. just_confirmed still defers only the frame
-     * PRESENTATION (slide_transition_anim_x_cb) to the next tick, not this
-     * position sampling -- matching gui_shell_gestures.c's home-swipe/back-swipe. */
+    /* Keep as a separate `if` (not `else if`): on the tick deadzone confirmation sets lock_swipe_tracking, we must
+     * sample lock_swipe_last_v/last_velocity immediately so a fast flick releasing next tick does not see 0 and cancel.
+     * lock_swipe_just_confirmed defers only the first frame presentation. */
     if (pressed && lock_swipe_tracking) {
         int32_t v = p.y - lock_swipe_touch_start_y;
         if (v < -screen_height) v = -screen_height;

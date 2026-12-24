@@ -11,21 +11,11 @@
 /* Background worker helpers: a lowered scheduling priority and a small explicit
  * stack, so list and page workers never compete with presentation or audio. */
 
-/* Lowers the calling thread to at least `nice_value` without raising an
- * inherited background priority. Linux applies setpriority(PRIO_PROCESS, 0)
- * to the calling thread only.
- *
- * The panel pan blocks the UI thread until vsync, so a frame has 40-60% idle
- * time; a worker only has to stay out of the way of the other 40-60%. Under
- * CFS a nice 10 thread gets about 10% of a core while the UI thread is
- * runnable and a nice 19 thread about 1.5%, so neither stretches a draw pass.
- * WORKER_NICE_BACKGROUND: work somebody is waiting for (page loads, visible
- * thumbnails, the album cover, the track probes and duration lookups a page
- * requested, the duration cache load). WORKER_NICE_IDLE: opportunistic work
- * (boot warm-up, prune, cache merge and write-back). Not SCHED_IDLE on purpose:
- * a SCHED_IDLE thread preempted while it holds the metadata lock would stall the
- * UI thread. For the same reason nothing at IDLE holds the metadata lock across
- * allocations or callbacks: the walks copy a batch under it and visit outside. */
+/* Lowers only the calling Linux thread to at least nice_value without raising
+ * inherited background priority (10 = interactive wait, 19 = opportunistic idle).
+ * Uses nice levels rather than SCHED_IDLE so a preempted worker holding the
+ * metadata lock cannot stall the UI thread; idle walks still copy batches under
+ * the lock and run callbacks/allocations outside it. */
 #define WORKER_NICE_BACKGROUND 10
 #define WORKER_NICE_IDLE 19
 

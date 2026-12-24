@@ -3,59 +3,16 @@
 
 #include "lvgl.h"
 
-/* Direct RGB565 two-panel transition compositor -- TRANSITION_PERFORMANCE_
- * PLAN.md Phase 3. Renders the sliding-screen transition (see gui.c's
- * slide_transition_ctx_t/begin_slide_transition()) with plain scanline
- * memcpy()s straight into the inactive physical framebuffer page, panning
- * to it once each frame is fully composed, instead of asking LVGL's
- * software renderer to redraw two moving lv_image objects on every single
- * animation frame. Only usable when the fbdev driver's own pan-based double
- * buffering is active (see lv_linux_fbdev_begin_external_composition()) --
- * gui.c always keeps its existing LVGL-image-object overlay as the fallback
- * for when it isn't (host/SDL builds, or any future display driver), or
- * when any step here fails.
- *
- * Both from/to must be COMPLETE, full-screen, opaque RGB565 frames -- the
- * whole visible display, not just a bare screen-object snapshot. Neither
- * gui.c's live framebuffer copy (see lv_linux_fbdev_get_active_page()) nor
- * a flattened target-screen render (see build_flattened_transition_frame()
- * in gui.c) omit the persistent status bar / home-indicator content the
- * way a bare lv_snapshot_take(some_screen, ...) would -- this module has no
- * concept of "margins" to separately preserve; every row of both sources
- * slides together as one image, which is the only way either bar actually
- * moves correctly instead of staying stationary or getting blanked. */
+/* Direct RGB565 slide compositor writing scanlines into the inactive fbdev page
+ * when pan-based double buffering is active; callers fall back to LVGL otherwise.
+ * Source frames must be full-screen opaque RGB565 including persistent bars. */
 
-/* Attempts to switch an already-built slide transition into direct-
- * framebuffer compositing mode. from/to must each be a full-screen,
- * complete (persistent-layer content included), opaque RGB565 draw buffer,
- * and MUST be independently owned -- never a live alias of real
- * framebuffer memory. to_offset is the same +width/-width convention
- * slide_transition_anim_x_cb() uses (the incoming frame's position relative
- * to the outgoing one). When reveal is true, the incoming frame stays
- * stationary at (0, 0) for the entire transition while the outgoing frame
- * slides off to reveal it.
- *
- * The two physical framebuffer pages ping-pong every frame (writing into
- * whichever page is currently inactive, then presenting it). A live-aliased
- * `from` buffer would overlap with the write destination, causing memory
- * corruption. Callers must ensure `from` and `to` are independent copies
- * rather than aliases of active framebuffer memory (see
- * transition_compositor_available()).
- *
- * On success: takes ownership of the fbdev driver's page presentation
- * (lv_linux_fbdev_begin_external_composition()) and disables LVGL
- * invalidation (lv_display_enable_invalidation()) for the duration -- the
- * caller must not create any LVGL overlay/image objects for this
- * transition at all (nothing would ever be drawn while this is active) and
- * must call transition_compositor_end() exactly once later, committed or
- * cancelled either way, before doing anything else that expects normal
- * LVGL rendering to work.
- *
- * Returns false (no state changed at all -- safe to just keep using the
- * existing LVGL-object overlay unmodified) if direct framebuffer access
- * isn't available on this display, a compositor session is already
- * active, or either buffer isn't a plain, full-screen, opaque RGB565
- * buffer of the expected shape. */
+/* Starts direct-framebuffer compositing for a horizontal slide transition.
+ * from/to must be full-screen opaque RGB565 copies (never live aliases of the
+ * framebuffer, since pages ping-pong every frame). to_offset is the incoming
+ * frame's +/-width offset; reveal keeps it fixed at (0, 0). On success, takes
+ * fbdev page ownership and disables LVGL invalidation until _end() is called.
+ * Returns false (no state changed) if unavailable, active, or buffers mismatch. */
 bool transition_compositor_begin(const lv_draw_buf_t * from, const lv_draw_buf_t * to, int32_t to_offset, bool reveal);
 /* Extended full-frame compositor. Vertical mode uses +/-screen height for
  * to_offset and frame offsets; horizontal mode retains +/-screen width.
@@ -72,31 +29,11 @@ bool transition_compositor_begin_ex(const lv_draw_buf_t * from, const lv_draw_bu
  * alias isn't safe here) before it has them in hand yet. */
 bool transition_compositor_available(void);
 
-/* Composes and presents exactly one frame at offset v along the selected
- * axis (the outgoing frame effectively at x=v or y=v, the incoming one at
- * x/y=v+to_offset -- same convention as the matching navigation animation
- * callback -- except in reveal mode, where the incoming frame stays pinned
- * at the origin for the whole gesture). Every row from y=0
- * through height-1 is recomposited from `from`/`to` on every call -- no
- * row is ever skipped, re-stamped from a fixed source, or left untouched,
- * so the persistent status bar / home-indicator content (already baked
- * into both full-frame sources) slides exactly like the rest of the
- * screen.
- *
- * Returns false if no compositor session is currently active (transition_
- * compositor_begin() never succeeded, or transition_compositor_end()
- * already ran -- a harmless no-op call, e.g. a stray late animation
- * tick), OR if presenting this frame failed for real. The two cases are
- * NOT the same to the caller: a hard presentation failure means the
- * session has already been torn down internally (transition_compositor_
- * end() runs automatically -- LVGL invalidation restored, buf_act re-
- * synced) before this returns, and the physical display is now showing an
- * unknown intermediate frame with no further compositor frames coming.
- * The caller (gui.c's slide_transition_anim_x_cb()) MUST treat any false
- * return as "this transition cannot continue or be committed" and revert
- * its own ctx/navigation-stack bookkeeping accordingly -- continuing to
- * treat the gesture as live, or committing to the destination screen,
- * would leave GUI-level state disagreeing with what's actually on screen. */
+/* Composes and presents one frame at offset v (outgoing at v, incoming at
+ * v + to_offset or pinned at origin in reveal mode), rewriting every row.
+ * Returns false if no session is active or presentation fails; a failure tears
+ * down the session and restores LVGL invalidation internally. Callers must
+ * abort and revert navigation state on false rather than committing. */
 bool transition_compositor_frame(int32_t v);
 /* Pure full-screen RGB565 slide/reveal composition primitive. Frames may
  * have independent padded strides. `v` is clamped to +/-height (vertical)
@@ -107,19 +44,11 @@ bool transition_compositor_compose_rgb565(uint8_t * dst, uint32_t dst_stride,
                                           int32_t width, int32_t height, int32_t v,
                                           int32_t to_offset, bool vertical, bool reveal);
 
-/* Vertical overlay variant used by the quick drawer. `overlay` may be an
- * opaque RGB565 buffer (the original memcpy fast path) or an unpremultiplied
- * ARGB8888 buffer, which is alpha-blended over the saved RGB565 base. Both
- * formats may have padded row strides; stride and data_size are validated
- * against their respective 2- or 4-byte pixel size before composition.
- * On opening,
- * the current physical display is copied into an owned stationary base.
- * That clean underlay can be retained while the drawer is open and reused
- * when closing; capturing the then-current framebuffer on close would
- * capture the full-screen drawer itself and reveal a duplicate drawer
- * underneath it. Set reuse_saved_base for a close/partially-open motion.
- * fixed_top_rows are refreshed from the current display at every begin so
- * the fixed status bar does not become stale while the drawer is open. */
+/* Vertical overlay compositor for the quick drawer. overlay may be opaque
+ * RGB565 or unpremultiplied ARGB8888 (blended over the saved RGB565 base);
+ * padded strides are validated against 2- or 4-byte pixels. Set reuse_saved_base
+ * when closing so the open drawer is not captured as its own underlay.
+ * fixed_top_rows refreshes from the live display on every begin. */
 bool transition_compositor_begin_vertical_overlay(const lv_draw_buf_t * overlay,
                                                   int32_t fixed_top_rows,
                                                   bool reuse_saved_base);

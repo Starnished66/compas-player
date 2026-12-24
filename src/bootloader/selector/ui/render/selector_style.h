@@ -1,17 +1,9 @@
 #ifndef BOOTLOADER_SELECTOR_STYLE_H
 #define BOOTLOADER_SELECTOR_STYLE_H
 
-/* Plasma 6 Breeze Dark tokens from /usr/share/color-schemes/BreezeDark.colors:
- *   Window BackgroundNormal      32,35,38   (#202326)
- *   Window BackgroundAlternate   41,44,48   (#292c30)
- *   Window ForegroundNormal     252,252,252 (#fcfcfc)
- *   Window ForegroundInactive   161,169,177 (#a1a9b1)
- *   Selection BackgroundNormal   61,174,233 (#3daee9)
- *
- * Card border and inactive switch track are not named ColorGroup roles.
- * They mix Window BackgroundNormal toward ForegroundNormal at 12% and 22%.
- * Breeze selection colour is used on purpose; the player accent setting is
- * ignored. */
+/* Plasma 6 Breeze Dark palette tokens (/usr/share/color-schemes/BreezeDark.colors).
+ * Card border and inactive button mix Window Normal toward Foreground at 12%
+ * and 22%. Uses Breeze selection color intentionally, ignoring player accent. */
 
 #define BREEZE_WINDOW_NORMAL      0x202326u
 #define BREEZE_WINDOW_ALTERNATE   0x292C30u

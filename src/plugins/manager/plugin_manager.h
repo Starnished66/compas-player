@@ -12,16 +12,9 @@
  * Sandboxed Lua states restrict filesystem and OS execution access. */
 #define PLUGIN_LIST_SCREEN_POOL_SIZE 4
 
-/* Third-party Lua plugin support. Every *.lua file under
- * <SD card>/.plugins/ is loaded into its own lua_State at startup, with a
- * small C API (the `plugin` global table, see compas-plugins/PLUGINS.md)
- * exposed for adding a row to an
- * existing list screen (see PLUGIN_MAX_BOOKS_LIST_ITEMS below), showing a
- * simple list screen, browsing the SD card, and driving playback -- so a
- * plugin is a plain text script, not compiled code. Each lua_State stays
- * open for the app's entire lifetime (not closed after the initial load)
- * since a plugin's registered callbacks (on_open, on_select, ...) are Lua
- * closures that need their owning state alive to be called later. */
+/* Lua plugin host: loads each .lua file in <SD card>/.plugins into its own
+ * lua_State at startup with the `plugin` global API. States remain open for the process
+ * lifetime so registered Lua callback closures stay callable. */
 
 /* Upper bound on how many rows all plugins combined may register into the
  * Books screen list via plugin.register_list_item("books", ...). */
@@ -76,16 +69,9 @@
  * native entries, for plugin.register_list_item("more", ...). */
 #define PLUGIN_MAX_MORE_LIST_ITEMS 4
 
-/* Upper bound on how many tiles all plugins combined may register via
- * plugin.register_stream_media_tile() -- sizes plugin_registries.c's own
- * internal plugin_stream_tiles[] array. Stream Media has exactly one
- * built-in tile (Subsonic) after this session's Qobuz/Tidal/Net Radio
- * cleanup, so unlike Home (already full at 6, can't scroll) it has real
- * room -- capped at 5 to keep the total at 6, the same "fills exactly 3
- * rows, no scroll" ceiling proven out for Home. gui.c's
- * build_stream_media_screen() sizes its own static items[] array off this
- * (1 built-in + this many plugin tiles) -- icon_grid_item_t has no
- * runtime-append API, so that array has to be sized up front. */
+/* Max plugin tiles in Stream Media (1 built-in Subsonic tile + 5 plugin tiles
+ * = 6 total, fitting 3 non-scrolling rows). Sizes static item arrays in
+ * plugin_registries.c and build_stream_media_screen(). */
 #define PLUGIN_MAX_STREAM_TILES 5
 
 /* Upper bound on how many tiles all plugins combined may register via
@@ -144,16 +130,8 @@
  * as plugin settings lists. */
 #define PLUGIN_ORDER_EDITOR_MAX_ITEMS 24
 
-/* ---- plugin.on(event, callback) -- lets a plugin react to a playback
- * lifecycle change it didn't itself cause (a scrobbler needs to know when a
- * track starts, for instance), rather than only ever running in response to
- * a direct tap. Unlike plugin.register_list_item() (each plugin's row
- * coexists as its own list entry), an event has no UI real estate to divide
- * up -- every subscriber to a given event fires, so storage is a small
- * per-event array of Lua refs rather than one ref per plugin. See gui.c's
- * own comment on where each event actually fires (play_track_at_from()/
- * on_track_auto_advanced()/toggle_play_pause()/the six audio_stop() call
- * sites). ---- */
+/* plugin.on(event, callback): multi-subscriber event notifications backed by
+ * per-event arrays of Lua callback refs; every subscriber for an event fires. */
 
 /* Upper bound on how many plugin.on() subscriptions any ONE event may have,
  * across every loaded plugin combined -- luaL_error()s past this, same
@@ -210,18 +188,10 @@ typedef struct {
     char display_name[96];
 } plugin_available_entry_t;
 
-/* Fills `out` with up to `max` entries and returns the count actually
- * written. Does its own directory scan (safe to call whether or not
- * plugin_manager_init() has run), but each entry's `disabled` flag reflects
- * whatever plugin_disabled_list_load() last loaded into memory --
- * currently only called from inside plugin_manager_init() itself, so
- * calling this before the first plugin_manager_init() will report every
- * file as enabled regardless of what's actually in .disabled on disk.
- * Entries are sorted by filename, UNLESS the on-disk file count exceeds
- * `max`, in which case every currently-loaded plugin is placed first
- * (guaranteed never truncated out) and the remaining budget is filled
- * alphabetically -- see plugin_scan.c's own comment on this function for
- * why. */
+/* Scans the plugins directory, writes up to max entries into out, and returns
+ * the count written. Safe before plugin_manager_init(), though `disabled`
+ * reflects the last loaded disabled list (all false before init). Sorted by
+ * filename; if files exceed max, loaded plugins come first so none are dropped. */
 int plugin_manager_scan_available(plugin_available_entry_t * out, int max);
 
 /* Counterpart to plugin_manager_init(), for gui_reload.c's in-process UI

@@ -1,17 +1,9 @@
 #include "bluetooth_control_internal.h"
 #include <sys/prctl.h>
 
-/* See bt_control_output_disconnect_watch_start()'s own doc comment
- * (bluetooth_control.h) for what this is and why. Plain `monitor`, no `-p`
- * needed -- confirmed via `strings` on the real bluealsactl binary that
- * PCMAdded/PCMRemoved come from its base InterfacesAdded/InterfacesRemoved
- * subscription (path_namespace='/org/bluealsa'), which is always active;
- * `-p` only adds the separate PropertyChanged stream (Volume/Codec/Running/
- * SoftVolume) the volume-sync threads (see bt_source_volume.c) already use -- this doesn't
- * need any of that. "/a2dpsrc/sink" matches find_source_pcm_path()'s own
- * naming exactly: the PCM this app itself writes local playback into
- * (audio_output.c's `aplay -D bluealsa`), not any other PCM bluealsa might
- * have (e.g. one from DAC mode). */
+/* Watches `bluealsactl monitor` (no `-p` needed; PCMAdded/PCMRemoved arrive
+ * on the base subscription) for "/a2dpsrc/sink", the local playback PCM used
+ * by `aplay -D bluealsa`. */
 static pthread_t bt_output_disconnect_thread;
 static atomic_bool bt_output_disconnect_active = false;
 static bool bt_output_disconnect_joinable;
@@ -24,19 +16,9 @@ static char bt_output_disconnect_confirmed_path[256];
 #define BT_CODEC_RETRY_BASE_MS 2000u
 #define BT_CODEC_RETRY_MAX_ATTEMPTS 4
 
-/* Preference worker, owned by the output watch thread. Codec, rate and
- * soft-volume selection run bluealsactl subprocesses bounded by their own
- * timeouts; doing that here keeps the watch thread reading PCMRemoved/
- * PCMAdded, so a disconnect is noticed on time. The watch thread and
- * reconciliation only post requests (short lock, no I/O).
- *
- * One PCM is tracked at a time. A failed codec selection is retried
- * BT_CODEC_RETRY_MAX_ATTEMPTS times, spaced out, and never while a
- * disconnect is pending. The budget belongs to the PCM path: a PCMAdded for
- * the same path (a replacement, which a codec selection itself can cause)
- * asks only for rate and soft volume to be re-applied, so a device that
- * keeps falling back is not switched back and forth without end; only a
- * different path or a confirmed disconnect starts over. */
+/* Preference worker offloads blocking bluealsactl calls so the watch thread
+ * detects disconnects on time. Tracks one PCM with bounded codec retries
+ * (paused during pending removal); same-path PCMAdded refreshes rate/volume only. */
 static struct {
     pthread_mutex_t mutex;
     pthread_cond_t cond;

@@ -3,19 +3,10 @@
 
 #include <stdbool.h>
 
-/* Screen backlight brightness, via the standard Linux backlight sysfs class
- * (confirmed present on a real R1: /sys/class/backlight/backlight_pwm0,
- * writable as root).
- *
- * Every function below works in "logical" percent -- a clean 0-100 the UI
- * can show directly ("0%" and "100%" included). Internally, backlight.c
- * maps that to a narrower safe raw range before ever touching hardware:
- * never all the way down to a literal 0 (see BACKLIGHT_MIN_PERCENT below),
- * and never the literal max_brightness value either -- confirmed live on a
- * real R1 that writing that exact raw value makes the screen fully
- * invisible instead of "as bright as possible" (a PWM-at-max-duty-cycle
- * glitch, not something fixable from software beyond just never writing
- * that value). Callers never need to think about either edge themselves. */
+/* Linux sysfs backlight control (/sys/class/backlight/backlight_pwm0).
+ * Public API takes logical 0-100%; internally mapped into a safe raw range
+ * above BACKLIGHT_MIN_PERCENT and strictly below max_brightness (writing
+ * literal max_brightness triggers a PWM glitch that blanks the R1 screen). */
 
 /* Minimum brightness in percent. Never go lower than this in either
  * direction -- logical 0 still maps here, not to a true off;

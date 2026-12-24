@@ -148,18 +148,9 @@ lv_obj_t * build_music_list_row(lv_obj_t * parent, const char * title, const cha
 void music_list_row_align_badge(lv_obj_t * row, lv_obj_t * badge);
 lv_obj_t * build_list_section(lv_obj_t * parent, const char * title);
 lv_obj_t * build_list_message(lv_obj_t * parent, const char * title, const char * detail);
-/* Sizes a bounded scrolling row label's own box tall enough for real glyph
- * extents (descenders on p/q/g/y, etc.) instead of the font's bare
- * lv_font_get_line_height() -- see this function's own definition
- * (screen_builders.c) for why line_height alone isn't always enough and why
- * this doesn't shift the label's existing on-screen vertical position.
- * Tags the label (LV_OBJ_FLAG_USER_3) so screen_builders_refresh_font_
- * geometry()'s one-shot walk can find and recompute this after a live font-
- * tier change swaps the stable app_font_* descriptors in place. Called from
- * configure_scrolling_row_label() (gui_plugins.c) -- the single shared
- * construction path for every native pill row and every plugin/dynamic
- * scrolling row -- never call this directly from a new call site instead of
- * going through that. */
+/* Sizes a bounded scrolling row label tall enough for glyph descenders without shifting vertical position,
+ * and tags it (LV_OBJ_FLAG_USER_3) so font-tier refreshes recompute it.
+ * Do not call directly from new call sites; route through configure_scrolling_row_label(). */
 void row_label_apply_bounded_height(lv_obj_t * label, const lv_font_t * font);
 int32_t row_label_bounded_height(const lv_font_t * font);
 /* Space a bounded row label keeps above and below its line. */
@@ -175,17 +166,9 @@ int32_t row_label_descender_margin(const lv_font_t * font);
  * plugin.set_background_color() call. */
 extern lv_style_t style_theme_screen_bg;
 extern lv_style_t style_theme_card_bg;
-/* Same live-mutable-style mechanism, for text color instead of background:
- * "primary" (the app's dominant near-white text -- labels, titles, list
- * rows) and "muted" (secondary/disabled-ish gray text -- chevrons,
- * timestamps, subtitles). Deliberately NOT covering destructive-red text
- * (delete/reset confirmations) or accent-tinted text (already tracks the
- * user's accent color pick independently) -- those are semantically fixed,
- * not part of the light/dark background split. list_row_style's own
- * text_color is a separate literal (not one of these two), since rows
- * attach list_row_style directly rather than a second style object for
- * text; gui.c's gui_plugin_set_text_color() mutates list_row_style's
- * text_color too when slot is "primary" so rows stay in sync. */
+/* Live-mutable theme text styles: primary (titles/labels) and muted (chevrons/timestamps/subtitles).
+ * Excludes semantic destructive-red and accent text. gui_plugin_set_text_color() also updates
+ * list_row_style when changing primary so list rows stay in sync. */
 extern lv_style_t style_theme_text_primary;
 extern lv_style_t style_theme_text_muted;
 /* Icon-grid tiles (Home, More): a card in the theme's card color with a
@@ -261,17 +244,8 @@ typedef struct {
     bool has_text_color; uint32_t text_color; /* 0xRRGGBB */
     bool has_radius;     int32_t radius;      /* px corner radius */
 
-    /* ---- Optional per-item LIST-MODE overrides, ignored entirely in tile
-     * mode -- build_launcher_menu_screen()'s own per-tile counterpart to its
-     * `layout` argument's shared fields (plugin.set_home_layout(), PLUGINS.md).
-     * Unset (false/0/NULL) means "use `layout`'s own shared value for this
-     * field instead", same convention has_bg_color/has_text_color/has_radius
-     * above already use. Music/Stream Media/Wireless (launcher_layout_config's
-     * screens) leave every one of these unset -- their own layout is
-     * genuinely uniform across every tile, so `layout` alone is enough.
-     * Only Home's build_home_screen() (gui_settings.c), whose per-tile
-     * plugin.set_home_layout() overrides can legitimately differ tile by
-     * tile, ever sets these. ---- */
+    /* Optional per-item list-mode overrides (ignored in tile mode); unset (false/0/NULL)
+     * falls back to the shared layout values. Used only by Home's per-tile overrides. */
     bool has_row_height; int32_t row_height;
     bool has_row_width;  int32_t row_width;
     bool has_accessory;  bool accessory;
@@ -424,16 +398,9 @@ typedef struct {
     lv_obj_t ** out_row;
 } pill_list_item_t;
 
-/* Row-height bounds for a plugin-resized pill row (register_list_item()'s
- * `height` option), a plugin-resized show_list() row (gui_plugin_show_list()'s
- * own `height` option), or a plugin.set_home_layout() list-mode tile
- * (PLUGINS.md) -- shared range for all three, silently clamped rather than
- * erroring (same convention plugin.set_interval()'s own minimum-clamp uses).
- * Values below PILL_ROW_ICON_PX_DEFAULT (64px) allow compact rows
- * (e.g. set_home_layout() list tiles). If a row has both an icon and a height
- * below 64px, the icon will be clipped to row bounds; rows without icons
- * are unaffected. PILL_ROW_HEIGHT_MAX prevents a single row from dominating
- * the screen. */
+/* Shared silent-clamp bounds for plugin pill rows, show_list() rows, and Home list-mode tiles.
+ * Heights below PILL_ROW_ICON_PX_DEFAULT (64 px) allow compact rows and clip any icon to row bounds;
+ * PILL_ROW_HEIGHT_MAX keeps a single row from dominating the screen. */
 #define PILL_ROW_HEIGHT_MIN BOARD_SCALE_PX(48)
 #define PILL_ROW_HEIGHT_MAX BOARD_SCALE_PX(220)
 #define PILL_ROW_WIDTH_MIN BOARD_SCALE_PX(240)
@@ -455,36 +422,16 @@ static inline int32_t pill_row_default_width(void) { return ui_list_row_width();
  * 10px clearance above and below. */
 #define PILL_ROW_ICON_PX_DEFAULT 64
 
-/* Adds a plugin-supplied icon to an already-built row and re-aligns `label`
- * to start after it -- shared by build_pill_list_screen() below (native
- * pill rows) and gui.c's own plugin-row builders (add_pill_row_base()'s
- * pill-toggle/-chevron rows, the settings-list slider row, gui_plugin_
- * show_list()'s icon rows), so the icon-loading/scaling logic exists in
- * exactly one place rather than four. No-op if icon_path is NULL --
- * `label`'s alignment is left completely untouched in that case, preserving
- * every existing call site's exact layout. `icon_px` is the on-screen
- * target size (longest edge); pass PILL_ROW_ICON_PX_DEFAULT unless a caller
- * has a specific reason not to. `align`/`x`/`y` are the alignment to apply
- * to BOTH the icon and (offset by icon_px + a 12px gap) the label -- most
- * rows are a single vertically-centered line (LV_ALIGN_LEFT_MID), but the
- * settings-list slider row's label sits top-left instead (its value label
- * and slider fill the rest of the card), so this isn't hardcoded. See this
- * file's own top-of-block comment for why icon_path is a raw filesystem
- * path, not a theme2-relative one. */
+/* Adds a plugin icon (raw filesystem path, not theme-relative) to `row` and shifts `label`
+ * by icon_px + 12 px using `align`/`x`/`y`. No-op when icon_path is NULL, leaving `label` untouched.
+ * `icon_px` is the target longest edge in px (usually PILL_ROW_ICON_PX_DEFAULT). */
 lv_obj_t * plugin_icon_create(lv_obj_t * parent, const char * icon_path, int32_t icon_px);
 void pill_row_apply_icon(lv_obj_t * row, lv_obj_t * label, const char * icon_path, int32_t icon_px,
                           lv_align_t align, int32_t x, int32_t y);
 
-/* Resolves a plugin's chosen text-size tier to the correspondingly-sized
- * font -- NULL returns the BODY role font (build_pill_list_screen()'s own
- * native-row default; every plugin call site is responsible for supplying its
- * OWN non-NULL default -- e.g. "medium" -- before calling this, precisely so
- * NULL unambiguously means "a genuine native row" here, never "a plugin row
- * that happened not to set text_size"). "small"/"medium"/"large" ->
- * &app_font_16/22/28 (fallback_font.h), "mono" -> &lv_font_unscii_16. Any
- * other string (shouldn't happen -- plugin_registries.c validates at the Lua
- * boundary) falls back to the BODY role font rather than dereferencing
- * garbage. */
+/* Maps "small"/"medium"/"large" to app_font_16/22/28, "mono" to lv_font_unscii_16, and NULL or unknown
+ * values to the BODY role font. Plugin callers must supply a non-NULL default (e.g. "medium")
+ * so NULL unambiguously denotes a native row. */
 const lv_font_t * pill_row_resolve_text_size(const char * text_size);
 
 /* Titled screen: real back-arrow button and a vertically scrollable list of

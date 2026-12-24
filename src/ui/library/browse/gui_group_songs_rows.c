@@ -315,16 +315,8 @@ static lv_obj_t * group_songs_add_next_row(int page_end) {
 }
 
 static lv_obj_t * group_songs_create_now_playing_bar(void) {
-    /* Recreated fresh here (lv_obj_clean() above just destroyed whatever
-     * was here before) rather than kept as a truly persistent object --
-     * every row in this list gets rebuilt on every populate call already,
-     * so this just follows the same pattern. LV_OBJ_FLAG_IGNORE_LAYOUT
-     * keeps this list's own flex column layout from trying to stack it in
-     * as another row, same trick build_icon_grid_screen() uses for its
-     * divider lines. Positioned/shown by refresh_group_songs_now_playing_
-     * indicator() below, not here -- that also runs standalone (no rebuild)
-     * whenever now_playing_path changes while this screen stays
-     * open, e.g. a gapless auto-advance to the next track in the group. */
+    /* Recreated on each populate pass alongside the rows; LV_OBJ_FLAG_IGNORE_LAYOUT keeps it out of the flex column.
+     * Positioned and shown separately by refresh_group_songs_now_playing_indicator() on track changes without rebuilding. */
     lv_obj_t * bar;
     bar = lv_obj_create(group_songs_list);
     lv_obj_remove_style_all(bar);

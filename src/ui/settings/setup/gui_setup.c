@@ -30,7 +30,6 @@
 #include <string.h>
 #include <pthread.h>
 
-extern player_settings_t current_settings;
 /* Keep persisted IDs stable; new steps are appended. Display order is
  * separate because Theme and Layout sit between Plugins and Scan. */
 enum {
@@ -890,7 +889,7 @@ static void add_timezone_map(lv_obj_t * parent) {
 typedef enum { BADGE_GLYPH, BADGE_TILES, BADGE_DISC } setup_badge_t;
 
 static void add_badge_title(lv_obj_t * parent, setup_badge_t kind, const char * glyph, const char * title) {
-    bool round = kind == BADGE_DISC || (glyph && strcmp(glyph, LV_SYMBOL_WIFI) == 0);
+    bool round = kind != BADGE_GLYPH || strcmp(glyph, LV_SYMBOL_WIFI) == 0;
     lv_obj_t * line = lv_obj_create(parent);
     lv_obj_set_size(line, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(line, LV_OPA_TRANSP, 0);
@@ -1310,6 +1309,223 @@ static lv_obj_t * suggested_plugin(lv_obj_t * parent, const char * name, const c
     return row;
 }
 
+/* An invisible full-width box, as tall as its content, that lays out its children. */
+static lv_obj_t * plain_container(lv_obj_t * parent, lv_flex_flow_t flow) {
+    lv_obj_t * box = lv_obj_create(parent);
+    lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(box, 0, 0);
+    lv_obj_set_style_pad_all(box, 0, 0);
+    lv_obj_set_flex_flow(box, flow);
+    no_scrollbar(box);
+    return box;
+}
+
+static void build_welcome_step(lv_obj_t * footer) {
+    add_brand_wordmark(setup_body);
+    add_journey();
+    button(setup_body, selected_language_name(), false, language_open_cb);
+    button(footer, TR("Get started"), true, next_cb);
+}
+
+static void build_gestures_step(lv_obj_t * footer) {
+    add_page_title(setup_body, TR("Getting around"), NULL);
+    lv_obj_t * card = setup_card(setup_body);
+    const char * headings[] = { TR("Swipe left"), TR("Swipe right"), TR("Pull down from the top"),
+                                TR("Swipe up from the bottom"), TR("Tap the cover") };
+    const char * details[] = { TR("Open Now Playing"), TR("Go back"),
+        TR("Quick Drawer. Hold a tile to open its settings."), TR("Home"), TR("Lyrics") };
+    for (unsigned i = 0; i < sizeof(headings) / sizeof(headings[0]); ++i) {
+        label(card, headings[i], GUI_FONT_ROLE_BODY, SETUP_TEXT, LV_PCT(100));
+        label(card, details[i], GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
+    }
+    button(footer, TR("Continue"), true, next_cb);
+}
+
+static void build_language_step(lv_obj_t * footer) {
+    add_badge_title(setup_body, BADGE_GLYPH, "Aa", TR("Language"));
+    add_page_title(setup_body, NULL, TR("Choose the language for your player."));
+    lv_obj_t * card = setup_card(setup_body);
+    button(card, selected_language_name(), false, language_open_cb);
+    lv_obj_t * keyboard_title = label(card, TR("Keyboard"), GUI_FONT_ROLE_STATUS, SETUP_MUTED, LV_PCT(100));
+    lv_obj_set_style_pad_top(keyboard_title, BOARD_SCALE_PX(4), 0);
+    lv_obj_t * keyboard_button = button(card, keyboard_label_at(selected_keyboard_index()), false,
+                                        keyboard_open_cb);
+    /* A layout name too long for a small panel ends in an ellipsis; the
+     * ellipsis needs a fixed height, so hold the caption to one line. */
+    lv_obj_t * keyboard_caption = lv_obj_get_child(keyboard_button, 0);
+    lv_obj_set_width(keyboard_caption, LV_PCT(100));
+    lv_obj_set_height(keyboard_caption,
+                      lv_font_get_line_height(lv_obj_get_style_text_font(keyboard_caption, 0)));
+    lv_label_set_long_mode(keyboard_caption, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(keyboard_caption, LV_TEXT_ALIGN_CENTER, 0);
+    button(footer, TR("Continue"), true, next_cb);
+}
+
+static void build_timezone_step(lv_obj_t * footer) {
+    gui_network_setup_wifi_prepare();
+    char timezone_detail[192];
+    snprintf(timezone_detail, sizeof(timezone_detail), "%s\n%s",
+             TR("Set your local time zone so the clock is right."),
+             current_settings.timezone[0] ? current_settings.timezone : TR("Not selected (UTC)"));
+    add_timezone_map(setup_body);
+    add_page_title(setup_body, TR("Time zone"), timezone_detail);
+    button(setup_card(setup_body), TR("Choose time zone"), false, open_timezone_cb);
+    button(footer, TR("Continue"), true, next_cb);
+}
+
+static void build_wifi_step(lv_obj_t * footer) {
+    gui_network_setup_wifi_prepare();
+    add_badge_title(setup_body, BADGE_GLYPH, LV_SYMBOL_WIFI, TR("Wi-Fi"));
+    add_page_title(setup_body, NULL, TR("Connect to Wi-Fi for streaming, updates, and online services."));
+    lv_obj_t * actions = plain_container(setup_body, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(actions, BOARD_SCALE_PX(12), 0);
+    lv_obj_t * hidden = button(actions, TR("Add hidden network"), false, wifi_hidden_cb);
+    lv_obj_t * rescan = button(actions, TR("Rescan"), false, wifi_rescan_cb);
+    /* Equal widths leave room for translated captions, which wrap. */
+    lv_obj_t * wifi_actions[] = { hidden, rescan };
+    for (unsigned i = 0; i < sizeof(wifi_actions) / sizeof(wifi_actions[0]); ++i) {
+        lv_obj_t * action = wifi_actions[i];
+        lv_obj_set_width(action, 0);
+        lv_obj_set_flex_grow(action, 1);
+        lv_obj_set_height(action, ui_list_row_height());
+        lv_obj_set_style_pad_all(action, BOARD_SCALE_PX(8), 0);
+        lv_obj_t * caption = lv_obj_get_child(action, 0);
+        lv_obj_set_width(caption, LV_PCT(100));
+        lv_label_set_long_mode(caption, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    lv_obj_t * networks = plain_container(setup_body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(networks, BOARD_SCALE_PX(10), 0);
+    gui_network_setup_wifi_mount(networks);
+    button(footer, TR("Continue"), true, next_cb);
+}
+
+static void add_suggested_plugin_rows(void) {
+    for (size_t i = 0; i < SUGGESTED_PLUGIN_COUNT; ++i) {
+        const char * id = suggested_plugin_ids[i];
+        const char * fallback_name = TR("AutoEQ");
+        plugin_store_result_t plugin;
+        plugin_store_details_t details;
+        bool found = gui_plugin_store_setup_get_plugin(id, &plugin, &details);
+        const char * name = found && plugin.name[0] ? plugin.name : fallback_name;
+        if (!found || plugin.incompatible || plugin.state == PLUGIN_STORE_PLUGIN_INCOMPATIBLE) {
+            plugin_download_rows[i] = suggested_plugin(setup_body, name,
+                found ? TR("Needs newer firmware") : suggested_plugin_unavailable_state(), id, true);
+            set_suggested_plugin_available(i, plugin_download_rows[i], false);
+            continue;
+        }
+        plugin_download_rows[i] = suggested_plugin(setup_body, name, details.description, id, true);
+        plugin_download_available[i] = true;
+    }
+}
+
+static void build_plugins_step(lv_obj_t * footer) {
+    gui_network_setup_wifi_prepare();
+    add_badge_title(setup_body, BADGE_TILES, NULL, TR("Plugins"));
+    add_page_title(setup_body, NULL, TR("Start with these suggestions, or explore more plugins."));
+    /* Offline notice, one tappable card that leads to the Wi-Fi step;
+     * plugin_network_refresh() hides it whole once a network is up. */
+    plugin_network_notice = setup_card(setup_body);
+    lv_obj_add_flag(plugin_network_notice, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(plugin_network_notice, setup_pressed(), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(plugin_network_notice, connect_plugins_wifi_cb, LV_EVENT_CLICKED, NULL);
+    label(plugin_network_notice, TR("No network detected"), GUI_FONT_ROLE_BODY, SETUP_TEXT, LV_PCT(100));
+    label(plugin_network_notice, TR("Connect to a network to download plugins."), GUI_FONT_ROLE_SUBTEXT,
+          SETUP_MUTED, LV_PCT(100));
+    label(plugin_network_notice, TR("Connect to Wi-Fi"), GUI_FONT_ROLE_SUBTEXT, setup_accent_text(), LV_PCT(100));
+    if (!plugin_catalog_request_started && gui_network_setup_wifi_connected())
+        plugin_catalog_request_started = gui_plugin_store_setup_catalog_prepare();
+    plugin_catalog_rendered = gui_plugin_store_setup_catalog_ready();
+    if (!plugin_catalog_rendered && gui_network_setup_wifi_connected())
+        plugin_catalog_notice = label(setup_body, TR("Loading plugin catalog..."), GUI_FONT_ROLE_SUBTEXT,
+                                      SETUP_MUTED, LV_PCT(100));
+    add_suggested_plugin_rows();
+    plugin_download_rows[SUGGESTED_PLUGIN_COUNT] = button(setup_body, TR("More"), false, open_plugins_cb);
+    plugin_network_connected = !gui_network_setup_wifi_connected();
+    plugin_network_refresh();
+    if (!plugin_network_timer) plugin_network_timer = lv_timer_create(plugin_network_poll, 500, NULL);
+    button(footer, TR("Done"), true, next_cb);
+}
+
+static void build_theme_step(lv_obj_t * footer) {
+    add_page_title(setup_body, TR("Theme"), NULL);
+    add_theme_grid(setup_body);
+    button(setup_body, TR("More"), false, open_theme_store_cb);
+    button(footer, TR("Continue"), true, next_cb);
+}
+
+static void build_layout_step(lv_obj_t * footer) {
+    add_page_title(setup_body, TR("Player layout"), NULL);
+    lv_obj_t * grid = add_cover_grid(setup_body);
+    /* An image without the bundled layout falls back to Default. */
+    if (!add_builtin_layout_card(grid, PLAYER_LAYOUT_ID_NEW_INSTALL) &&
+        strcmp(current_settings.player_layout, PLAYER_LAYOUT_ID_NEW_INSTALL) == 0)
+        current_settings.player_layout[0] = '\0';
+    (void)add_builtin_layout_card(grid, PLAYER_LAYOUT_ID_DEFAULT);
+    layout_catalog_ready = gui_plugin_store_setup_catalog_ready();
+    layout_preview_generation = plugin_store_preview_generation();
+    layout_suggestion_preview[0] = '\0';
+    (void)plugin_store_get_preview(GUI_SETUP_LAYOUT_PLUGIN_ID, layout_suggestion_preview,
+                                 sizeof(layout_suggestion_preview));
+    (void)gui_plugin_store_setup_populate_layout_suggestions(grid, setup_layout_is_selected, setup_layout_selected);
+    if (!layout_catalog_ready && gui_network_setup_wifi_connected()) {
+        label(setup_body, TR("Loading layouts"), GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
+        if (!plugin_catalog_request_started)
+            plugin_catalog_request_started = gui_plugin_store_setup_catalog_prepare();
+    }
+    if (!layout_catalog_timer) layout_catalog_timer = lv_timer_create(setup_layout_catalog_poll, 500, NULL);
+    button(setup_body, TR("More"), false, open_player_layouts_cb);
+    button(footer, TR("Continue"), true, next_cb);
+}
+
+static void build_scan_step(lv_obj_t * footer) {
+    add_badge_title(setup_body, BADGE_DISC, NULL, TR("Your music"));
+    add_page_title(setup_body, NULL, TR("Insert your SD card with music files. Compas Player can scan it and build your library."));
+    lv_obj_t * card = setup_card(setup_body);
+    lv_obj_t * row = plain_container(card, LV_FLEX_FLOW_ROW);
+    lv_obj_set_height(row, BOARD_SCALE_PX(72));
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(row, scan_row_cb, LV_EVENT_CLICKED, NULL);
+    label(row, TR("Scan for music"), GUI_FONT_ROLE_ROW, SETUP_TEXT, LV_PCT(72));
+    scan_switch = lv_switch_create(row);
+    lv_obj_set_size(scan_switch, BOARD_SCALE_PX(64), BOARD_SCALE_PX(40));
+    no_scrollbar(scan_switch);
+    lv_obj_set_style_bg_color(scan_switch, setup_frame(), LV_PART_MAIN);
+    lv_obj_add_style(scan_switch, gui_theme_accent_style(), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_remove_flag(scan_switch, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_event_cb(scan_switch, scan_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    if (staged_scan) lv_obj_add_state(scan_switch, LV_STATE_CHECKED);
+    if (!sd_card_root_is_mounted())
+        label(card, TR("No SD card detected. You can scan later from Library settings."),
+              GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
+    button(footer, TR("Continue"), true, finish_cb);
+}
+
+static void build_complete_step(lv_obj_t * footer) {
+    /* The wordmark on the card, as the welcome page shows it. */
+    lv_obj_t * hero = setup_card(setup_body);
+    lv_obj_set_height(hero, BOARD_SCALE_PX(150));
+    lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    brand_image(hero, &brand_wordmark, SETUP_TEXT);
+    add_page_title(setup_body, TR("Quick setup complete"), NULL);
+    button(footer, TR("Continue"), true, complete_cb);
+}
+
+/* The scrolling area between the header and the footer. */
+static lv_obj_t * build_setup_body(void) {
+    lv_obj_t * body = plain_container(content, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_height(body, 0);
+    lv_obj_set_flex_grow(body, 1);
+    lv_obj_set_style_pad_top(body, BOARD_SCALE_PX(8), 0);
+    lv_obj_set_style_pad_bottom(body, BOARD_SCALE_PX(12), 0);
+    lv_obj_set_style_pad_row(body, BOARD_SCALE_PX(12), 0);
+    lv_obj_add_flag(body, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(body, LV_DIR_VER);
+    return body;
+}
+
 static void render_async(void * unused) {
     (void)unused;
     if (!setup_screen || !content) return;
@@ -1329,245 +1545,21 @@ static void render_async(void * unused) {
 
     add_header();
     if (step != STEP_WELCOME && step != STEP_COMPLETE) add_progress();
-    setup_body = lv_obj_create(content);
-    lv_obj_set_width(setup_body, LV_PCT(100));
-    lv_obj_set_height(setup_body, 0);
-    lv_obj_set_flex_grow(setup_body, 1);
-    lv_obj_set_style_bg_opa(setup_body, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(setup_body, 0, 0);
-    lv_obj_set_style_pad_all(setup_body, 0, 0);
-    lv_obj_set_style_pad_top(setup_body, BOARD_SCALE_PX(8), 0);
-    lv_obj_set_style_pad_bottom(setup_body, BOARD_SCALE_PX(12), 0);
-    lv_obj_set_style_pad_row(setup_body, BOARD_SCALE_PX(12), 0);
-    lv_obj_set_flex_flow(setup_body, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(setup_body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_add_flag(setup_body, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(setup_body, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(setup_body, LV_SCROLLBAR_MODE_OFF);
+    setup_body = build_setup_body();
+    lv_obj_t * footer = plain_container(content, LV_FLEX_FLOW_COLUMN);
 
-    lv_obj_t * footer = lv_obj_create(content);
-    lv_obj_set_width(footer, LV_PCT(100));
-    lv_obj_set_height(footer, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(footer, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(footer, 0, 0);
-    lv_obj_set_style_pad_all(footer, 0, 0);
-    lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_COLUMN);
-    no_scrollbar(footer);
-
-    if (step == STEP_WELCOME) {
-        add_brand_wordmark(setup_body);
-        add_journey();
-        button(setup_body, selected_language_name(), false, language_open_cb);
-        button(footer, TR("Get started"), true, next_cb);
-        return;
+    switch (step) {
+        case STEP_WELCOME:  build_welcome_step(footer); break;
+        case STEP_GESTURES: build_gestures_step(footer); break;
+        case STEP_LANGUAGE: build_language_step(footer); break;
+        case STEP_TIMEZONE: build_timezone_step(footer); break;
+        case STEP_WIFI:     build_wifi_step(footer); break;
+        case STEP_PLUGINS:  build_plugins_step(footer); break;
+        case STEP_THEME:    build_theme_step(footer); break;
+        case STEP_LAYOUT:   build_layout_step(footer); break;
+        case STEP_COMPLETE: build_complete_step(footer); break;
+        default:            build_scan_step(footer); break;
     }
-    if (step == STEP_GESTURES) {
-        add_page_title(setup_body, TR("Getting around"), NULL);
-        lv_obj_t * card = setup_card(setup_body);
-        const char * headings[] = { TR("Swipe left"), TR("Swipe right"), TR("Pull down from the top"),
-                                    TR("Swipe up from the bottom"), TR("Tap the cover") };
-        const char * details[] = { TR("Open Now Playing"), TR("Go back"),
-            TR("Quick Drawer. Hold a tile to open its settings."), TR("Home"), TR("Lyrics") };
-        for (unsigned i = 0; i < sizeof(headings) / sizeof(headings[0]); ++i) {
-            label(card, headings[i], GUI_FONT_ROLE_BODY, SETUP_TEXT, LV_PCT(100));
-            label(card, details[i], GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
-        }
-        button(footer, TR("Continue"), true, next_cb);
-        return;
-    }
-    if (step == STEP_COMPLETE) {
-        /* The wordmark on the card, as the welcome page shows it. */
-        lv_obj_t * hero = setup_card(setup_body);
-        lv_obj_set_height(hero, BOARD_SCALE_PX(150));
-        lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        brand_image(hero, &brand_wordmark, SETUP_TEXT);
-        add_page_title(setup_body, TR("Quick setup complete"), NULL);
-        button(footer, TR("Continue"), true, complete_cb);
-        return;
-    }
-
-    if (step == STEP_TIMEZONE || step == STEP_WIFI || step == STEP_PLUGINS) gui_network_setup_wifi_prepare();
-    const char * title = step == STEP_LANGUAGE ? TR("Language") :
-                         step == STEP_TIMEZONE ? TR("Time zone") :
-                         step == STEP_WIFI ? TR("Wi-Fi") :
-                         step == STEP_PLUGINS ? TR("Plugins") :
-                         step == STEP_THEME ? TR("Theme") :
-                         step == STEP_LAYOUT ? TR("Player layout") : TR("Your music");
-    const char * detail = step == STEP_LANGUAGE ? TR("Choose the language for your player.") :
-                          step == STEP_TIMEZONE ? TR("Set your local time zone so the clock is right.") :
-                          step == STEP_WIFI ? TR("Connect to Wi-Fi for streaming, updates, and online services.") :
-                          step == STEP_PLUGINS ? TR("Start with these suggestions, or explore more plugins.") :
-                          step == STEP_THEME || step == STEP_LAYOUT ? NULL :
-                          TR("Insert your SD card with music files. Compas Player can scan it and build your library.");
-    if (step == STEP_LANGUAGE) {
-        add_badge_title(setup_body, BADGE_GLYPH, "Aa", title);
-        add_page_title(setup_body, NULL, detail);
-        lv_obj_t * card = setup_card(setup_body);
-        button(card, selected_language_name(), false, language_open_cb);
-        lv_obj_t * keyboard_title = label(card, TR("Keyboard"), GUI_FONT_ROLE_STATUS, SETUP_MUTED, LV_PCT(100));
-        lv_obj_set_style_pad_top(keyboard_title, BOARD_SCALE_PX(4), 0);
-        lv_obj_t * keyboard_button = button(card, keyboard_label_at(selected_keyboard_index()), false,
-                                            keyboard_open_cb);
-        /* A layout name too long for a small panel ends in an ellipsis; the
-         * ellipsis needs a fixed height, so hold the caption to one line. */
-        lv_obj_t * keyboard_caption = lv_obj_get_child(keyboard_button, 0);
-        lv_obj_set_width(keyboard_caption, LV_PCT(100));
-        lv_obj_set_height(keyboard_caption,
-                          lv_font_get_line_height(lv_obj_get_style_text_font(keyboard_caption, 0)));
-        lv_label_set_long_mode(keyboard_caption, LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(keyboard_caption, LV_TEXT_ALIGN_CENTER, 0);
-        button(footer, TR("Continue"), true, next_cb);
-        return;
-    }
-    /* The time zone page puts its title under the map. */
-    if (step == STEP_WIFI || step == STEP_PLUGINS || step == STEP_SCAN) {
-        add_badge_title(setup_body, step == STEP_WIFI ? BADGE_GLYPH : step == STEP_PLUGINS ? BADGE_TILES : BADGE_DISC,
-                        LV_SYMBOL_WIFI, title);
-        add_page_title(setup_body, NULL, detail);
-    } else if (step != STEP_TIMEZONE) {
-        add_page_title(setup_body, title, detail);
-    }
-    if (step == STEP_TIMEZONE) {
-        char timezone_detail[192];
-        snprintf(timezone_detail, sizeof(timezone_detail), "%s\n%s", detail,
-                 current_settings.timezone[0] ? current_settings.timezone : TR("Not selected (UTC)"));
-        add_timezone_map(setup_body);
-        add_page_title(setup_body, title, timezone_detail);
-        button(setup_card(setup_body), TR("Choose time zone"), false, open_timezone_cb);
-        button(footer, TR("Continue"), true, next_cb);
-        return;
-    }
-    if (step == STEP_WIFI) {
-        lv_obj_t * actions = lv_obj_create(setup_body);
-        lv_obj_set_size(actions, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_style_bg_opa(actions, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(actions, 0, 0);
-        lv_obj_set_style_pad_all(actions, 0, 0);
-        lv_obj_set_style_pad_column(actions, BOARD_SCALE_PX(12), 0);
-        lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
-        no_scrollbar(actions);
-        lv_obj_t * hidden = button(actions, TR("Add hidden network"), false, wifi_hidden_cb);
-        lv_obj_t * rescan = button(actions, TR("Rescan"), false, wifi_rescan_cb);
-        /* Equal widths leave room for translated captions, which wrap. */
-        lv_obj_t * wifi_actions[] = { hidden, rescan };
-        for (unsigned i = 0; i < sizeof(wifi_actions) / sizeof(wifi_actions[0]); ++i) {
-            lv_obj_t * action = wifi_actions[i];
-            lv_obj_set_width(action, 0);
-            lv_obj_set_flex_grow(action, 1);
-            lv_obj_set_height(action, ui_list_row_height());
-            lv_obj_set_style_pad_all(action, BOARD_SCALE_PX(8), 0);
-            lv_obj_t * caption = lv_obj_get_child(action, 0);
-            lv_obj_set_width(caption, LV_PCT(100));
-            lv_label_set_long_mode(caption, LV_LABEL_LONG_WRAP);
-            lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
-        }
-        lv_obj_t * networks = lv_obj_create(setup_body);
-        lv_obj_set_size(networks, LV_PCT(100), LV_SIZE_CONTENT);
-        lv_obj_set_style_bg_opa(networks, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(networks, 0, 0);
-        lv_obj_set_style_pad_all(networks, 0, 0);
-        lv_obj_set_style_pad_row(networks, BOARD_SCALE_PX(10), 0);
-        lv_obj_set_flex_flow(networks, LV_FLEX_FLOW_COLUMN);
-        no_scrollbar(networks);
-        gui_network_setup_wifi_mount(networks);
-        button(footer, TR("Continue"), true, next_cb);
-        return;
-    }
-    if (step == STEP_PLUGINS) {
-        /* Offline notice, one tappable card that leads to the Wi-Fi step;
-         * plugin_network_refresh() hides it whole once a network is up. */
-        plugin_network_notice = setup_card(setup_body);
-        lv_obj_add_flag(plugin_network_notice, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_style_bg_color(plugin_network_notice, setup_pressed(), LV_STATE_PRESSED);
-        lv_obj_add_event_cb(plugin_network_notice, connect_plugins_wifi_cb, LV_EVENT_CLICKED, NULL);
-        label(plugin_network_notice, TR("No network detected"), GUI_FONT_ROLE_BODY, SETUP_TEXT, LV_PCT(100));
-        label(plugin_network_notice, TR("Connect to a network to download plugins."), GUI_FONT_ROLE_SUBTEXT,
-              SETUP_MUTED, LV_PCT(100));
-        label(plugin_network_notice, TR("Connect to Wi-Fi"), GUI_FONT_ROLE_SUBTEXT, setup_accent_text(), LV_PCT(100));
-        if (!plugin_catalog_request_started && gui_network_setup_wifi_connected())
-            plugin_catalog_request_started = gui_plugin_store_setup_catalog_prepare();
-        plugin_catalog_rendered = gui_plugin_store_setup_catalog_ready();
-        if (!plugin_catalog_rendered && gui_network_setup_wifi_connected())
-            plugin_catalog_notice = label(setup_body, TR("Loading plugin catalog..."), GUI_FONT_ROLE_SUBTEXT,
-                                          SETUP_MUTED, LV_PCT(100));
-        size_t setup_count = sizeof(suggested_plugin_ids) / sizeof(suggested_plugin_ids[0]);
-        for (size_t i = 0; i < setup_count; ++i) {
-            const char * id = suggested_plugin_ids[i];
-            const char * fallback_name = TR("AutoEQ");
-            plugin_store_result_t plugin;
-            plugin_store_details_t details;
-            bool found = gui_plugin_store_setup_get_plugin(id, &plugin, &details);
-            const char * name = found && plugin.name[0] ? plugin.name : fallback_name;
-            if (!found || plugin.incompatible || plugin.state == PLUGIN_STORE_PLUGIN_INCOMPATIBLE) {
-                plugin_download_rows[i] = suggested_plugin(setup_body, name,
-                    found ? TR("Needs newer firmware") : suggested_plugin_unavailable_state(), id, true);
-                set_suggested_plugin_available(i, plugin_download_rows[i], false);
-                continue;
-            }
-            plugin_download_rows[i] = suggested_plugin(setup_body, name, details.description, id, true);
-            plugin_download_available[i] = true;
-        }
-        plugin_download_rows[setup_count] = button(setup_body, TR("More"), false, open_plugins_cb);
-        plugin_network_connected = !gui_network_setup_wifi_connected();
-        plugin_network_refresh();
-        if (!plugin_network_timer) plugin_network_timer = lv_timer_create(plugin_network_poll, 500, NULL);
-        button(footer, TR("Done"), true, next_cb);
-        return;
-    }
-    if (step == STEP_THEME) {
-        add_theme_grid(setup_body);
-        button(setup_body, TR("More"), false, open_theme_store_cb);
-        button(footer, TR("Continue"), true, next_cb);
-        return;
-    }
-    if (step == STEP_LAYOUT) {
-        lv_obj_t * grid = add_cover_grid(setup_body);
-        /* An image without the bundled layout falls back to Default. */
-        if (!add_builtin_layout_card(grid, PLAYER_LAYOUT_ID_NEW_INSTALL) &&
-            strcmp(current_settings.player_layout, PLAYER_LAYOUT_ID_NEW_INSTALL) == 0)
-            current_settings.player_layout[0] = '\0';
-        (void)add_builtin_layout_card(grid, PLAYER_LAYOUT_ID_DEFAULT);
-        layout_catalog_ready = gui_plugin_store_setup_catalog_ready();
-        layout_preview_generation = plugin_store_preview_generation();
-        layout_suggestion_preview[0] = '\0';
-        (void)plugin_store_get_preview(GUI_SETUP_LAYOUT_PLUGIN_ID, layout_suggestion_preview,
-                                     sizeof(layout_suggestion_preview));
-        (void)gui_plugin_store_setup_populate_layout_suggestions(grid, setup_layout_is_selected, setup_layout_selected);
-        if (!layout_catalog_ready && gui_network_setup_wifi_connected()) {
-            label(setup_body, TR("Loading layouts"), GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
-            if (!plugin_catalog_request_started)
-                plugin_catalog_request_started = gui_plugin_store_setup_catalog_prepare();
-        }
-        if (!layout_catalog_timer) layout_catalog_timer = lv_timer_create(setup_layout_catalog_poll, 500, NULL);
-        button(setup_body, TR("More"), false, open_player_layouts_cb);
-        button(footer, TR("Continue"), true, next_cb);
-        return;
-    }
-    lv_obj_t * card = setup_card(setup_body);
-    lv_obj_t * row = lv_obj_create(card);
-    lv_obj_set_width(row, LV_PCT(100));
-    lv_obj_set_height(row, BOARD_SCALE_PX(72));
-    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(row, 0, 0);
-    lv_obj_set_style_pad_all(row, 0, 0);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-    no_scrollbar(row);
-    lv_obj_add_event_cb(row, scan_row_cb, LV_EVENT_CLICKED, NULL);
-    label(row, TR("Scan for music"), GUI_FONT_ROLE_ROW, SETUP_TEXT, LV_PCT(72));
-    scan_switch = lv_switch_create(row);
-    lv_obj_set_size(scan_switch, BOARD_SCALE_PX(64), BOARD_SCALE_PX(40));
-    no_scrollbar(scan_switch);
-    lv_obj_set_style_bg_color(scan_switch, setup_frame(), LV_PART_MAIN);
-    lv_obj_add_style(scan_switch, gui_theme_accent_style(), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_remove_flag(scan_switch, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_obj_add_event_cb(scan_switch, scan_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    if (staged_scan) lv_obj_add_state(scan_switch, LV_STATE_CHECKED);
-    if (!sd_card_root_is_mounted())
-        label(card, TR("No SD card detected. You can scan later from Library settings."),
-              GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
-    button(footer, TR("Continue"), true, finish_cb);
 }
 
 static void finish_async(void * unused) {

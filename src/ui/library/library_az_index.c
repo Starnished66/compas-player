@@ -261,17 +261,8 @@ lv_obj_t * library_az_index_bubble_create(lv_obj_t * parent, lv_obj_t ** label) 
 static bool register_strip(lv_obj_t * screen, lv_obj_t * list, metadata_db_az_kind_t db_kind,
                            library_az_index_table_t table, library_az_index_allowed_t allowed) {
     if (az_index_registered_count >= AZ_INDEX_BINDING_COUNT) return false;
-    /* Not touch_list/a_z.png -- confirmed via pixel sampling that stock
-     * asset is a fully opaque solid-black rectangle with the letters
-     * painted in (alpha=255 everywhere, RGB (0,0,0) in the "empty" areas),
-     * not a real transparent PNG -- invisible only against HiBy's own
-     * pure-black screens, never designed to overlap anything lighter. It
-     * visibly blacks out the right edge of these lists' (28,28,30) row
-     * backgrounds, which a widget-level bg_opa/border style can't fix
-     * since that opaque black is baked into the image's own pixels, not
-     * the object's separate background layer. A plain label (genuinely
-     * transparent -- only its glyph pixels paint anything) sidesteps this
-     * entirely and needs no chroma-key support this LVGL build doesn't have. */
+    /* Uses a transparent text label instead of stock touch_list/a_z.png: that asset has opaque black pixels
+     * (alpha=255) baked in, which black out the right edge of non-black list rows. */
     lv_obj_t * strip = lv_label_create(screen);
     int32_t top = STATUS_BAR_CLEARANCE + TITLE_ROW_HEIGHT;
     int32_t display_h = lv_display_get_vertical_resolution(lv_display_get_default());
@@ -390,20 +381,8 @@ void library_az_index_poll(lv_timer_t * timer) {
             lv_timer_pause(timer);
             return;
         }
-        /* Ownership is decided ONCE, at press-down: the strip only takes a
-         * drag that actually started on it.
-         *
-         * This used to re-test the live touch point on every tick, on
-         * purpose, so that a press begun before the strip appeared could
-         * still slide into it. The cost of that was GitHub #84: an ordinary
-         * upward list swipe that drifts rightward lands in the strip near
-         * the end of its travel, silently changes owner, and jumps the list
-         * to a letter. Deciding at press-down is the same latching
-         * drag_adjust_press_owned (gui_shell_gestures.c) already uses for sliders,
-         * and it is what the report itself asked for. The press-begun-
-         * before-the-strip-appeared case is given up deliberately: the
-         * strip is not on screen to aim at then anyway, so nothing is lost
-         * that the user could have been aiming for. */
+        /* Latch drag ownership once at press-down: only a touch that begins on the visible strip can capture it,
+         * preventing an ordinary vertical list swipe that drifts rightward from jumping the list to a letter. */
         if (az_index_press_judged) return;
         az_index_press_judged = true;
 

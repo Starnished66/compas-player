@@ -705,16 +705,8 @@ static void * wifi_scan_thread_func(void * arg) {
     return NULL;
 }
 
-/* Runs fully in the background, same as the stock player -- no busy
- * screen, no navigation at all. The list just updates in place
- * (populate_wifi_screen()) once the scan finishes, whichever screen
- * the user happens to be on by then. An earlier version pushed a
- * "Scanning for networks..." interstitial shared with bt scan/the bt
- * toggle's own overlay -- see git history if that's ever needed again, but
- * it was also the source of a real, repeatedly-hit stuck-screen bug
- * (multiple uncoordinated users of one shared overlay, plus the overlay
- * getting buried under further navigation), which not having an overlay at
- * all sidesteps entirely. */
+/* Runs asynchronously without a modal busy overlay (avoids shared-overlay contention/stuck-screen races);
+ * poll_wifi_scan() updates the list in place once results land. */
 bool start_wifi_scan(void) {
     if (wifi_scan_active) return false;
 

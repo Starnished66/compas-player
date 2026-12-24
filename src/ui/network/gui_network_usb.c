@@ -410,16 +410,9 @@ void poll_usb_storage_hotplug(void) {
     if (!storage_was_active && gui_network_usb_storage_session_active())
         gui_library_suspend_boot_prompt();
     if (storage_session_ended) flush_sd_view_after_usb_storage();
-    /* Not while the device is a USB sound card. host_seen latches for the
-     * whole cable session, so a Storage phase before the user switched to
-     * DAC (poll_usb_storage_hotplug() force-binds Storage on every fresh
-     * connect) was still latched here and fired a rescan on unplug -- the
-     * modal "Updating music database..." taking over the DAC overlay, long
-     * after the host was done with the card. The latch itself is already
-     * cleared by usb_storage_session_poll() above, so this only suppresses
-     * the rescan; anything the PC wrote during that earlier Storage phase
-     * is picked up by the next ordinary rescan trigger or a manual one from
-     * Settings. */
+    /* Skip the rescan prompt in USB DAC mode: host_seen stays latched across an
+     * earlier Storage phase on the same cable session and would otherwise fire
+     * a modal database update over the DAC overlay on unplug. */
     if (storage_session_ended && current_settings.usb_mode != USB_MODE_DAC && gui_library_auto_rescan_enabled()) {
         gui_library_request_files_changed_prompt();
     }

@@ -6,37 +6,11 @@
 /* The limit served by the voltage cap below; the others stop at the battery level. */
 #define CHARGE_LIMIT_VOLTAGE_PERCENT 85
 
-/* limit_percent: 0 is no limit. 85 is the voltage cap described here. 80 and 90
- * switch charging off when the battery gauge reaches them and on again a few
- * percent lower; 80 also keeps the cap. Needs this process running: while the
- * player is off, only the cap can hold.
- *
- * Caps the AXP2101's charge-termination voltage to 4.2V (register 0x64,
- * I2C bus 0 address 0x34) while enabled, extending battery longevity by
- * capping the target voltage the same way phone/laptop "80% battery
- * health" features typically do -- rather than literally disabling the
- * charger once a percentage threshold is crossed, letting CC/CV charging
- * taper off and complete naturally at the lower ceiling. The charger
- * itself (module_en/REG18H bit 1, "chg_en") is normally kept enabled. An R1
- * USB DAC session defaults to inhibiting charging, with a user preference to
- * allow ordinary charging while the gadget remains in Sink role. The USB
- * controller journals the original role and charger bit and reconciles that
- * lease at startup before periodic charging polls begin.
- *
- * On the R3 Pro II (BOARD_R3PROII), the AXP2101's cap has no effect on the
- * physical charge path -- the dedicated MP2731 charger IC (I2C address
- * 0x4b) is capped to its own matching 4.2V encoding at the same time.
- *
- * Disabling restores each chip's true stock voltage target -- a known
- * per-board constant (AXP_VOLTAGE_BASELINE/MP_VOLTAGE_BASELINE in
- * charge_limiter.c, pulled directly from each board's own stock firmware
- * boot script), not a guessed or live-captured value.
- *
- * charge_limiter_poll(limit, false) is called periodically. It self-throttles
- * I2C accesses via CHARGE_LIMITER_REEVALUATE_SECONDS and re-asserts the desired
- * state periodically.
- *
- * Pass force=true to bypass the interval and apply state immediately. */
+/* Applies battery charge limiting: 0 = off (restores board stock voltage target), 85 = 4.2 V voltage cap only,
+ * 80 and 90 = stop charging at gauge threshold and resume a few percent lower (80 also keeps the 4.2 V cap).
+ * Caps AXP2101 REG64 (I2C 0x34) to 4.2 V; on BOARD_R3PROII also caps MP2731 (I2C 0x4b) because AXP2101 does not
+ * control the physical charge path. Percentage cutoffs require this process running; while off, only the voltage cap holds.
+ * Self-throttles I2C via CHARGE_LIMITER_REEVALUATE_SECONDS unless force=true. */
 void charge_limiter_poll(int limit_percent, bool force);
 
 /* Before a power-off: switches charging back on, since the chip keeps the off

@@ -7,6 +7,8 @@
 #include "../../../library/browser/files/file_browser.h"
 #include "../../../library/browser/files/file_ops.h"
 #include "../../application/gui.h"
+#include "../../player/screen/gui_player.h"
+#include "gui_library.h"
 #include "../../shell/gui_navigation.h"
 #include "../../shell/gui_notifications.h"
 #include "../../text/rendering/gui_text_input.h"
@@ -30,12 +32,6 @@
 #else
   #define FILE_MANAGER_ROOT "/data/mnt/sd_0"
 #endif
-
-/* Playback entry points shared with Music > Files. */
-extern void on_file_browser_selected(char ** new_playlist, int count, int selected_index);
-extern void on_file_browser_index_selected(file_browser_index_t * index, unsigned playable_count,
-                                           unsigned selected_playable);
-extern void on_cue_file_selected(const char * cue_path);
 
 static lv_obj_t * screen;
 static lv_obj_t * title_label;

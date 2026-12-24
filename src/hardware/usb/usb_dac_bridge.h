@@ -46,17 +46,9 @@ void usb_dac_bridge_start(void);
  * cleanup. Waiting for an overlapping lifecycle operation is not time-bounded. */
 void usb_dac_bridge_stop(void);
 
-/* Routes the bridge's own output to a connected Bluetooth accessory
- * instead of local hardware, or back again -- mirrors audio_set_bt_output()
- * exactly (see its own doc comment in audio.h), just for this bridge's
- * separate output stream instead of local file playback. Call from the
- * same place gui.c's poll_refresh_bt_icon() already calls
- * audio_set_bt_output(), so both stay in sync with actual Bluetooth
- * connection state regardless of which one happens to be active. Only
- * takes effect on the bridge's next internal reopen check (within one
- * read() cycle of /dev/uac_sa, not instant) if the bridge is currently
- * running; harmless to call when it isn't (just updates the flag
- * audio_output.c reads on the next start). */
+/* Routes the USB DAC bridge output to Bluetooth (or back to local when false); keep in sync with
+ * audio_set_bt_output() from poll_refresh_bt_icon(). Takes effect on the bridge's next internal reopen check
+ * (within one /dev/uac_sa read cycle) if running, or on the next start if stopped. */
 void usb_dac_bridge_set_bt_output(bool enabled);
 
 /* Enables or disables persistent debug logging to the SD card for the USB DAC

@@ -150,21 +150,9 @@ static bool dir_of(const char * path, char * out, size_t out_size) {
 
 #define NORMALIZE_MAX_COMPONENTS 64
 
-/* Collapses "x/../" pairs in place, purely as string manipulation (no
- * syscalls, no dependency on the target actually existing). Necessary
- * because playlist_files_resolve_path()'s naive dir+"/"+line join for a
- * relative entry produces a path like ".../Playlists/../Ghost/song.flac"
- * -- the kernel resolves that fine for actual file I/O, but every plain
- * strcmp() against a "clean" absolute path built elsewhere (all_songs_paths[i]
- * via a straightforward directory-scan join, playlist_files_contains()/
- * _remove()'s own song_path argument, remote_control.c's library-path
- * matching) would never match it otherwise -- confirmed by writing a
- * standalone test harness against this exact file before wiring it into
- * the app. A leading "." token (HOST_BUILD's MUSIC_ROOT_DIR is the
- * cwd-relative "./music", not an absolute path) is preserved as a real
- * component rather than stripped, so the result still byte-matches
- * whatever this app's own directory-scan code would have built for the
- * same file on host, not just on target. */
+/* Collapses "x/../" in place without syscalls so resolved playlist paths
+ * strcmp()-match scanned library paths. Preserves a leading "." so HOST_BUILD
+ * cwd-relative "./music" paths stay identical to scanned paths. */
 static void normalize_path(char * path, size_t path_size) {
     char copy[PATH_MAX];
     snprintf(copy, sizeof(copy), "%s", path);
@@ -207,24 +195,9 @@ static void fsync_dir(const char * dir_path) {
 
 #define MAKE_RELATIVE_MAX_COMPONENTS 64
 
-/* Computes target_abs_path relative to base_dir (both must be absolute --
- * true for every path this app generates itself, always built from
- * MUSIC_ROOT_DIR + real scanned directory entries, never containing "."/
- * ".." components). Splits both on '/' into components, finds the longest
- * shared prefix, emits one "../" per remaining base_dir component, then
- * appends target_abs_path's own remaining components. Returns false (out
- * left untouched) if the two paths share no common directory at all --
- * every caller here falls back to writing target_abs_path unchanged in
- * that case, so a playlist entry is never left broken, just not relative.
- * strtok_r (not strtok) since remote_control.c's HTTP server thread and
- * the main GUI thread can both reach these functions.
- *
- * No leading-'/' requirement -- deliberately works on any two paths
- * expressed the same way, not just genuinely absolute ones, since
- * HOST_BUILD's own MUSIC_ROOT_DIR ("./music") is cwd-relative, not
- * absolute; every path this app builds from it (and every m3u_path's own
- * directory) shares that same non-absolute root, so the component-split
- * below still finds a correct common prefix either way. */
+/* Expresses target_abs_path relative to base_dir (works for cwd-relative
+ * HOST_BUILD "./music" roots too). Returns false (out unchanged) if they share
+ * no prefix so callers fall back to the full path. Uses strtok_r for thread safety. */
 static bool make_relative_path(const char * base_dir, const char * target_abs_path, char * out, size_t out_size) {
     char base_copy[PATH_MAX];
     char target_copy[PATH_MAX];

@@ -184,14 +184,17 @@ static bool knob_consume_sync_event(unsigned short type, unsigned short code,
     return false;
 }
 
-/* The screenshot chord's second key. The R3II 2025 turns volume with a knob,
- * which cannot be held, so it chords Power with Previous instead. */
+/* The screenshot chord is Power with a partner key, in either order. The R3II
+ * 2025 turns volume with a knob, which cannot be held, so it uses Previous. */
 #if defined(BOARD_R3II_2025)
-  #define SCREENSHOT_CHORD_PREV 1
+  #define SCREENSHOT_PARTNER_KEY KEY_PREVIOUSSONG
+  #define SCREENSHOT_PARTNER_BUTTON BUTTON_MAPPING_PREVIOUS
+  #define SCREENSHOT_PARTNER_NAME "Prev"
 #else
-  #define SCREENSHOT_CHORD_PREV 0
+  #define SCREENSHOT_PARTNER_KEY KEY_VOLUMEDOWN
+  #define SCREENSHOT_PARTNER_BUTTON BUTTON_MAPPING_VOLUME_DOWN
+  #define SCREENSHOT_PARTNER_NAME "VolDown"
 #endif
-#define SCREENSHOT_CHORD_VOLUME_DOWN (!SCREENSHOT_CHORD_PREV)
 #define BUTTON_LOCK_CHORD_WINDOW_MS SCREENSHOT_CHORD_WINDOW_MS
 
 static uint32_t monotonic_ms(void) {
@@ -520,10 +523,6 @@ static void apply_due_mapped_holds(void) {
     pthread_mutex_unlock(&state_mutex);
 }
 
-/* value: 1 = key down, 0 = key up (repeat events, value 2, are ignored --
- * this device's own repeat pacing below replaces whatever the kernel might
- * otherwise synthesize, and only actually fires for the two keys that
- * should repeat at all). */
 #if defined(BOARD_TEMPOTEC_V1)
 /* Case skip keys on the V1 are labelled backwards by the kernel: KEY_NEXTSONG
  * is the physical Previous key and KEY_PREVIOUSSONG is the physical Next key.
@@ -542,291 +541,179 @@ static bool v1_swapped_skip(unsigned short code, bool swap_skip, button_mapping_
 }
 #endif
 
+static bool key_to_button(unsigned short code, bool swap_skip, button_mapping_button_t * button) {
 #if defined(BOARD_TEMPOTEC_V1)
-static void handle_key_event(unsigned short code, int value, bool builtin, bool swap_skip) {
+    if (v1_swapped_skip(code, swap_skip, button)) return true;
 #else
-static void handle_key_event(unsigned short code, int value, bool builtin) {
+    (void) swap_skip;
 #endif
+    switch (code) {
+        case KEY_POWER: *button = BUTTON_MAPPING_POWER; return true;
+        case KEY_VOLUMEUP: *button = BUTTON_MAPPING_VOLUME_UP; return true;
+        case KEY_VOLUMEDOWN: *button = BUTTON_MAPPING_VOLUME_DOWN; return true;
+        case KEY_NEXTSONG:
+        case KEY_FASTFORWARD: *button = BUTTON_MAPPING_NEXT; return true;
+        case KEY_PREVIOUSSONG:
+        case KEY_REWIND: *button = BUTTON_MAPPING_PREVIOUS; return true;
+        /* Accessory remotes do not all speak the same code for the same
+         * button: HID consumer-page transport controls arrive as any of
+         * these depending on the cable's descriptor. */
+        case KEY_PLAYPAUSE:
+        case KEY_PLAY:
+        case KEY_PLAYCD:
+        case KEY_PAUSECD: *button = BUTTON_MAPPING_PLAY_PAUSE; return true;
+        default: return false;
+    }
+}
+
+static void begin_screenshot_chord_locked(void) {
+    mapped_button_states[BUTTON_MAPPING_POWER].screenshot_chorded = true;
+    mapped_button_states[SCREENSHOT_PARTNER_BUTTON].screenshot_chorded = true;
+    mapped_button_states[SCREENSHOT_PARTNER_BUTTON].tap_waiting_for_chord = false;
+    remove_queued_button_events_locked(BUTTON_MAPPING_POWER);
+    remove_queued_button_events_locked(SCREENSHOT_PARTNER_BUTTON);
+    /* One screenshot per Power hold. */
+    if (screenshot_chord_used_for_power_hold) return;
+    screenshot_chord_used_for_power_hold = true;
+    screenshot_requested = true;
+}
+
+static bool power_completes_screenshot_locked(uint32_t now, bool screen_on) {
+    const mapped_button_state_t *partner = &mapped_button_states[SCREENSHOT_PARTNER_BUTTON];
+    return screenshot_combo_enabled && screen_on && !lock_chord_active &&
+           !screenshot_chord_used_for_power_hold && physical_key_held[SCREENSHOT_PARTNER_KEY] &&
+           /* Only a partner press still waiting for the chord: one that
+            * began on a dark screen has already run its own action. */
+           partner->tap_waiting_for_chord && !partner->screenshot_chorded &&
+           within_chord_window_locked(now, physical_key_pressed_ms[SCREENSHOT_PARTNER_KEY],
+                                      SCREENSHOT_CHORD_WINDOW_MS);
+}
+
+static bool power_completes_lock_locked(uint32_t now) {
+    if (!button_lock_enabled) return false;
+    return lock_chord_active ||
+           (!lock_chord_used_for_power_hold && physical_key_held[KEY_VOLUMEUP] &&
+            !mapped_button_states[BUTTON_MAPPING_VOLUME_UP].screenshot_chorded &&
+            within_chord_window_locked(now, physical_key_pressed_ms[KEY_VOLUMEUP], BUTTON_LOCK_CHORD_WINDOW_MS));
+}
+
+static void press_power_locked(uint32_t now, bool screen_on) {
+    bool screenshot = power_completes_screenshot_locked(now, screen_on);
+    bool lock = !screenshot && power_completes_lock_locked(now);
+    if (++power_press_id == 0) power_press_id = 1;
+    mapped_button_press_locked(BUTTON_MAPPING_POWER, now, screen_on, POWER_LONG_PRESS_MS, 0,
+                               true, false, screenshot || lock);
+    if (screenshot) {
+        begin_screenshot_chord_locked();
+        DBG_LOG("hw_buttons: screenshot chord " SCREENSHOT_PARTNER_NAME " -> Power at t=%u\n", now);
+    } else if (lock) {
+        begin_lock_chord_locked(now);
+        DBG_LOG("hw_buttons: lock chord VolUp -> Power at t=%u\n", now);
+    } else {
+        if (power_down_wakes_screen_locked(screen_on))
+            queue_button_event_locked(BUTTON_MAPPING_POWER, BUTTON_MAPPING_GESTURE_PRESS, 1, now);
+        DBG_LOG("hw_buttons: KEY_POWER down at t=%u\n", now);
+    }
+}
+
+static void press_screenshot_partner_locked(uint32_t now, bool screen_on, uint32_t hold_ms, uint32_t repeat_ms) {
+    bool may_chord = screenshot_combo_enabled && screen_on;
+    bool chord = may_chord && !lock_chord_active && physical_key_held[KEY_POWER] &&
+                 !mapped_button_states[BUTTON_MAPPING_POWER].hold_fired;
+    mapped_button_press_locked(SCREENSHOT_PARTNER_BUTTON, now, screen_on, hold_ms, repeat_ms,
+                               may_chord, may_chord, chord);
+    if (!chord) return;
+    begin_screenshot_chord_locked();
+    DBG_LOG("hw_buttons: screenshot chord Power -> " SCREENSHOT_PARTNER_NAME " at t=%u\n", now);
+}
+
+static void press_volume_up_locked(uint32_t now, bool screen_on) {
+    const mapped_button_state_t *power = &mapped_button_states[BUTTON_MAPPING_POWER];
+    bool chord = button_lock_enabled &&
+                 (lock_chord_active ||
+                  (physical_key_held[KEY_POWER] && !power->hold_fired && !power->screenshot_chorded &&
+                   !lock_chord_used_for_power_hold));
+    mapped_button_press_locked(BUTTON_MAPPING_VOLUME_UP, now, screen_on, VOLUME_REPEAT_INITIAL_DELAY_MS,
+                               VOLUME_REPEAT_INTERVAL_MS, button_lock_enabled, button_lock_enabled, chord);
+    if (!chord) return;
+    begin_lock_chord_locked(now);
+    DBG_LOG("hw_buttons: lock chord Power -> VolUp at t=%u\n", now);
+}
+
+static void press_button_locked(button_mapping_button_t button, unsigned short code, uint32_t now, bool screen_on) {
+    uint32_t hold_ms = 0, repeat_ms = 0;
+    bool defer_tap = false;
+    if (button == BUTTON_MAPPING_NEXT) {
+        hold_ms = NEXT_SEEK_LONG_PRESS_MS;
+        repeat_ms = NEXT_SEEK_REPEAT_MS;
+        defer_tap = true;
+    } else if (button == BUTTON_MAPPING_VOLUME_DOWN) {
+        hold_ms = VOLUME_REPEAT_INITIAL_DELAY_MS;
+        repeat_ms = VOLUME_REPEAT_INTERVAL_MS;
+    }
+    if (button == BUTTON_MAPPING_POWER) press_power_locked(now, screen_on);
+    else if (button == BUTTON_MAPPING_VOLUME_UP) press_volume_up_locked(now, screen_on);
+    /* By key too: a remote's rewind key is Previous but no chord partner. */
+    else if (button == SCREENSHOT_PARTNER_BUTTON && code == SCREENSHOT_PARTNER_KEY)
+        press_screenshot_partner_locked(now, screen_on, hold_ms, repeat_ms);
+    else mapped_button_press_locked(button, now, screen_on, hold_ms, repeat_ms, defer_tap, false, false);
+}
+
+static void key_down_locked(unsigned short code, bool builtin, bool swap_skip, uint32_t now, bool screen_on) {
+    if (physical_key_held[code]) return;
+    physical_key_held[code] = true;
+    /* The ADC ladder switch can release and re-make within ~20 ms. Swallow
+     * that press and, via the flag, its release. */
+    physical_key_bounced[code] = physical_key_released[code] &&
+        (uint32_t) (now - physical_key_released_ms[code]) < KEY_BOUNCE_MS;
+    if (physical_key_bounced[code]) return;
+    physical_key_pressed_ms[code] = now;
+    apply_due_mapped_holds_locked(now, screen_on);
+    if (wake_press_consumed_locked(code, builtin, screen_on, now)) {
+        physical_key_wake_consumed[code] = true;
+        return;
+    }
+    button_mapping_button_t button;
+    if (key_to_button(code, swap_skip, &button)) press_button_locked(button, code, now, screen_on);
+}
+
+static void key_up_locked(unsigned short code, bool swap_skip, uint32_t now, bool screen_on) {
+    if (!physical_key_held[code]) return;
+    physical_key_released[code] = true;
+    physical_key_released_ms[code] = now;
+    if (physical_key_bounced[code]) {
+        physical_key_bounced[code] = false;
+        physical_key_held[code] = false;
+        return;
+    }
+    apply_due_mapped_holds_locked(now, screen_on);
+    physical_key_held[code] = false;
+    if (physical_key_wake_consumed[code]) {
+        physical_key_wake_consumed[code] = false;
+        return;
+    }
+    button_mapping_button_t button;
+    if (!key_to_button(code, swap_skip, &button)) return;
+    mapped_button_release_locked(button, now);
+    if (button == BUTTON_MAPPING_POWER) {
+        screenshot_chord_used_for_power_hold = false;
+        lock_chord_used_for_power_hold = false;
+    }
+    if (button == BUTTON_MAPPING_POWER || button == BUTTON_MAPPING_VOLUME_UP) complete_lock_chord_if_ready_locked();
+}
+
+/* value: 1 = key down, 0 = key up (repeat events, value 2, are ignored --
+ * this device's own repeat pacing below replaces whatever the kernel might
+ * otherwise synthesize, and only actually fires for the two keys that
+ * should repeat at all). */
+static void handle_key_event(unsigned short code, int value, bool builtin, bool swap_skip) {
     if (code > KEY_MAX) return;
     /* See handle_knob_key_event() for lock ordering. */
     bool screen_on = backlight_screen_is_on();
     uint32_t now = monotonic_ms();
     pthread_mutex_lock(&state_mutex);
-    if (value == 1) {
-        if (physical_key_held[code]) {
-            pthread_mutex_unlock(&state_mutex);
-            return;
-        }
-        physical_key_held[code] = true;
-        /* The ADC ladder switch can release and re-make within ~20 ms. Swallow
-         * that press and, via the flag, its release. */
-        physical_key_bounced[code] = physical_key_released[code] &&
-            (uint32_t) (now - physical_key_released_ms[code]) < KEY_BOUNCE_MS;
-        if (physical_key_bounced[code]) {
-            pthread_mutex_unlock(&state_mutex);
-            return;
-        }
-        physical_key_pressed_ms[code] = now;
-        apply_due_mapped_holds_locked(now, screen_on);
-        if (wake_press_consumed_locked(code, builtin, screen_on, now)) {
-            physical_key_wake_consumed[code] = true;
-            pthread_mutex_unlock(&state_mutex);
-            return;
-        }
-#if defined(BOARD_TEMPOTEC_V1)
-        button_mapping_button_t swapped_skip;
-        if (v1_swapped_skip(code, swap_skip, &swapped_skip)) {
-            if (swapped_skip == BUTTON_MAPPING_PREVIOUS) {
-                mapped_button_press_locked(swapped_skip, now, screen_on,
-                                           0, 0, false, false, false);
-            } else {
-                mapped_button_press_locked(swapped_skip, now, screen_on,
-                                           NEXT_SEEK_LONG_PRESS_MS,
-                                           NEXT_SEEK_REPEAT_MS, true, false, false);
-            }
-            pthread_mutex_unlock(&state_mutex);
-            return;
-        }
-#endif
-        switch (code) {
-            case KEY_POWER: {
-#if SCREENSHOT_CHORD_PREV
-                bool reverse_screenshot = screenshot_combo_enabled && screen_on && !lock_chord_active &&
-                    !screenshot_chord_used_for_power_hold &&
-                    physical_key_held[KEY_PREVIOUSSONG] &&
-                    /* Only a partner press still waiting for the chord: one that
-                     * began on a dark screen has already run its own action. */
-                    mapped_button_states[BUTTON_MAPPING_PREVIOUS].tap_waiting_for_chord &&
-                    !mapped_button_states[BUTTON_MAPPING_PREVIOUS].screenshot_chorded &&
-                    within_chord_window_locked(now, physical_key_pressed_ms[KEY_PREVIOUSSONG],
-                                               SCREENSHOT_CHORD_WINDOW_MS);
-#else
-                bool reverse_screenshot = screenshot_combo_enabled && screen_on && !lock_chord_active &&
-                    !screenshot_chord_used_for_power_hold &&
-                    physical_key_held[KEY_VOLUMEDOWN] &&
-                    /* Only a partner press still waiting for the chord: one that
-                     * began on a dark screen has already run its own action. */
-                    mapped_button_states[BUTTON_MAPPING_VOLUME_DOWN].tap_waiting_for_chord &&
-                    !mapped_button_states[BUTTON_MAPPING_VOLUME_DOWN].screenshot_chorded &&
-                    within_chord_window_locked(now, physical_key_pressed_ms[KEY_VOLUMEDOWN],
-                                               SCREENSHOT_CHORD_WINDOW_MS);
-#endif
-                bool volup_held = physical_key_held[KEY_VOLUMEUP];
-                uint32_t volup_pressed = physical_key_pressed_ms[KEY_VOLUMEUP];
-                bool reverse_lock = button_lock_enabled && !reverse_screenshot &&
-                    (lock_chord_active ||
-                     (!lock_chord_used_for_power_hold && volup_held &&
-                      !mapped_button_states[BUTTON_MAPPING_VOLUME_UP].screenshot_chorded &&
-                      within_chord_window_locked(now, volup_pressed, BUTTON_LOCK_CHORD_WINDOW_MS)));
-                if (++power_press_id == 0) power_press_id = 1;
-                mapped_button_press_locked(BUTTON_MAPPING_POWER, now, screen_on,
-                                           POWER_LONG_PRESS_MS, 0, true, false,
-                                           reverse_screenshot || reverse_lock);
-                if (reverse_screenshot) {
-                    screenshot_chord_used_for_power_hold = true;
-                    mapped_button_states[BUTTON_MAPPING_POWER].screenshot_chorded = true;
-#if SCREENSHOT_CHORD_PREV
-                    mapped_button_states[BUTTON_MAPPING_PREVIOUS].screenshot_chorded = true;
-                    mapped_button_states[BUTTON_MAPPING_PREVIOUS].tap_waiting_for_chord = false;
-                    remove_queued_button_events_locked(BUTTON_MAPPING_POWER);
-                    remove_queued_button_events_locked(BUTTON_MAPPING_PREVIOUS);
-                    screenshot_requested = true;
-                    DBG_LOG("hw_buttons: screenshot chord Prev -> Power at t=%u\n", now);
-#else
-                    mapped_button_states[BUTTON_MAPPING_VOLUME_DOWN].screenshot_chorded = true;
-                    mapped_button_states[BUTTON_MAPPING_VOLUME_DOWN].tap_waiting_for_chord = false;
-                    remove_queued_button_events_locked(BUTTON_MAPPING_POWER);
-                    remove_queued_button_events_locked(BUTTON_MAPPING_VOLUME_DOWN);
-                    screenshot_requested = true;
-                    DBG_LOG("hw_buttons: screenshot chord VolDown -> Power at t=%u\n", now);
-#endif
-                } else if (reverse_lock) {
-                    begin_lock_chord_locked(now);
-                    DBG_LOG("hw_buttons: lock chord VolUp -> Power at t=%u\n", now);
-                } else {
-                    if (power_down_wakes_screen_locked(screen_on))
-                        queue_button_event_locked(BUTTON_MAPPING_POWER,
-                                                  BUTTON_MAPPING_GESTURE_PRESS, 1, now);
-                    DBG_LOG("hw_buttons: KEY_POWER down at t=%u\n", now);
-                }
-                break;
-            }
-            /* Accessory remotes do not all speak the same code for the same
-             * button: HID consumer-page transport controls arrive as any of
-             * these depending on the cable's descriptor. */
-            case KEY_PLAYPAUSE:
-            case KEY_PLAY:
-            case KEY_PLAYCD:
-            case KEY_PAUSECD:
-                mapped_button_press_locked(BUTTON_MAPPING_PLAY_PAUSE, now, screen_on,
-                                           0, 0, false, false, false);
-                break;
-            case KEY_FASTFORWARD:
-            case KEY_NEXTSONG: {
-                mapped_button_press_locked(BUTTON_MAPPING_NEXT, now, screen_on,
-                                           NEXT_SEEK_LONG_PRESS_MS,
-                                           NEXT_SEEK_REPEAT_MS, true, false, false);
-                break;
-            }
-#if SCREENSHOT_CHORD_PREV
-            case KEY_REWIND:
-                mapped_button_press_locked(BUTTON_MAPPING_PREVIOUS, now, screen_on,
-                                           0, 0, false, false, false);
-                break;
-            case KEY_PREVIOUSSONG: {
-                bool chord = screenshot_combo_enabled && screen_on && !lock_chord_active &&
-                    physical_key_held[KEY_POWER] &&
-                    !mapped_button_states[BUTTON_MAPPING_POWER].hold_fired;
-                bool wait_for_chord = screenshot_combo_enabled && screen_on;
-                mapped_button_press_locked(BUTTON_MAPPING_PREVIOUS, now, screen_on, 0, 0,
-                                           wait_for_chord, wait_for_chord, chord);
-                if (chord) {
-                    mapped_button_states[BUTTON_MAPPING_POWER].screenshot_chorded = true;
-                    mapped_button_states[BUTTON_MAPPING_PREVIOUS].screenshot_chorded = true;
-                    mapped_button_states[BUTTON_MAPPING_PREVIOUS].tap_waiting_for_chord = false;
-                    remove_queued_button_events_locked(BUTTON_MAPPING_POWER);
-                    remove_queued_button_events_locked(BUTTON_MAPPING_PREVIOUS);
-                    if (!screenshot_chord_used_for_power_hold) {
-                        screenshot_chord_used_for_power_hold = true;
-                        screenshot_requested = true;
-                        DBG_LOG("hw_buttons: screenshot chord Power -> Prev at t=%u\n", now);
-                    }
-                }
-                break;
-            }
-#else
-            case KEY_REWIND:
-            case KEY_PREVIOUSSONG:
-                mapped_button_press_locked(BUTTON_MAPPING_PREVIOUS, now, screen_on,
-                                           0, 0, false, false, false);
-                break;
-#endif
-            case KEY_VOLUMEUP: {
-                bool chord = button_lock_enabled &&
-                    (lock_chord_active ||
-                     (physical_key_held[KEY_POWER] &&
-                      !mapped_button_states[BUTTON_MAPPING_POWER].hold_fired &&
-                      !mapped_button_states[BUTTON_MAPPING_POWER].screenshot_chorded &&
-                      !lock_chord_used_for_power_hold));
-                bool wait_for_chord = button_lock_enabled;
-                if (chord) {
-                    mapped_button_press_locked(BUTTON_MAPPING_VOLUME_UP, now, screen_on,
-                                               VOLUME_REPEAT_INITIAL_DELAY_MS,
-                                               VOLUME_REPEAT_INTERVAL_MS, true, true, true);
-                    begin_lock_chord_locked(now);
-                    DBG_LOG("hw_buttons: lock chord Power -> VolUp at t=%u\n", now);
-                } else if (wait_for_chord) {
-                    mapped_button_press_locked(BUTTON_MAPPING_VOLUME_UP, now, screen_on,
-                                               VOLUME_REPEAT_INITIAL_DELAY_MS,
-                                               VOLUME_REPEAT_INTERVAL_MS, true, true, false);
-                } else {
-                    mapped_button_press_locked(BUTTON_MAPPING_VOLUME_UP, now, screen_on,
-                                               VOLUME_REPEAT_INITIAL_DELAY_MS,
-                                               VOLUME_REPEAT_INTERVAL_MS, false, false, false);
-                }
-                break;
-            }
-            case KEY_VOLUMEDOWN: {
-                bool chord = SCREENSHOT_CHORD_VOLUME_DOWN && screenshot_combo_enabled && screen_on &&
-                    !lock_chord_active &&
-                    physical_key_held[KEY_POWER] && !mapped_button_states[BUTTON_MAPPING_POWER].hold_fired;
-                bool wait_for_chord = SCREENSHOT_CHORD_VOLUME_DOWN && screenshot_combo_enabled && screen_on;
-                if (chord) {
-                    mapped_button_press_locked(BUTTON_MAPPING_VOLUME_DOWN, now, screen_on,
-                                               VOLUME_REPEAT_INITIAL_DELAY_MS,
-                                               VOLUME_REPEAT_INTERVAL_MS, true, true, true);
-                    mapped_button_states[BUTTON_MAPPING_POWER].screenshot_chorded = true;
-                    mapped_button_states[BUTTON_MAPPING_VOLUME_DOWN].screenshot_chorded = true;
-                    mapped_button_states[BUTTON_MAPPING_VOLUME_DOWN].tap_waiting_for_chord = false;
-                    remove_queued_button_events_locked(BUTTON_MAPPING_POWER);
-                    remove_queued_button_events_locked(BUTTON_MAPPING_VOLUME_DOWN);
-                    if (!screenshot_chord_used_for_power_hold) {
-                        screenshot_chord_used_for_power_hold = true;
-                        screenshot_requested = true;
-                        DBG_LOG("hw_buttons: screenshot chord Power -> VolDown at t=%u\n", now);
-                    }
-                } else {
-                    if (wait_for_chord)
-                        mapped_button_press_locked(BUTTON_MAPPING_VOLUME_DOWN, now, screen_on,
-                                                   VOLUME_REPEAT_INITIAL_DELAY_MS,
-                                                   VOLUME_REPEAT_INTERVAL_MS, true, true, false);
-                    else
-                        mapped_button_press_locked(BUTTON_MAPPING_VOLUME_DOWN, now, screen_on,
-                                                   VOLUME_REPEAT_INITIAL_DELAY_MS,
-                                                   VOLUME_REPEAT_INTERVAL_MS, false, false, false);
-                }
-                break;
-            }
-            default: break;
-        }
-    } else if (value == 0) {
-        if (!physical_key_held[code]) {
-            pthread_mutex_unlock(&state_mutex);
-            return;
-        }
-        physical_key_released[code] = true;
-        physical_key_released_ms[code] = now;
-        if (physical_key_bounced[code]) {
-            physical_key_bounced[code] = false;
-            physical_key_held[code] = false;
-            pthread_mutex_unlock(&state_mutex);
-            return;
-        }
-        apply_due_mapped_holds_locked(now, screen_on);
-        physical_key_held[code] = false;
-        if (physical_key_wake_consumed[code]) {
-            physical_key_wake_consumed[code] = false;
-            pthread_mutex_unlock(&state_mutex);
-            return;
-        }
-#if defined(BOARD_TEMPOTEC_V1)
-        button_mapping_button_t swapped_skip;
-        if (v1_swapped_skip(code, swap_skip, &swapped_skip)) {
-            mapped_button_release_locked(swapped_skip, now);
-            pthread_mutex_unlock(&state_mutex);
-            return;
-        }
-#endif
-        switch (code) {
-            case KEY_POWER:
-                mapped_button_release_locked(BUTTON_MAPPING_POWER, now);
-                screenshot_chord_used_for_power_hold = false;
-                lock_chord_used_for_power_hold = false;
-                complete_lock_chord_if_ready_locked();
-                break;
-            case KEY_VOLUMEUP:
-                mapped_button_release_locked(BUTTON_MAPPING_VOLUME_UP, now);
-                complete_lock_chord_if_ready_locked();
-                break;
-            case KEY_VOLUMEDOWN:
-                mapped_button_release_locked(BUTTON_MAPPING_VOLUME_DOWN, now);
-                break;
-#if SCREENSHOT_CHORD_PREV
-            case KEY_PREVIOUSSONG:
-                mapped_button_release_locked(BUTTON_MAPPING_PREVIOUS, now);
-                break;
-            case KEY_REWIND:
-                mapped_button_release_locked(BUTTON_MAPPING_PREVIOUS, now);
-                break;
-#else
-            case KEY_PREVIOUSSONG:
-            case KEY_REWIND:
-                mapped_button_release_locked(BUTTON_MAPPING_PREVIOUS, now);
-                break;
-#endif
-            case KEY_FASTFORWARD:
-            case KEY_NEXTSONG:
-                mapped_button_release_locked(BUTTON_MAPPING_NEXT, now);
-                break;
-            case KEY_PLAYPAUSE:
-            case KEY_PLAY:
-            case KEY_PLAYCD:
-            case KEY_PAUSECD:
-                mapped_button_release_locked(BUTTON_MAPPING_PLAY_PAUSE, now);
-                break;
-            default: break;
-        }
-    }
+    if (value == 1) key_down_locked(code, builtin, swap_skip, now, screen_on);
+    else if (value == 0) key_up_locked(code, swap_skip, now, screen_on);
     pthread_mutex_unlock(&state_mutex);
 }
 
@@ -886,7 +773,7 @@ static void handle_input_event(unsigned short type, unsigned short code, int val
 #if defined(BOARD_TEMPOTEC_V1)
     handle_key_event(code, value, media_class == HW_BUTTONS_MEDIA_BUILTIN, swap_skip);
 #else
-    handle_key_event(code, value, media_class == HW_BUTTONS_MEDIA_BUILTIN);
+    handle_key_event(code, value, media_class == HW_BUTTONS_MEDIA_BUILTIN, false);
 #endif
 }
 

@@ -4,6 +4,9 @@
 #include "../../core/persistence/settings.h"
 #include "../widgets/builders/screen_builders.h"
 #include "../text/rendering/fallback_font.h"
+#include "../player/screen/gui_player.h"
+#include "../shell/gui_shell.h"
+#include "../settings/gui_settings.h"
 #include <math.h>
 #include <stdio.h>
 
@@ -61,12 +64,6 @@ static uint32_t accent_rgb = DEFAULT_ACCENT_COLOR;
 static bool cover_accent_valid;
 static bool cover_accent_known;
 static uint32_t cover_accent;
-
-extern player_settings_t current_settings;
-extern void player_transition_mark_dirty(void);
-extern void refresh_play_btn_icon(void);
-extern void gui_shell_refresh_quick_drawer_toggle_accent(void);
-extern void gui_settings_accent_changed(bool color_changed);
 
 const lv_font_t * gui_theme_font(gui_font_role_t role) {
     switch (role) {

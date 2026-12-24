@@ -690,15 +690,331 @@ int settings_charge_limit(const player_settings_t * settings) {
     return settings->charge_limiter_enabled ? settings->charge_limit_percent : 0;
 }
 
+/* What the file held, for the migrations that run once it is all read. */
+typedef struct {
+    bool play_button_mapping_seen;
+    bool artist_albums_sort_seen;
+    bool album_artist_albums_sort_seen;
+    bool car_mode_volume_percent_seen;
+    bool legacy_car_mode_volume_percent_seen;
+    int legacy_car_mode_volume_percent;
+} settings_load_state_t;
+
+/* Each parser below takes the keys of one topic and returns false for any
+ * other key. A key belongs to exactly one of them. */
+static bool parse_setup_key(player_settings_t * out, const char * key, const char * value) {
+    if (strncmp(key, "setup_plugin_id_", 16) == 0) {
+        int idx = -1;
+        char extra;
+        if (sscanf(key, "setup_plugin_id_%d%c", &idx, &extra) == 1 &&
+            idx >= 0 && idx < SETTINGS_SETUP_PLUGIN_MAX && valid_setup_plugin_id(value)) {
+            snprintf(out->setup_plugin_ids[idx], sizeof(out->setup_plugin_ids[idx]), "%s", value);
+        }
+    } else if (strcmp(key, "setup_layout_plugin_id") == 0) {
+        if (valid_setup_plugin_id(value))
+            snprintf(out->setup_layout_plugin_id, sizeof(out->setup_layout_plugin_id), "%s", value);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool parse_playback_key(player_settings_t * out, settings_load_state_t * load, const char * key, const char * value) {
+    if (strcmp(key, "volume") == 0) {
+        out->volume = parse_volume_setting(value, out->volume);
+    } else if (strcmp(key, "last_position") == 0) {
+        parse_double_setting(value, 0.0, DBL_MAX, &out->last_position);
+    } else if (strcmp(key, "replaygain_enabled") == 0) {
+        /* Legacy on/off key, from before the Off/Per Track/Per Album
+         * mode selector -- settings_save() only ever writes the new
+         * "replaygain_mode" key going forward, so an old config file has
+         * this one but never both; if both somehow appear, whichever
+         * comes later in the file wins (plain sequential key parsing),
+         * same as every other key here. */
+        out->replaygain_mode = (strcmp(value, "1") == 0) ? 1 : 0;
+    } else if (strcmp(key, "car_mode_startup_volume_percent") == 0) {
+        load->legacy_car_mode_volume_percent = atoi(value);
+        load->legacy_car_mode_volume_percent_seen = true;
+    } else if (strcmp(key, "car_mode_volume_percent") == 0) {
+        out->car_mode_volume_percent = atoi(value);
+        load->car_mode_volume_percent_seen = true;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool parse_dac_key(player_settings_t * out, const char * key, const char * value) {
+    if (strcmp(key, "dac_filter") == 0) {
+        out->dac_filter = value[0] >= '0' && value[0] <= '3' && value[1] == '\0'
+            ? value[0] - '0' : 0;
+    } else if (strcmp(key, "dac_dre") == 0) {
+        out->dac_dre = true;
+        if (strcmp(value, "0") == 0) out->dac_dre = false;
+        else if (strcmp(value, "1") == 0) out->dac_dre = true;
+    } else if (strcmp(key, "usb_dsd_output") == 0) {
+        out->usb_dsd_output = value[0] >= '0' && value[0] <= '2' && value[1] == '\0'
+            ? value[0] - '0' : USB_DSD_OUTPUT_PCM;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool parse_bluetooth_key(player_settings_t * out, const char * key, const char * value) {
+    if (strcmp(key, "bt_device_rate") == 0) {
+        /* "AA:BB:CC:DD:EE:FF,44100" */
+        const char * comma = strchr(value, ',');
+        char mac[18] = "";
+        bool mac_length_ok = comma && (size_t) (comma - value) == 17;
+        if (mac_length_ok) {
+            memcpy(mac, value, 17);
+            mac[17] = '\0';
+        }
+        char * rate_end = NULL;
+        unsigned long parsed = comma ? strtoul(comma + 1, &rate_end, 10) : 0;
+        /* A malformed line is dropped rather than stored: a bad rate here
+         * would be pushed straight at the Bluetooth daemon. */
+        if (comma && out->bt_device_rate_count < BT_DEVICE_RATE_MAX &&
+                mac_length_ok && valid_bt_output_mac(mac) &&
+                rate_end && rate_end != comma + 1 && *rate_end == '\0' &&
+                (parsed == 0 || (parsed >= 8000 && parsed <= 192000))) {
+            int i = out->bt_device_rate_count++;
+            memcpy(out->bt_device_rates[i].mac, mac, sizeof(mac));
+            out->bt_device_rates[i].rate = (unsigned int) parsed;
+        }
+    } else if (strcmp(key, "bt_ssc_device") == 0) {
+        bt_ssc_settings_parse(out, value);
+    } else if (strcmp(key, "bt_rc_trusted") == 0) {
+        bt_rc_trust_settings_parse(out, value);
+    } else if (strcmp(key, "bt_sample_rate") == 0) {
+        uint32_t rate;
+        if (parse_u32_setting(value, &rate) && (rate == 0 || (rate >= 8000 && rate <= 192000)))
+            out->bt_sample_rate = rate;
+    } else if (strcmp(key, "bt_last_output_mac") == 0) {
+        if (valid_bt_output_mac(value)) {
+            snprintf(out->bt_last_output_mac, sizeof(out->bt_last_output_mac), "%s", value);
+        } else {
+            out->bt_last_output_mac[0] = '\0';
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool parse_subsonic_key(player_settings_t * out, const char * key, const char * value) {
+    if (strcmp(key, "subsonic_stream_quality") == 0) {
+        int quality = atoi(value);
+        out->subsonic_stream_quality = quality >= 0 && quality <= 3 ? quality : 0;
+    } else if (strcmp(key, "subsonic_download_subfolder") == 0) {
+        (void) settings_validate_subfolder(value, out->subsonic_download_subfolder,
+            sizeof(out->subsonic_download_subfolder));
+    } else if (strcmp(key, "subsonic_download_layout") == 0) {
+        int layout = atoi(value);
+        out->subsonic_download_layout = layout == 1 ? 1 : 0;
+    } else if (strncmp(key, "subsonic_saved_", 15) == 0) {
+        int idx = -1;
+        char field[32];
+        if (sscanf(key, "subsonic_saved_%d_%31s", &idx, field) == 2 && idx >= 0 &&
+            idx < SETTINGS_SUBSONIC_SAVED_MAX) {
+            if (idx + 1 > out->subsonic_saved_count) out->subsonic_saved_count = idx + 1;
+            if (strcmp(field, "url") == 0) {
+                snprintf(out->subsonic_saved[idx].url, sizeof(out->subsonic_saved[idx].url), "%s", value);
+            } else if (strcmp(field, "username") == 0) {
+                snprintf(out->subsonic_saved[idx].username, sizeof(out->subsonic_saved[idx].username), "%s", value);
+            } else if (strcmp(field, "password") == 0) {
+                snprintf(out->subsonic_saved[idx].password, sizeof(out->subsonic_saved[idx].password), "%s", value);
+            } else if (strcmp(field, "verify_tls") == 0) {
+                out->subsonic_saved[idx].verify_tls = (strcmp(value, "1") == 0);
+            }
+        }
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* Files root, sort orders and list order. */
+static bool parse_library_key(player_settings_t * out, settings_load_state_t * load, const char * key, const char * value) {
+    if (strcmp(key, "files_root") == 0) {
+        (void) settings_validate_subfolder(value, out->files_root, sizeof(out->files_root));
+    } else if (strcmp(key, "file_sort_mode") == 0) {
+        out->file_sort_mode = strcmp(value, "1") == 0 ? 1 : 0;
+    } else if (strcmp(key, "album_sort_reverse") == 0) {
+        out->album_sort_reverse = strcmp(value, "1") == 0;
+    } else if (strcmp(key, "album_sort_mode") == 0) {
+        out->album_sort_mode = parse_album_sort_setting(value);
+    } else if (strcmp(key, "all_songs_sort_mode") == 0) {
+        out->all_songs_sort_mode = strcmp(value, "1") == 0;
+    } else if (strcmp(key, "artist_albums_sort_mode") == 0) {
+        out->artist_albums_sort_mode = strcmp(value, "1") == 0 ? 1 : (strcmp(value, "2") == 0 ? 2 : 0);
+        load->artist_albums_sort_seen = true;
+    } else if (strcmp(key, "album_artist_albums_sort_mode") == 0) {
+        out->album_artist_albums_sort_mode = strcmp(value, "1") == 0 ? 1 : (strcmp(value, "2") == 0 ? 2 : 0);
+        load->album_artist_albums_sort_seen = true;
+    } else if (strcmp(key, "genre_view_mode") == 0) {
+        int mode = atoi(value);
+        out->genre_view_mode = mode >= 0 && mode <= 3 ? mode : 0;
+    } else if (strcmp(key, "music_order") == 0) {
+        /* Raw keys: plugin entries are resolved later, unknown keys are kept. */
+        if (strlen(value) < sizeof(out->ui_customization.music_order_text))
+            strcpy(out->ui_customization.music_order_text, value);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool parse_appearance_key(player_settings_t * out, const char * key, const char * value) {
+    if (strcmp(key, "accent_color") == 0) {
+        out->accent_color = (uint32_t) strtoul(value, NULL, 16);
+    } else if (strcmp(key, "accent_dynamic_color") == 0) {
+        if (strlen(value) == 6 && strspn(value, "0123456789abcdefABCDEF") == 6) {
+            out->accent_dynamic_color = (uint32_t) strtoul(value, NULL, 16) & 0xFFFFFF;
+            out->accent_dynamic_color_valid = true;
+        }
+    } else if (strcmp(key, "topbar_hidden_elements") == 0) {
+        uint32_t parsed;
+        if (parse_u32_setting(value, &parsed))
+            out->topbar_hidden_elements = parsed & TOPBAR_HIDE_ALL;
+    } else if (strcmp(key, "topbar_clock_position") == 0) {
+        uint32_t parsed;
+        if (parse_u32_setting(value, &parsed) && parsed <= TOPBAR_CLOCK_RIGHT)
+            out->topbar_clock_position = (int)parsed;
+    } else if (strcmp(key, "quick_drawer_order") == 0) {
+        if (strlen(value) < sizeof(out->ui_customization.drawer_order_text))
+            strcpy(out->ui_customization.drawer_order_text, value);
+    } else if (strcmp(key, "keyboard_layout") == 0) {
+        char * end;
+        errno = 0;
+        long layout = strtol(value, &end, 10);
+        bool parsed = end != value && errno == 0;
+        while (isspace((unsigned char) *end)) end++;
+        out->keyboard_layout = parsed && *end == '\0' &&
+            layout >= KEYBOARD_LAYOUT_T9 && layout <= KEYBOARD_LAYOUT_UKRAINIAN
+            ? (int) layout : KEYBOARD_LAYOUT_QWERTY;
+    } else if (strcmp(key, "custom_font") == 0) {
+        if (!strchr(value, '/') && !strchr(value, '\\') && !strstr(value, "..")) {
+            snprintf(out->custom_font, sizeof(out->custom_font), "%s", value);
+        } else {
+            out->custom_font[0] = '\0';
+        }
+    } else if (strcmp(key, "player_layout") == 0) {
+        if (!strchr(value, '/') && !strchr(value, '\\') && !strstr(value, "..")) {
+            snprintf(out->player_layout, sizeof(out->player_layout), "%s", value);
+        } else {
+            out->player_layout[0] = '\0';
+        }
+    } else if (strcmp(key, "language") == 0) {
+        /* Short code made of letters, digits, '-' or '_'; anything else is English. */
+        size_t n = strlen(value);
+        bool ok = n > 0 && n < sizeof(out->language);
+        for (size_t i = 0; ok && i < n; i++) {
+            char c = value[i];
+            ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        }
+        snprintf(out->language, sizeof(out->language), "%.*s",
+                 (int)sizeof(out->language) - 1, ok ? value : "en");
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool parse_system_key(player_settings_t * out, const char * key, const char * value) {
+    if (strcmp(key, "remote_control_pin") == 0) {
+        if (valid_remote_control_pin(value))
+            snprintf(out->remote_control_pin, sizeof(out->remote_control_pin), "%s", value);
+    } else if (strcmp(key, "clock_manual_epoch") == 0) {
+        out->clock_manual_epoch = (int64_t) strtoll(value, NULL, 10);
+    } else if (strcmp(key, "clock_system_reference") == 0) {
+        out->clock_system_reference = (int64_t) strtoll(value, NULL, 10);
+    } else if (strcmp(key, "update_check_last") == 0) {
+        out->update_check_last = (int64_t) strtoll(value, NULL, 10);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static bool parse_button_binding(player_settings_t * out, settings_load_state_t * load,
+                                 const char * key, const char * value) {
+    int mapping_button = -1;
+    int mapping_gesture = -1;
+    if (!parse_button_binding_key(key, &mapping_button, &mapping_gesture)) return false;
+    button_mapping_action_t *action = binding_action(&out->button_bindings[mapping_button], mapping_gesture);
+    if (mapping_button == BUTTON_MAPPING_PLAY_PAUSE) load->play_button_mapping_seen = true;
+    if (action) {
+        button_mapping_action_t parsed_action = BUTTON_MAPPING_ACTION_DEFAULT;
+        *action = parse_button_action(value, &parsed_action) ? parsed_action : BUTTON_MAPPING_ACTION_DEFAULT;
+    }
+    return true;
+}
+
+static void parse_setting(player_settings_t * out, settings_load_state_t * load, const char * key, const char * value) {
+    (void) (plain_field_parse(out, key, value) ||
+            parse_button_binding(out, load, key, value) ||
+            parse_setup_key(out, key, value) ||
+            parse_playback_key(out, load, key, value) ||
+            parse_dac_key(out, key, value) ||
+            parse_bluetooth_key(out, key, value) ||
+            parse_subsonic_key(out, key, value) ||
+            parse_library_key(out, load, key, value) ||
+            parse_appearance_key(out, key, value) ||
+            parse_system_key(out, key, value));
+}
+
+/* The file is plain text and may be hand-edited: bring every value back into range. */
+static void clamp_loaded_settings(player_settings_t * out, const settings_load_state_t * load) {
+    if (out->setup_step < 0 || out->setup_step > 9) out->setup_step = 0;
+    if (out->usb_dsd_output < USB_DSD_OUTPUT_PCM || out->usb_dsd_output > USB_DSD_OUTPUT_DOP)
+        out->usb_dsd_output = USB_DSD_OUTPUT_PCM;
+    if (out->usb_mode < 0 || out->usb_mode > 2) out->usb_mode = 0; /* defensive re-clamp, same reasoning as screen_timeout_seconds -- the settings file is plaintext and could be hand-edited out of range */
+    if (out->play_mode < 0 || out->play_mode > 4) out->play_mode = 0;
+    if (out->font_size_tier < 0 || out->font_size_tier > 2) out->font_size_tier = 1;
+    out->keyboard_layout = normalize_keyboard_layout(out->keyboard_layout);
+    if (out->lyrics_font_size_tier != 1 && out->lyrics_font_size_tier != 2) out->lyrics_font_size_tier = 1; /* Medium/Large only, see settings.h */
+    if (out->replaygain_mode < 0 || out->replaygain_mode > 2) out->replaygain_mode = 1; /* Off/Per Track/Per Album only, see settings.h */
+    if (out->animation_scale != 0 && out->animation_scale != 25 && out->animation_scale != 50 &&
+        out->animation_scale != 75 && out->animation_scale != 100) out->animation_scale = 100;
+    if (out->startup_volume_fixed_percent < 0 || out->startup_volume_fixed_percent > 100) out->startup_volume_fixed_percent = 20;
+    if (!load->car_mode_volume_percent_seen && load->legacy_car_mode_volume_percent_seen)
+        out->car_mode_volume_percent = load->legacy_car_mode_volume_percent;
+    if (out->car_mode_volume_percent < 0 || out->car_mode_volume_percent > 100) out->car_mode_volume_percent = 80;
+    default_car_mode_gains(out);
+    if (out->hw_seek_step_seconds < 1 || out->hw_seek_step_seconds > 30) out->hw_seek_step_seconds = 3;
+    if (out->dsd_gain_db < 0 || out->dsd_gain_db > 6) out->dsd_gain_db = 0;
+    if (out->max_volume_percent < 1 || out->max_volume_percent > 100) out->max_volume_percent = 100;
+    if (out->channel_balance < -100) out->channel_balance = -100;
+    if (out->channel_balance > 100) out->channel_balance = 100;
+    if (out->brightness_percent < 0 || out->brightness_percent > 100) out->brightness_percent = 80;
+    if (out->resume_mode < 0 || out->resume_mode > 2) out->resume_mode = 0;
+    if (out->play_pause_button_mode < 0 || out->play_pause_button_mode > 2) out->play_pause_button_mode = 0;
+
+    out->screen_timeout_seconds = nearest_step(out->screen_timeout_seconds, SCREEN_TIMEOUT_STEPS, SCREEN_TIMEOUT_STEP_COUNT);
+    out->screen_dim_delay_seconds = nearest_step(out->screen_dim_delay_seconds, SCREEN_DIM_DELAY_STEPS, SCREEN_DIM_DELAY_STEP_COUNT);
+    out->charge_limit_percent = nearest_step(out->charge_limit_percent, CHARGE_LIMIT_STEPS, CHARGE_LIMIT_STEP_COUNT);
+    out->idle_shutdown_minutes = nearest_step(out->idle_shutdown_minutes, IDLE_SHUTDOWN_STEPS, IDLE_SHUTDOWN_STEP_COUNT);
+    out->sleep_timer_minutes = nearest_step(out->sleep_timer_minutes, SLEEP_TIMER_STEPS, SLEEP_TIMER_STEP_COUNT);
+}
+
+/* Older settings only had the dedicated play/pause-button mode. Apply it
+ * once to the new binding model only when no new play-button key exists;
+ * an explicitly stored DEFAULT or malformed entry remains authoritative. */
+static void migrate_play_button_mode(player_settings_t * out) {
+    if (out->play_pause_button_mode == 1) {
+        out->button_bindings[BUTTON_MAPPING_PLAY_PAUSE].tap = BUTTON_MAPPING_ACTION_PREVIOUS;
+    } else if (out->play_pause_button_mode == 2) {
+        out->button_bindings[BUTTON_MAPPING_PLAY_PAUSE].tap = BUTTON_MAPPING_ACTION_PLAY_PAUSE;
+        out->button_bindings[BUTTON_MAPPING_PLAY_PAUSE].double_tap = BUTTON_MAPPING_ACTION_PREVIOUS;
+    }
+}
+
 bool settings_load(player_settings_t * out) {
     set_defaults(out);
 
-    bool play_button_mapping_seen = false;
-    bool artist_albums_sort_seen = false;
-    bool album_artist_albums_sort_seen = false;
-    bool car_mode_volume_percent_seen = false;
-    int legacy_car_mode_volume_percent = 80;
-    bool legacy_car_mode_volume_percent_seen = false;
+    settings_load_state_t load = { .legacy_car_mode_volume_percent = 80 };
 
     FILE * f = fopen(SETTINGS_FILE_PATH, "r");
     if (!f) {
@@ -723,260 +1039,24 @@ bool settings_load(player_settings_t * out) {
         char * eq = strchr(line, '=');
         if (!eq) continue;
         *eq = '\0';
-        const char * key = line;
-        const char * value = eq + 1;
-
-        if (plain_field_parse(out, key, value)) continue;
-
-        int mapping_button = -1;
-        int mapping_gesture = -1;
-        if (parse_button_binding_key(key, &mapping_button, &mapping_gesture)) {
-            button_mapping_action_t *action = binding_action(&out->button_bindings[mapping_button], mapping_gesture);
-            if (mapping_button == BUTTON_MAPPING_PLAY_PAUSE) play_button_mapping_seen = true;
-            if (action) {
-                button_mapping_action_t parsed_action = BUTTON_MAPPING_ACTION_DEFAULT;
-                *action = parse_button_action(value, &parsed_action) ? parsed_action : BUTTON_MAPPING_ACTION_DEFAULT;
-            }
-            continue;
-        }
-
-        if (strncmp(key, "setup_plugin_id_", 16) == 0) {
-            int idx = -1;
-            char extra;
-            if (sscanf(key, "setup_plugin_id_%d%c", &idx, &extra) == 1 &&
-                idx >= 0 && idx < SETTINGS_SETUP_PLUGIN_MAX && valid_setup_plugin_id(value)) {
-                snprintf(out->setup_plugin_ids[idx], sizeof(out->setup_plugin_ids[idx]), "%s", value);
-            }
-        } else if (strcmp(key, "setup_layout_plugin_id") == 0) {
-            if (valid_setup_plugin_id(value))
-                snprintf(out->setup_layout_plugin_id, sizeof(out->setup_layout_plugin_id), "%s", value);
-        } else if (strcmp(key, "volume") == 0) {
-            out->volume = parse_volume_setting(value, out->volume);
-        } else if (strcmp(key, "last_position") == 0) {
-            parse_double_setting(value, 0.0, DBL_MAX, &out->last_position);
-        } else if (strcmp(key, "accent_color") == 0) {
-            out->accent_color = (uint32_t) strtoul(value, NULL, 16);
-        } else if (strcmp(key, "accent_dynamic_color") == 0) {
-            if (strlen(value) == 6 && strspn(value, "0123456789abcdefABCDEF") == 6) {
-                out->accent_dynamic_color = (uint32_t) strtoul(value, NULL, 16) & 0xFFFFFF;
-                out->accent_dynamic_color_valid = true;
-            }
-        } else if (strcmp(key, "replaygain_enabled") == 0) {
-            /* Legacy on/off key, from before the Off/Per Track/Per Album
-             * mode selector -- settings_save() only ever writes the new
-             * "replaygain_mode" key going forward, so an old config file has
-             * this one but never both; if both somehow appear, whichever
-             * comes later in the file wins (plain sequential key parsing),
-             * same as every other key here. */
-            out->replaygain_mode = (strcmp(value, "1") == 0) ? 1 : 0;
-        } else if (strcmp(key, "subsonic_stream_quality") == 0) {
-            int quality = atoi(value);
-            out->subsonic_stream_quality = quality >= 0 && quality <= 3 ? quality : 0;
-        } else if (strcmp(key, "subsonic_download_subfolder") == 0) {
-            (void) settings_validate_subfolder(value, out->subsonic_download_subfolder,
-                sizeof(out->subsonic_download_subfolder));
-        } else if (strcmp(key, "files_root") == 0) {
-            (void) settings_validate_subfolder(value, out->files_root, sizeof(out->files_root));
-        } else if (strcmp(key, "subsonic_download_layout") == 0) {
-            int layout = atoi(value);
-            out->subsonic_download_layout = layout == 1 ? 1 : 0;
-        } else if (strncmp(key, "subsonic_saved_", 15) == 0) {
-            int idx = -1;
-            char field[32];
-            if (sscanf(key, "subsonic_saved_%d_%31s", &idx, field) == 2 && idx >= 0 &&
-                idx < SETTINGS_SUBSONIC_SAVED_MAX) {
-                if (idx + 1 > out->subsonic_saved_count) out->subsonic_saved_count = idx + 1;
-                if (strcmp(field, "url") == 0) {
-                    snprintf(out->subsonic_saved[idx].url, sizeof(out->subsonic_saved[idx].url), "%s", value);
-                } else if (strcmp(field, "username") == 0) {
-                    snprintf(out->subsonic_saved[idx].username, sizeof(out->subsonic_saved[idx].username), "%s", value);
-                } else if (strcmp(field, "password") == 0) {
-                    snprintf(out->subsonic_saved[idx].password, sizeof(out->subsonic_saved[idx].password), "%s", value);
-                } else if (strcmp(field, "verify_tls") == 0) {
-                    out->subsonic_saved[idx].verify_tls = (strcmp(value, "1") == 0);
-                }
-            }
-        } else if (strcmp(key, "dac_filter") == 0) {
-            out->dac_filter = value[0] >= '0' && value[0] <= '3' && value[1] == '\0'
-                ? value[0] - '0' : 0;
-        } else if (strcmp(key, "dac_dre") == 0) {
-            out->dac_dre = true;
-            if (strcmp(value, "0") == 0) out->dac_dre = false;
-            else if (strcmp(value, "1") == 0) out->dac_dre = true;
-        } else if (strcmp(key, "usb_dsd_output") == 0) {
-            out->usb_dsd_output = value[0] >= '0' && value[0] <= '2' && value[1] == '\0'
-                ? value[0] - '0' : USB_DSD_OUTPUT_PCM;
-        } else if (strcmp(key, "bt_device_rate") == 0) {
-            /* "AA:BB:CC:DD:EE:FF,44100" */
-            const char * comma = strchr(value, ',');
-            char mac[18] = "";
-            bool mac_length_ok = comma && (size_t) (comma - value) == 17;
-            if (mac_length_ok) {
-                memcpy(mac, value, 17);
-                mac[17] = '\0';
-            }
-            char * rate_end = NULL;
-            unsigned long parsed = comma ? strtoul(comma + 1, &rate_end, 10) : 0;
-            /* A malformed line is dropped rather than stored: a bad rate here
-             * would be pushed straight at the Bluetooth daemon. */
-            if (comma && out->bt_device_rate_count < BT_DEVICE_RATE_MAX &&
-                    mac_length_ok && valid_bt_output_mac(mac) &&
-                    rate_end && rate_end != comma + 1 && *rate_end == '\0' &&
-                    (parsed == 0 || (parsed >= 8000 && parsed <= 192000))) {
-                int i = out->bt_device_rate_count++;
-                memcpy(out->bt_device_rates[i].mac, mac, sizeof(mac));
-                out->bt_device_rates[i].rate = (unsigned int) parsed;
-            }
-        } else if (strcmp(key, "bt_ssc_device") == 0) {
-            bt_ssc_settings_parse(out, value);
-        } else if (strcmp(key, "bt_rc_trusted") == 0) {
-            bt_rc_trust_settings_parse(out, value);
-        } else if (strcmp(key, "bt_sample_rate") == 0) {
-            uint32_t rate;
-            if (parse_u32_setting(value, &rate) && (rate == 0 || (rate >= 8000 && rate <= 192000)))
-                out->bt_sample_rate = rate;
-        } else if (strcmp(key, "bt_last_output_mac") == 0) {
-            if (valid_bt_output_mac(value)) {
-                snprintf(out->bt_last_output_mac, sizeof(out->bt_last_output_mac), "%s", value);
-            } else {
-                out->bt_last_output_mac[0] = '\0';
-            }
-        } else if (strcmp(key, "remote_control_pin") == 0) {
-            if (valid_remote_control_pin(value))
-                snprintf(out->remote_control_pin, sizeof(out->remote_control_pin), "%s", value);
-        } else if (strcmp(key, "topbar_hidden_elements") == 0) {
-            uint32_t parsed;
-            if (parse_u32_setting(value, &parsed))
-                out->topbar_hidden_elements = parsed & TOPBAR_HIDE_ALL;
-        } else if (strcmp(key, "topbar_clock_position") == 0) {
-            uint32_t parsed;
-            if (parse_u32_setting(value, &parsed) && parsed <= TOPBAR_CLOCK_RIGHT)
-                out->topbar_clock_position = (int)parsed;
-        } else if (strcmp(key, "file_sort_mode") == 0) {
-            out->file_sort_mode = strcmp(value, "1") == 0 ? 1 : 0;
-        } else if (strcmp(key, "album_sort_reverse") == 0) {
-            out->album_sort_reverse = strcmp(value, "1") == 0;
-        } else if (strcmp(key, "album_sort_mode") == 0) {
-            out->album_sort_mode = parse_album_sort_setting(value);
-        } else if (strcmp(key, "all_songs_sort_mode") == 0) {
-            out->all_songs_sort_mode = strcmp(value, "1") == 0;
-        } else if (strcmp(key, "artist_albums_sort_mode") == 0) {
-            out->artist_albums_sort_mode = strcmp(value, "1") == 0 ? 1 : (strcmp(value, "2") == 0 ? 2 : 0);
-            artist_albums_sort_seen = true;
-        } else if (strcmp(key, "album_artist_albums_sort_mode") == 0) {
-            out->album_artist_albums_sort_mode = strcmp(value, "1") == 0 ? 1 : (strcmp(value, "2") == 0 ? 2 : 0);
-            album_artist_albums_sort_seen = true;
-        } else if (strcmp(key, "genre_view_mode") == 0) {
-            int mode = atoi(value);
-            out->genre_view_mode = mode >= 0 && mode <= 3 ? mode : 0;
-        } else if (strcmp(key, "quick_drawer_order") == 0) {
-            if (strlen(value) < sizeof(out->ui_customization.drawer_order_text))
-                strcpy(out->ui_customization.drawer_order_text, value);
-        } else if (strcmp(key, "music_order") == 0) {
-            /* Raw keys: plugin entries are resolved later, unknown keys are kept. */
-            if (strlen(value) < sizeof(out->ui_customization.music_order_text))
-                strcpy(out->ui_customization.music_order_text, value);
-        } else if (strcmp(key, "car_mode_startup_volume_percent") == 0) {
-            legacy_car_mode_volume_percent = atoi(value);
-            legacy_car_mode_volume_percent_seen = true;
-        } else if (strcmp(key, "car_mode_volume_percent") == 0) {
-            out->car_mode_volume_percent = atoi(value);
-            car_mode_volume_percent_seen = true;
-        } else if (strcmp(key, "keyboard_layout") == 0) {
-            char * end;
-            errno = 0;
-            long layout = strtol(value, &end, 10);
-            bool parsed = end != value && errno == 0;
-            while (isspace((unsigned char) *end)) end++;
-            out->keyboard_layout = parsed && *end == '\0' &&
-                layout >= KEYBOARD_LAYOUT_T9 && layout <= KEYBOARD_LAYOUT_UKRAINIAN
-                ? (int) layout : KEYBOARD_LAYOUT_QWERTY;
-        } else if (strcmp(key, "clock_manual_epoch") == 0) {
-            out->clock_manual_epoch = (int64_t) strtoll(value, NULL, 10);
-        } else if (strcmp(key, "clock_system_reference") == 0) {
-            out->clock_system_reference = (int64_t) strtoll(value, NULL, 10);
-        } else if (strcmp(key, "update_check_last") == 0) {
-            out->update_check_last = (int64_t) strtoll(value, NULL, 10);
-        } else if (strcmp(key, "custom_font") == 0) {
-            if (!strchr(value, '/') && !strchr(value, '\\') && !strstr(value, "..")) {
-                snprintf(out->custom_font, sizeof(out->custom_font), "%s", value);
-            } else {
-                out->custom_font[0] = '\0';
-            }
-        } else if (strcmp(key, "player_layout") == 0) {
-            if (!strchr(value, '/') && !strchr(value, '\\') && !strstr(value, "..")) {
-                snprintf(out->player_layout, sizeof(out->player_layout), "%s", value);
-            } else {
-                out->player_layout[0] = '\0';
-            }
-        } else if (strcmp(key, "language") == 0) {
-            /* Short code made of letters, digits, '-' or '_'; anything else is English. */
-            size_t n = strlen(value);
-            bool ok = n > 0 && n < sizeof(out->language);
-            for (size_t i = 0; ok && i < n; i++) {
-                char c = value[i];
-                ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
-            }
-            snprintf(out->language, sizeof(out->language), "%.*s",
-                     (int)sizeof(out->language) - 1, ok ? value : "en");
-        }
+        parse_setting(out, &load, line, eq + 1);
     }
 
-    if (out->setup_step < 0 || out->setup_step > 9) out->setup_step = 0;
-    if (out->usb_dsd_output < USB_DSD_OUTPUT_PCM || out->usb_dsd_output > USB_DSD_OUTPUT_DOP)
-        out->usb_dsd_output = USB_DSD_OUTPUT_PCM;
-    if (out->usb_mode < 0 || out->usb_mode > 2) out->usb_mode = 0; /* defensive re-clamp, same reasoning as screen_timeout_seconds -- the settings file is plaintext and could be hand-edited out of range */
-    if (out->play_mode < 0 || out->play_mode > 4) out->play_mode = 0;
-    if (out->font_size_tier < 0 || out->font_size_tier > 2) out->font_size_tier = 1;
-    out->keyboard_layout = normalize_keyboard_layout(out->keyboard_layout);
-    if (out->lyrics_font_size_tier != 1 && out->lyrics_font_size_tier != 2) out->lyrics_font_size_tier = 1; /* Medium/Large only, see settings.h */
-    if (out->replaygain_mode < 0 || out->replaygain_mode > 2) out->replaygain_mode = 1; /* Off/Per Track/Per Album only, see settings.h */
-    if (out->animation_scale != 0 && out->animation_scale != 25 && out->animation_scale != 50 &&
-        out->animation_scale != 75 && out->animation_scale != 100) out->animation_scale = 100;
-    if (out->startup_volume_fixed_percent < 0 || out->startup_volume_fixed_percent > 100) out->startup_volume_fixed_percent = 20;
-    if (!car_mode_volume_percent_seen && legacy_car_mode_volume_percent_seen)
-        out->car_mode_volume_percent = legacy_car_mode_volume_percent;
-    if (out->car_mode_volume_percent < 0 || out->car_mode_volume_percent > 100) out->car_mode_volume_percent = 80;
-    default_car_mode_gains(out);
-    if (out->hw_seek_step_seconds < 1 || out->hw_seek_step_seconds > 30) out->hw_seek_step_seconds = 3;
-    if (out->dsd_gain_db < 0 || out->dsd_gain_db > 6) out->dsd_gain_db = 0;
-    if (out->max_volume_percent < 1 || out->max_volume_percent > 100) out->max_volume_percent = 100;
-    if (out->channel_balance < -100) out->channel_balance = -100;
-    if (out->channel_balance > 100) out->channel_balance = 100;
-    if (out->brightness_percent < 0 || out->brightness_percent > 100) out->brightness_percent = 80;
-    if (out->resume_mode < 0 || out->resume_mode > 2) out->resume_mode = 0;
-    if (out->play_pause_button_mode < 0 || out->play_pause_button_mode > 2) out->play_pause_button_mode = 0;
+    clamp_loaded_settings(out, &load);
     migrate_music_cover_flow_default(out);
-
-    /* Older settings only had the dedicated play/pause-button mode. Apply it
-     * once to the new binding model only when no new play-button key exists;
-     * an explicitly stored DEFAULT or malformed entry remains authoritative. */
-    if (!play_button_mapping_seen) {
-        if (out->play_pause_button_mode == 1) {
-            out->button_bindings[BUTTON_MAPPING_PLAY_PAUSE].tap = BUTTON_MAPPING_ACTION_PREVIOUS;
-        } else if (out->play_pause_button_mode == 2) {
-            out->button_bindings[BUTTON_MAPPING_PLAY_PAUSE].tap = BUTTON_MAPPING_ACTION_PLAY_PAUSE;
-            out->button_bindings[BUTTON_MAPPING_PLAY_PAUSE].double_tap = BUTTON_MAPPING_ACTION_PREVIOUS;
-        }
-    }
+    if (!load.play_button_mapping_seen) migrate_play_button_mode(out);
 
     /* Keep the marker key readable/writable for compatibility, but never
      * rewrite a saved idle action. New installs get the suspend default from
      * set_defaults(); existing files retain their explicit values whether or
      * not they predate this marker. */
 
-    out->screen_timeout_seconds = nearest_step(out->screen_timeout_seconds, SCREEN_TIMEOUT_STEPS, SCREEN_TIMEOUT_STEP_COUNT);
-    out->screen_dim_delay_seconds = nearest_step(out->screen_dim_delay_seconds, SCREEN_DIM_DELAY_STEPS, SCREEN_DIM_DELAY_STEP_COUNT);
-    out->charge_limit_percent = nearest_step(out->charge_limit_percent, CHARGE_LIMIT_STEPS, CHARGE_LIMIT_STEP_COUNT);
-    out->idle_shutdown_minutes = nearest_step(out->idle_shutdown_minutes, IDLE_SHUTDOWN_STEPS, IDLE_SHUTDOWN_STEP_COUNT);
-    out->sleep_timer_minutes = nearest_step(out->sleep_timer_minutes, SLEEP_TIMER_STEPS, SLEEP_TIMER_STEP_COUNT);
-
     upsert_current_subsonic_url(out);
     sync_subsonic_saved_sidecar(out);
 
     fclose(f);
 
-    finish_album_sort_settings(out, artist_albums_sort_seen, album_artist_albums_sort_seen);
+    finish_album_sort_settings(out, load.artist_albums_sort_seen, load.album_artist_albums_sort_seen);
     return true;
 }
 
@@ -990,14 +1070,95 @@ static bool fsync_settings_dir(void) {
     return ok;
 }
 
-static bool settings_write_file(const player_settings_t * settings) {
-    ui_customization_t ui_defaults;
-    ui_customization_defaults(&ui_defaults);
+static void write_button_bindings(FILE * f, const player_settings_t * settings) {
+    for (int b = 0; b < BUTTON_MAPPING_BUTTON_COUNT; ++b) {
+        for (int g = 0; g < 3; ++g) {
+            button_mapping_binding_t binding = settings->button_bindings[b];
+            button_mapping_action_t *action = binding_action(&binding, g);
+            int value = action && *action >= BUTTON_MAPPING_ACTION_DEFAULT &&
+                        *action < BUTTON_MAPPING_ACTION_COUNT ? (int)*action : BUTTON_MAPPING_ACTION_DEFAULT;
+            fprintf(f, "button_binding_%s_%s=%d\n", button_setting_names[b],
+                    g == 0 ? "tap" : (g == 1 ? "double" : "hold"), value);
+        }
+    }
+}
+
+static void write_subsonic_and_files_root(FILE * f, const player_settings_t * settings) {
     char subsonic_download_subfolder[SETTINGS_SUBFOLDER_MAX] = "";
     (void) settings_validate_subfolder(settings->subsonic_download_subfolder,
         subsonic_download_subfolder, sizeof(subsonic_download_subfolder));
     char files_root[SETTINGS_SUBFOLDER_MAX] = "";
     (void) settings_validate_subfolder(settings->files_root, files_root, sizeof(files_root));
+    fprintf(f, "subsonic_stream_quality=%d\n", settings->subsonic_stream_quality);
+    fprintf(f, "subsonic_download_subfolder=%s\n", subsonic_download_subfolder);
+    fprintf(f, "files_root=%s\n", files_root);
+    fprintf(f, "subsonic_download_layout=%d\n", settings->subsonic_download_layout == 1 ? 1 : 0);
+    for (int i = 0; i < settings->subsonic_saved_count && i < SETTINGS_SUBSONIC_SAVED_MAX; i++) {
+        fprintf(f, "subsonic_saved_%d_url=%s\n", i, settings->subsonic_saved[i].url);
+        fprintf(f, "subsonic_saved_%d_username=%s\n", i, settings->subsonic_saved[i].username);
+        fprintf(f, "subsonic_saved_%d_password=%s\n", i, settings->subsonic_saved[i].password);
+        fprintf(f, "subsonic_saved_%d_verify_tls=%d\n", i, settings->subsonic_saved[i].verify_tls ? 1 : 0);
+    }
+}
+
+static void write_dac_settings(FILE * f, const player_settings_t * settings) {
+    fprintf(f, "dac_filter=%d\n", settings->dac_filter >= 0 && settings->dac_filter <= 3 ? settings->dac_filter : 0);
+    fprintf(f, "dac_dre=%d\n", settings->dac_dre ? 1 : 0);
+    fprintf(f, "usb_dsd_output=%d\n",
+            settings->usb_dsd_output >= USB_DSD_OUTPUT_PCM &&
+            settings->usb_dsd_output <= USB_DSD_OUTPUT_DOP
+                ? settings->usb_dsd_output : USB_DSD_OUTPUT_PCM);
+}
+
+static void write_bluetooth_settings(FILE * f, const player_settings_t * settings) {
+    fprintf(f, "bt_sample_rate=%u\n", settings->bt_sample_rate);
+    for (int i = 0; i < settings->bt_device_rate_count && i < BT_DEVICE_RATE_MAX; i++)
+        fprintf(f, "bt_device_rate=%s,%u\n", settings->bt_device_rates[i].mac,
+                settings->bt_device_rates[i].rate);
+    bt_ssc_settings_write(f, settings);
+    bt_rc_trust_settings_write(f, settings);
+    fprintf(f, "bt_last_output_mac=%s\n", settings->bt_last_output_mac);
+}
+
+static void write_remote_control_pin(FILE * f, const player_settings_t * settings) {
+    char pin[sizeof(settings->remote_control_pin)];
+    pthread_mutex_lock(&settings_pin_mutex);
+    snprintf(pin, sizeof(pin), "%s", settings->remote_control_pin);
+    pthread_mutex_unlock(&settings_pin_mutex);
+    fprintf(f, "remote_control_pin=%s\n", pin);
+}
+
+static void write_topbar_settings(FILE * f, const player_settings_t * settings) {
+    fprintf(f, "topbar_hidden_elements=%u\n", settings->topbar_hidden_elements & TOPBAR_HIDE_ALL);
+    fprintf(f, "topbar_clock_position=%d\n",
+            settings->topbar_clock_position >= TOPBAR_CLOCK_CENTER &&
+            settings->topbar_clock_position <= TOPBAR_CLOCK_RIGHT
+                ? settings->topbar_clock_position : TOPBAR_CLOCK_CENTER);
+}
+
+static void write_library_order(FILE * f, const player_settings_t * settings) {
+    fprintf(f, "file_sort_mode=%d\n", settings->file_sort_mode == 1 ? 1 : 0);
+    fprintf(f, "album_sort_mode=%d\n", album_sort_mode_valid(settings->album_sort_mode) ? settings->album_sort_mode : 0);
+    fprintf(f, "album_sort_reverse=%d\n", album_sort_mode_has_reverse(settings->album_sort_mode) && settings->album_sort_reverse ? 1 : 0);
+    fprintf(f, "all_songs_sort_mode=%d\n", settings->all_songs_sort_mode == 1);
+    fprintf(f, "artist_albums_sort_mode=%d\n", settings->artist_albums_sort_mode >= 0 && settings->artist_albums_sort_mode <= 2 ? settings->artist_albums_sort_mode : 0);
+    fprintf(f, "album_artist_albums_sort_mode=%d\n", settings->album_artist_albums_sort_mode >= 0 && settings->album_artist_albums_sort_mode <= 2 ? settings->album_artist_albums_sort_mode : 0);
+    fprintf(f, "genre_view_mode=%d\n", settings->genre_view_mode >= 0 && settings->genre_view_mode <= 3 ? settings->genre_view_mode : 0);
+}
+
+static void write_setup_plugins(FILE * f, const player_settings_t * settings) {
+    for (int i = 0; i < SETTINGS_SETUP_PLUGIN_MAX; ++i) {
+        const char * id = valid_setup_plugin_id(settings->setup_plugin_ids[i]) ? settings->setup_plugin_ids[i] : "";
+        fprintf(f, "setup_plugin_id_%d=%s\n", i, id);
+    }
+    const char * layout_id = valid_setup_plugin_id(settings->setup_layout_plugin_id)
+        ? settings->setup_layout_plugin_id : "";
+    fprintf(f, "setup_layout_plugin_id=%s\n", layout_id);
+}
+
+static bool settings_write_file(const player_settings_t * settings) {
+    ui_customization_t ui_defaults;
+    ui_customization_defaults(&ui_defaults);
     DBG_LOG("settings_save: called (idle_suspend_enabled=%d)\n", settings->idle_suspend_enabled ? 1 : 0);
     (void) mkdir(INTERNAL_COMPAS_DIR, 0755);
     /* This file contains the RC PIN and Subsonic credentials. Create or
@@ -1018,59 +1179,16 @@ static bool settings_write_file(const player_settings_t * settings) {
     plain_fields_write(f, settings);
     fprintf(f, "volume=%.3f\n", (double) settings->volume);
     fprintf(f, "last_position=%.3f\n", settings->last_position);
-    for (int b = 0; b < BUTTON_MAPPING_BUTTON_COUNT; ++b) {
-        for (int g = 0; g < 3; ++g) {
-            button_mapping_binding_t binding = settings->button_bindings[b];
-            button_mapping_action_t *action = binding_action(&binding, g);
-            int value = action && *action >= BUTTON_MAPPING_ACTION_DEFAULT &&
-                        *action < BUTTON_MAPPING_ACTION_COUNT ? (int)*action : BUTTON_MAPPING_ACTION_DEFAULT;
-            fprintf(f, "button_binding_%s_%s=%d\n", button_setting_names[b],
-                    g == 0 ? "tap" : (g == 1 ? "double" : "hold"), value);
-        }
-    }
+    write_button_bindings(f, settings);
     fprintf(f, "accent_color=%06X\n", (unsigned int) (settings->accent_color & 0xFFFFFF));
     if (settings->accent_dynamic_color_valid)
         fprintf(f, "accent_dynamic_color=%06X\n", (unsigned int) (settings->accent_dynamic_color & 0xFFFFFF));
-    fprintf(f, "subsonic_stream_quality=%d\n", settings->subsonic_stream_quality);
-    fprintf(f, "subsonic_download_subfolder=%s\n", subsonic_download_subfolder);
-    fprintf(f, "files_root=%s\n", files_root);
-    fprintf(f, "subsonic_download_layout=%d\n", settings->subsonic_download_layout == 1 ? 1 : 0);
-    for (int i = 0; i < settings->subsonic_saved_count && i < SETTINGS_SUBSONIC_SAVED_MAX; i++) {
-        fprintf(f, "subsonic_saved_%d_url=%s\n", i, settings->subsonic_saved[i].url);
-        fprintf(f, "subsonic_saved_%d_username=%s\n", i, settings->subsonic_saved[i].username);
-        fprintf(f, "subsonic_saved_%d_password=%s\n", i, settings->subsonic_saved[i].password);
-        fprintf(f, "subsonic_saved_%d_verify_tls=%d\n", i, settings->subsonic_saved[i].verify_tls ? 1 : 0);
-    }
-    fprintf(f, "dac_filter=%d\n", settings->dac_filter >= 0 && settings->dac_filter <= 3 ? settings->dac_filter : 0);
-    fprintf(f, "dac_dre=%d\n", settings->dac_dre ? 1 : 0);
-    fprintf(f, "usb_dsd_output=%d\n",
-            settings->usb_dsd_output >= USB_DSD_OUTPUT_PCM &&
-            settings->usb_dsd_output <= USB_DSD_OUTPUT_DOP
-                ? settings->usb_dsd_output : USB_DSD_OUTPUT_PCM);
-    fprintf(f, "bt_sample_rate=%u\n", settings->bt_sample_rate);
-    for (int i = 0; i < settings->bt_device_rate_count && i < BT_DEVICE_RATE_MAX; i++)
-        fprintf(f, "bt_device_rate=%s,%u\n", settings->bt_device_rates[i].mac,
-                settings->bt_device_rates[i].rate);
-    bt_ssc_settings_write(f, settings);
-    bt_rc_trust_settings_write(f, settings);
-    fprintf(f, "bt_last_output_mac=%s\n", settings->bt_last_output_mac);
-    char pin[sizeof(settings->remote_control_pin)];
-    pthread_mutex_lock(&settings_pin_mutex);
-    snprintf(pin, sizeof(pin), "%s", settings->remote_control_pin);
-    pthread_mutex_unlock(&settings_pin_mutex);
-    fprintf(f, "remote_control_pin=%s\n", pin);
-    fprintf(f, "topbar_hidden_elements=%u\n", settings->topbar_hidden_elements & TOPBAR_HIDE_ALL);
-    fprintf(f, "topbar_clock_position=%d\n",
-            settings->topbar_clock_position >= TOPBAR_CLOCK_CENTER &&
-            settings->topbar_clock_position <= TOPBAR_CLOCK_RIGHT
-                ? settings->topbar_clock_position : TOPBAR_CLOCK_CENTER);
-    fprintf(f, "file_sort_mode=%d\n", settings->file_sort_mode == 1 ? 1 : 0);
-    fprintf(f, "album_sort_mode=%d\n", album_sort_mode_valid(settings->album_sort_mode) ? settings->album_sort_mode : 0);
-    fprintf(f, "album_sort_reverse=%d\n", album_sort_mode_has_reverse(settings->album_sort_mode) && settings->album_sort_reverse ? 1 : 0);
-    fprintf(f, "all_songs_sort_mode=%d\n", settings->all_songs_sort_mode == 1);
-    fprintf(f, "artist_albums_sort_mode=%d\n", settings->artist_albums_sort_mode >= 0 && settings->artist_albums_sort_mode <= 2 ? settings->artist_albums_sort_mode : 0);
-    fprintf(f, "album_artist_albums_sort_mode=%d\n", settings->album_artist_albums_sort_mode >= 0 && settings->album_artist_albums_sort_mode <= 2 ? settings->album_artist_albums_sort_mode : 0);
-    fprintf(f, "genre_view_mode=%d\n", settings->genre_view_mode >= 0 && settings->genre_view_mode <= 3 ? settings->genre_view_mode : 0);
+    write_subsonic_and_files_root(f, settings);
+    write_dac_settings(f, settings);
+    write_bluetooth_settings(f, settings);
+    write_remote_control_pin(f, settings);
+    write_topbar_settings(f, settings);
+    write_library_order(f, settings);
     fprintf(f, "music_order=%s\n", settings->ui_customization.music_order_text);
     if (strcmp(settings->ui_customization.drawer_order_text, ui_defaults.drawer_order_text) != 0)
         fprintf(f, "quick_drawer_order=%s\n", settings->ui_customization.drawer_order_text);
@@ -1083,13 +1201,7 @@ static bool settings_write_file(const player_settings_t * settings) {
     fprintf(f, "custom_font=%s\n", settings->custom_font);
     fprintf(f, "player_layout=%s\n", settings->player_layout);
     fprintf(f, "language=%s\n", settings->language[0] ? settings->language : "en");
-    for (int i = 0; i < SETTINGS_SETUP_PLUGIN_MAX; ++i) {
-        const char * id = valid_setup_plugin_id(settings->setup_plugin_ids[i]) ? settings->setup_plugin_ids[i] : "";
-        fprintf(f, "setup_plugin_id_%d=%s\n", i, id);
-    }
-    const char * layout_id = valid_setup_plugin_id(settings->setup_layout_plugin_id)
-        ? settings->setup_layout_plugin_id : "";
-    fprintf(f, "setup_layout_plugin_id=%s\n", layout_id);
+    write_setup_plugins(f, settings);
 
     bool write_ok = !ferror(f) && fflush(f) == 0;
     if (write_ok && fsync(fileno(f)) != 0) write_ok = false;

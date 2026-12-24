@@ -282,16 +282,9 @@ static bool album_warm_decode_album(album_warm_run_t * run, const song_row_t * s
 
     char thumb_found[PATH_MAX];
     char player_found[PATH_MAX];
-    /* Still enter the decode call below for the first ALBUM_THUMBNAIL_
-     * CACHE_SIZE albums even when both persistent caches already exist
-     * -- on every boot after the very first one this is nearly always
-     * true for the whole library, and skipping straight to `continue`
-     * here (as every album past the RAM budget still does) would mean
-     * the RAM-preload hand-off below never runs at all on a normal
-     * boot. album_thumbnail_load_or_decode_ex() already returns the
-     * existing thumbnail sidecar's pixels immediately in this case without
-     * touching the original source file, so this costs one cheap BMP
-     * read+decode per album instead of a real cache regeneration. */
+    /* Do not skip the first ALBUM_THUMBNAIL_CACHE_SIZE albums even when both
+     * on-disk caches exist, so normal boots still preload RAM thumbnails from
+     * the existing cached BMP without touching the source file. */
     bool art_cached =
         album_thumbnail_sized_cache_hit_with_art_mtime(info, art_mtime, thumb_found, sizeof(thumb_found)) &&
         album_player_cache_hit_with_art_mtime(info, art_mtime, player_found, sizeof(player_found));

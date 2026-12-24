@@ -7,7 +7,6 @@
 #include "../../../library/artwork/coordinator/artwork_memory.h"
 #include "../../../library/artwork/albumart/albumart.h"
 #include "../../../library/artwork/support/library_player_art.h"
-extern size_t system_get_mem_available_bytes(void);
 static atomic_uint player_reflection_cache_epoch_value;
 
 bool cover_file_id_same(const cover_file_id_t * a, const cover_file_id_t * b) {

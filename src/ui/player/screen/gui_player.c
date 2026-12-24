@@ -26,6 +26,7 @@
 #include "../../application/gui.h"
 #include "../../appearance/gui_theme.h"
 #include "../../shell/gui_notifications.h"
+#include "../../shell/gui_shell_internal.h"
 #include "../../shell/gui_reload.h"
 #include "../../library/browse/gui_library.h"
 #include "gui_queue.h"
@@ -262,13 +263,6 @@ static void player_restore_reload_label_text(void) {
     player_replace_text(&player_reload_duration_text, NULL);
 }
 
-
-extern int now_playing_stars;
-
-extern void prev_btn_event_cb(lv_event_t * e);
-extern void play_btn_event_cb(lv_event_t * e);
-extern void next_btn_event_cb(lv_event_t * e);
-
 void arm_next_track_for_audio(int index);
 
 /* Shared by the player screen's own order_icon tap and the Remote Control
@@ -471,16 +465,9 @@ static void progress_slider_event_cb(lv_event_t * e) {
     player_seek_input_slider_event(e, &displayed_progress_percent);
 }
 
-/* ---- Player layouts: built-in creator and role binder ----
- *
- * The Player screen is assembled in two steps so that its widget tree can come
- * from more than one place. A layout (the built-in creator in
- * player_layout_builtin.c, a component exported to C by LVGL's UI Editor,
- * or an LVGL XML file; see player_layouts.h) only creates widgets, geometry and
- * styling and names the ones the app cares about. player_bind_widgets() then finds
- * those widgets by name and attaches everything that is behavior: events, touch
- * targets, the exported globals the rest of the app reads. The role names are the
- * public contract documented in docs/reference/PLAYER_LAYOUTS.md. */
+/* Player layouts split widget creation/styling (built-in, UI Editor C export,
+ * or LVGL XML) from behavior: player_bind_widgets() looks up named roles
+ * (docs/reference/PLAYER_LAYOUTS.md) and attaches events and app globals. */
 
 static lv_obj_t * player_create_hidden_label(lv_obj_t * parent) {
     lv_obj_t * label = lv_label_create(parent);
@@ -1383,16 +1370,9 @@ static lv_obj_t * build_player_screen(uint32_t screen_width, uint32_t screen_hei
     return scr;
 }
 
-/* Path of whichever song is currently playing, or an empty string if
- * nothing is (or the current track isn't part of the local library, e.g.
- * an Airplay/DLNA source). Set once per real track-start in apply_track_
- * metadata_to_ui(), from that function's own local `path`. This is the
- * single source of truth every now-playing indicator (Artists/Albums/All
- * Songs/group-songs rows) reads from -- each resolves it to a display
- * position via its own DB query (metadata_db_get_group_offset()/
- * metadata_db_get_song_title_offset()/a direct path comparison), rather
- * than an in-memory array index -- see refresh_now_playing_indicators()
- * below. */
+/* Current playing track path ("" if idle or non-library source), set on track
+ * start in apply_track_metadata_to_ui(). Single source of truth for library
+ * now-playing indicators, which resolve it via DB queries or path matching. */
 char now_playing_path[600] = "";
 
 static void player_now_playing_group_click_cb(lv_event_t * e) {

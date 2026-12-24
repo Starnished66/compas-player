@@ -261,19 +261,8 @@ void decoder_claim_readahead(decoder_t * dec) {
     ra_claim(dec->reader, frames ? (uint64_t) ra_size(dec->reader) * sample_rate / frames : 0);
 }
 
-/* Every branch nulls the union member it just freed, making this safe to
- * call more than once in a row on the same decoder_t without an
- * intervening decoder_open() (whose own memset() would otherwise be the
- * only thing clearing a stale pointer). reopen_decoder_at()'s premature-EOF
- * recovery path relies on exactly this: it calls decoder_close() itself
- * when a post-reopen seek fails, then returns false, and the retry loop
- * that called it goes straight into another decoder_close() (via the next
- * reopen_decoder_at() attempt) without an open in between. Before this
- * nulled the pointer, that second close ran drflac_close() (etc.) again on
- * an already-freed pointer -- a real use-after-free/double-free, reliably
- * reachable by any local file whose decoder opens fine but whose audio data
- * is corrupt at the retry position (confirmed independently with ffmpeg on
- * a real-world file: "invalid sync code" / "invalid frame header"). */
+/* Every branch nulls its freed handle so repeated decoder_close() calls without an intervening decoder_open()
+ * are idempotent (required by reopen_decoder_at() retry loops when a post-reopen seek fails). */
 void decoder_close(decoder_t * dec) {
     switch (dec->type) {
         case DECODER_FLAC:
@@ -388,19 +377,8 @@ bool reopen_decoder_at(decoder_t * dec, const char * path,
         dec->mp3_seek_index_attempted = true;
     }
     if (last_confirmed_frame > 0) {
-        /* This is an internal recovery/fallback seek (premature-EOF retry,
-         * or the caller's own failed-seek reopen), not the interactive
-         * playback-loop path -- it must always land now, regardless of
-         * whether an index attempt is still outstanding for this decoder.
-         * decoder_seek()'s defer-until-indexed gate exists for that other
-         * path; bypass it here for MP3 and seek directly, exactly as
-         * decoder_seek() itself does once an index attempt has resolved
-         * (drmp3_seek_to_pcm_frame() uses a bound table if one exists, or
-         * falls back to its own brute-force seek otherwise). Without this,
-         * every reopen while a background scan is still running for this
-         * track (i.e. saved_mp3_points is NULL and attempted was never set)
-         * would be refused outright, since mp3_needs_seek_index() covers
-         * ordinary track lengths. */
+        /* Internal recovery seek must run immediately even while a background MP3 seek-index scan is pending;
+         * bypass decoder_seek()'s defer-until-indexed gate for non-segmented MP3 and seek via drmp3 directly. */
         bool seek_ok = dec->type == DECODER_MP3 && !dec->segmented
             ? drmp3_seek_to_pcm_frame(dec->as.mp3, last_confirmed_frame) != 0
             : decoder_seek(dec, last_confirmed_frame);

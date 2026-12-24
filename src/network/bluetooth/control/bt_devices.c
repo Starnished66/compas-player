@@ -175,22 +175,9 @@ static bool bt_control_is_connected(void) {
     return false;
 }
 
-/* See the header comment. bt_bluetoothctl_devices_capability is written
- * under bt_bluetoothctl_devices_mutex by bt_control_paired_devices_argv_checked()'s
- * one-time probe, so it must be read under that same mutex too -- copy it out
- * and unlock before doing anything else, both because the mutex is plain
- * (non-recursive) and the LEGACY/UNKNOWN fallback below (bt_control_is_connected())
- * re-enters that exact probe and would self-deadlock if this still held it.
- *
- * Returns 1 (connected), 0 (not connected), or -1 if this cycle couldn't
- * determine either way. -1 means capability is MODERN but this specific
- * `devices Connected` call failed; that deliberately does NOT fall back to
- * the O(N) per-paired-device path -- that fallback is exactly the fork storm
- * this function exists to avoid, and a transient bluetoothctl hiccup is most
- * likely during the same radio power-on window that storm is worst in.
- * Callers should keep the last known state on -1, not treat it as "nothing
- * connected". The LEGACY/UNKNOWN fallback reports 0 when its own query
- * fails. */
+/* Copies bt_bluetoothctl_devices_capability under its non-recursive mutex and
+ * unlocks before bt_control_is_connected() can re-enter the probe. Returns
+ * 1/0/-1; MODERN failure returns -1 without falling back to O(N) info forks. */
 int bt_control_any_paired_connected(void) {
     pthread_mutex_lock(&bt_bluetoothctl_devices_mutex);
     bt_bluetoothctl_devices_capability_t capability = bt_bluetoothctl_devices_capability;

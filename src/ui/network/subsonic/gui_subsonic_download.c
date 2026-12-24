@@ -27,8 +27,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-extern player_settings_t current_settings;
-
 typedef struct {
     char url[1536];
     char dest_path[512];

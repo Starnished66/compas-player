@@ -728,16 +728,9 @@ static bool http_request_ex_internal(http_request_t * req, http_cancel_token_t *
 
     if (!ok) {
         free(body);
-        /* Review-adjacent finding, same root cause as the read-timeout
-         * fix above: a body read aborted by total_timeout_progress_cb()
-         * (sink_write()'s progress-callback hook, not a real socket
-         * failure -- the underlying read that triggered this callback
-         * already succeeded) left conn.last_read_timed_out false, since
-         * nothing about the actual socket read failed. Detect that case
-         * the same way cancellation is already detected here: check the
-         * condition directly, since read_response_ex() has no other way
-         * to signal "the progress callback said stop" distinctly from a
-         * real I/O error. */
+        /* A body read aborted by total_timeout_progress_cb() leaves
+         * conn.last_read_timed_out false because the socket read succeeded, so
+         * check cancel and absolute_deadline_ms directly to classify the error. */
         if (cancel_requested(cancel)) resp->error = HTTP_ERR_CANCELLED;
         else if (absolute_deadline_ms != 0 && monotonic_ms() >= absolute_deadline_ms) resp->error = HTTP_ERR_TIMEOUT;
         return false;

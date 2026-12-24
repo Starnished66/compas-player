@@ -6,19 +6,10 @@
 #include <stdint.h>
 
 /* POSIX port of Rockbox's tagcache engine (apps/tagcache.c, GPLv2+).
- * Master records and tag files use the TCH layout; indexed generations carry
- * a versioned master magic and generation-local browse sidecars.
- * Ordinary commits write a complete generation (`database_*.tcd.gN`) and
- * atomically switch `tagcache.gen`; an explicit recovery rebuild leaves the
- * pointer unchanged until a later ordinary update. The previous generation
- * stays loadable until that pointer is replaced. Numeric tags live in the
- * master index. Records and strings are read into caller-owned result storage.
- * Scan mutations use private disk files. This header is the storage engine
- * behind metadata_db: database mutation and ordinary queries go through
- * metadata_db.h, and the few other includers (library scan, remote catalog,
- * library browse and thumbnail code, device info) use it for read-only
- * projections and scan hooks. Query access is serialized by METADATA_DB_GUARD;
- * private generation construction may release that lock under the update guard. */
+ * Commits write a complete generation (`database_*.tcd.gN`) and atomically switch `tagcache.gen` (recovery rebuilds
+ * leave the pointer unchanged until a later update); records/strings are copied into caller-owned result structs.
+ * Storage engine behind metadata_db.h; queries serialize on METADATA_DB_GUARD, which private generation builds may
+ * release while holding the update guard. */
 
 /* On-card database version (recorded in its index metadata). v10 retains
  * v9's binary layouts but certifies a full read with multi-value tag support.
@@ -134,16 +125,10 @@ void tagcache_upsert_year_changed(const char * path, int32_t mtime, int32_t size
                                   const char * artist, const char * album, const char * album_artist,
                                   const char * genre, int32_t track_number, int32_t disc_number,
                                   int32_t release_year, bool * out_tags_changed);
-/* Commits the pass: rebuilds indexes and persists. A row not seen during a
- * full pass is removed when its file is gone (stat reports ENOENT) or the walk
- * would not deliver it: under database.ignore, the file is a symlink, or a
- * folder below the music root on its path is. Either way its rating and play
- * history go with it. Any other stat or marker error keeps the row unless such
- * a folder link is confirmed,
- * and a targeted (preserve-unseen) pass never removes unseen rows. A rebuild
- * after a failed load rejects an empty result and leaves the generation
- * pointer unchanged. Returns false on rejection or write failure, in which
- * case the committed reader is reopened. */
+/* Commits staged updates and rebuilds indexes. Full passes delete unseen rows (plus rating/history) when ENOENT,
+ * under database.ignore, or via symlinks; other stat errors keep the row. Targeted passes keep all unseen rows.
+ * Recovery rebuilds reject empty results without moving the generation pointer. Returns false on rejection or I/O
+ * failure and reopens the prior committed generation. */
 /* Releases the caller query lock during private generation construction. */
 bool tagcache_end_update_with_lock(void (*unlock)(void), void (*lock)(void));
 /* Discard staged scan mutations and reopen the committed files. */

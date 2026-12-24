@@ -309,69 +309,84 @@ bool gui_library_generate_player_cover(const char * track_path, const char * art
     return res == COVER_DECODE_OK;
 }
 
-/* Result of one embedded-art probe against a single sibling song file --
- * distinguishes "this song genuinely has no picture" (keep trying other
- * siblings) from every transient/cancelled outcome (stop probing without
- * ever letting the caller record a permanent album-level failure over a
- * passing interruption -- mirrors how Step 3 above treats the primary
- * song's own cancelled/temporary outcomes). */
+/* Outcome of trying one source of art. Only NOT_FOUND may lead to a
+ * permanent "no art" record: the other failures are passing. */
 typedef enum {
-    SIBLING_ART_FOUND,      /* success -- *out_pixels populated */
-    SIBLING_ART_NOT_FOUND,  /* probe completed, this song has no usable picture */
-    SIBLING_ART_TEMPORARY,  /* busy/low-memory/timeout/temporary decode failure */
-    SIBLING_ART_CANCELLED,  /* cancelled or suspended -- record nothing */
-} sibling_art_result_t;
+    ART_FOUND,      /* *out_pixels is set */
+    ART_NOT_FOUND,  /* the source has no usable picture */
+    ART_TEMPORARY,  /* busy, low memory or timeout */
+    ART_CANCELLED,  /* cancelled or suspended: record nothing */
+} art_result_t;
 
-/* One bounded attempt at embedded-picture extraction from a single sibling
- * song file, used only by the Step 3b fallback below (the primary
- * representative song still goes through the separately inlined Step 3
- * above, which this mirrors). On success, also persists the sized
- * thumbnail/player caches keyed by `info`, i.e. by album identity, not by
- * which song file supplied the bytes. */
-static sibling_art_result_t album_thumbnail_try_embedded_art_from_path(
-        const albumart_info_t * info, const char * path, artwork_priority_t prio,
-        artwork_cancel_fn cancel_cb, void * user_data, uint16_t ** out_pixels) {
+/* How a load runs, and whether *out_pixels already holds the cached thumbnail
+ * and only the player-size cache is missing. */
+typedef struct {
+    artwork_priority_t prio;
+    artwork_cancel_fn cancel_cb;
+    void * user_data;
+    bool have_thumbnail;
+    uint16_t ** out_pixels;
+} art_load_t;
+
+static art_result_t art_result_from_decode(cover_decode_result_t res, uint16_t * pixels) {
+    if (res == COVER_DECODE_OK && pixels) return ART_FOUND;
+    if (res == COVER_DECODE_FAIL_CANCELLED) return ART_CANCELLED;
+    return cover_decode_result_is_temporary(res) ? ART_TEMPORARY : ART_NOT_FOUND;
+}
+
+/* Makes the thumbnail, and the player cover when wanted, from picture data,
+ * and stores them under the album in info. Takes ownership of data. */
+static art_result_t art_from_source(art_load_t * load, const albumart_info_t * info, uint8_t * data, uint32_t size) {
+    uint16_t * player_pixels = NULL;
+    cover_decode_result_t res = album_thumbnail_maybe_store_player_cache(
+        info, data, size, load->prio, load->cancel_cb, load->user_data, &player_pixels);
+    art_result_t result;
+    if (res == COVER_DECODE_FAIL_CANCELLED) {
+        if (load->have_thumbnail) {
+            free(*load->out_pixels);
+            *load->out_pixels = NULL;
+        }
+        result = ART_CANCELLED;
+    } else if (load->have_thumbnail) {
+        result = ART_FOUND;
+    } else {
+        /* When only the player cover failed, the much smaller thumbnail can
+         * still fit in memory. */
+        res = album_thumbnail_pixels_from_source(data, size, player_pixels, load->prio, load->cancel_cb,
+                                                 load->user_data, load->out_pixels);
+        result = art_result_from_decode(res, *load->out_pixels);
+    }
+    free(player_pixels);
+    free(data);
+    if (result == ART_FOUND && !load->have_thumbnail)
+        albumart_store_rgb565(info, ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX, *load->out_pixels);
+    return result;
+}
+
+/* Tries the picture inside an audio file. fill_names completes empty names in
+ * info from its tags. */
+static art_result_t art_from_embedded(art_load_t * load, albumart_info_t * info, bool fill_names, const char * path) {
     artwork_acquire_result_t admission = artwork_coordinator_acquire(
-        prio, ALBUM_ART_METADATA_START_BYTES, 300, cancel_cb, user_data);
-    if (admission == ARTWORK_ACQUIRE_CANCELLED || admission == ARTWORK_ACQUIRE_SUSPENDED)
-        return SIBLING_ART_CANCELLED;
-    if (admission != ARTWORK_ACQUIRE_OK)
-        return SIBLING_ART_TEMPORARY;
+        load->prio, ALBUM_ART_METADATA_START_BYTES, 300, load->cancel_cb, load->user_data);
+    if (admission == ARTWORK_ACQUIRE_CANCELLED || admission == ARTWORK_ACQUIRE_SUSPENDED) return ART_CANCELLED;
+    if (admission != ARTWORK_ACQUIRE_OK) return ART_TEMPORARY;
 
     track_metadata_t meta;
     memset(&meta, 0, sizeof(meta));
     metadata_artwork_result_t metadata_result =
-        metadata_read_artwork_isolated(path, &meta, ALBUM_ART_METADATA_TIMEOUT_MS, prio);
-    artwork_coordinator_release(prio);
-    uint8_t * data = meta.picture_data;
-    uint32_t size = meta.picture_size;
+        metadata_read_artwork_isolated(path, &meta, ALBUM_ART_METADATA_TIMEOUT_MS, load->prio);
+    artwork_coordinator_release(load->prio);
     free(meta.lyrics);
-
-    if (!data || size == 0) {
-        free(data);
-        return metadata_result == METADATA_ARTWORK_TEMPORARY_FAILURE
-            ? SIBLING_ART_TEMPORARY : SIBLING_ART_NOT_FOUND;
+    if (fill_names) {
+        if (!info->artist[0]) snprintf(info->artist, sizeof(info->artist), "%s", meta.artist);
+        if (!info->album[0]) snprintf(info->album, sizeof(info->album), "%s", meta.album);
+        if (!info->albumartist[0]) snprintf(info->albumartist, sizeof(info->albumartist), "%s", meta.album_artist);
     }
-
-    uint16_t * player_pixels = NULL;
-    cover_decode_result_t player_res = album_thumbnail_maybe_store_player_cache(
-        info, data, size, prio, cancel_cb, user_data, &player_pixels);
-    if (player_res == COVER_DECODE_FAIL_CANCELLED) {
-        free(player_pixels);
-        free(data);
-        return SIBLING_ART_CANCELLED;
-    }
-    cover_decode_result_t res = album_thumbnail_pixels_from_source(
-        data, size, player_pixels, prio, cancel_cb, user_data, out_pixels);
-    free(player_pixels);
-    free(data);
-    if (res == COVER_DECODE_OK && *out_pixels) {
-        albumart_store_rgb565(info, ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX, *out_pixels);
-        return SIBLING_ART_FOUND;
-    }
-    if (res == COVER_DECODE_FAIL_CANCELLED) return SIBLING_ART_CANCELLED;
-    if (cover_decode_result_is_temporary(res)) return SIBLING_ART_TEMPORARY;
-    return SIBLING_ART_NOT_FOUND;
+    if (meta.picture_data && meta.picture_size > 0)
+        return art_from_source(load, info, meta.picture_data, meta.picture_size);
+    free(meta.picture_data);
+    if (load->have_thumbnail) return ART_FOUND;
+    return metadata_result == METADATA_ARTWORK_TEMPORARY_FAILURE ? ART_TEMPORARY : ART_NOT_FOUND;
 }
 
 bool album_thumbnail_load_sized_quick(const song_row_t * song, artwork_priority_t prio,
@@ -396,12 +411,71 @@ bool album_thumbnail_load_sized_quick(const song_row_t * song, artwork_priority_
     return false;
 }
 
-/* Rockbox albumart search, then embedded picture. A successful decode is
- * written as MUSIC_ROOT_DIR/.compas/albumart/<artist>-<album>.<N>x<N>.bmp
- * so the next pass is a small BMP load instead of a JPEG/PNG decode.
- * Albums without artist+album tags still decode, but cannot be stored.
- * Checks the negative failure cache first to prevent repeated failed decodes.
- * If sized thumbnail or sidecar is invalid/unreadable, falls through to embedded art. */
+/* Loads the sized thumbnail. FOUND with load->have_thumbnail set means the
+ * player cover still has to be made from the original picture. */
+static art_result_t art_from_sized_cache(art_load_t * load, const albumart_info_t * info, const char * path) {
+    uint8_t * data = NULL;
+    uint32_t size = 0;
+    albumart_load_result_t loaded = albumart_load_file_ex(path, &data, &size, THUMBNAIL_SIDECAR_MAX_BYTES, load->prio);
+    if (loaded == ALBUMART_LOAD_TEMPORARY) return ART_TEMPORARY;
+    art_result_t result = ART_NOT_FOUND;
+    if (loaded == ALBUMART_LOAD_OK) {
+        cover_decode_result_t res = cover_decode_to_rgb565_ex(data, size, ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX,
+                                                              load->prio, load->cancel_cb, load->user_data,
+                                                              load->out_pixels);
+        free(data);
+        result = art_result_from_decode(res, *load->out_pixels);
+        if (result == ART_FOUND) {
+            char player_path[PATH_MAX];
+            if (album_art_materialize_player && !album_player_cache_hit(info, player_path, sizeof(player_path))) {
+                load->have_thumbnail = true;
+                album_art_thumb_from_user_file = !albumart_is_generated_cache_file(path);
+            }
+        }
+    }
+    /* A damaged cache file is dropped, but the search also finds user images. */
+    if (result == ART_NOT_FOUND && albumart_is_generated_cache_file(path)) unlink(path);
+    return result;
+}
+
+/* Tries cover.jpg, folder.jpg and the like. */
+static art_result_t art_from_sidecar(art_load_t * load, const albumart_info_t * info,
+                                     const char * sidecar_path, bool sidecar_checked) {
+    char found[PATH_MAX];
+    if (sidecar_checked) {
+        if (!sidecar_path || !sidecar_path[0]) return ART_NOT_FOUND;
+        if (snprintf(found, sizeof(found), "%s", sidecar_path) >= (int) sizeof(found)) return ART_NOT_FOUND;
+    } else if (!albumart_search_files(info, "", found, sizeof(found))) {
+        return ART_NOT_FOUND;
+    }
+    uint8_t * data = NULL;
+    uint32_t size = 0;
+    albumart_load_result_t loaded = albumart_load_file_ex(found, &data, &size, THUMBNAIL_SIDECAR_MAX_BYTES, load->prio);
+    if (loaded == ALBUMART_LOAD_TEMPORARY) return load->have_thumbnail ? ART_FOUND : ART_TEMPORARY;
+    return loaded == ALBUMART_LOAD_OK ? art_from_source(load, info, data, size) : ART_NOT_FOUND;
+}
+
+/* The song asked for may be an intro without a picture while others in its
+ * album have one: tries a few of them. */
+static art_result_t art_from_siblings(art_load_t * load, albumart_info_t * info, int64_t song_id) {
+    if (!info->album[0] || !info->albumartist[0]) return ART_NOT_FOUND;
+    song_row_t siblings[ALBUM_ART_SIBLING_FALLBACK_MAX];
+    int count = metadata_db_get_album_songs(info->album, info->albumartist, 0,
+                                            siblings, ALBUM_ART_SIBLING_FALLBACK_MAX);
+    for (int i = 0; i < count; i++) {
+        if (siblings[i].id == song_id || !siblings[i].path[0]) continue;
+        if (load->cancel_cb && load->cancel_cb(load->user_data)) return ART_CANCELLED;
+        art_result_t result = art_from_embedded(load, info, false, siblings[i].path);
+        if (result != ART_NOT_FOUND) return result;
+    }
+    return ART_NOT_FOUND;
+}
+
+/* Sized thumbnail, then cover file, then embedded picture, then the album's
+ * other songs. What is decoded is stored as
+ * MUSIC_ROOT_DIR/.compas/albumart/<artist>-<album>.<N>x<N>.bmp, a small BMP for
+ * next time; an album without those tags cannot be stored. Failures are
+ * remembered, so they are not tried again on every pass. */
 bool album_thumbnail_load_or_decode_with_mtime(const song_row_t * song, artwork_priority_t prio,
                                                        artwork_cancel_fn cancel_cb, void * user_data,
                                                        time_t source_mtime, bool sized_cache_checked,
@@ -409,230 +483,28 @@ bool album_thumbnail_load_or_decode_with_mtime(const song_row_t * song, artwork_
                                                        uint16_t ** out_pixels) {
     *out_pixels = NULL;
     if (!song || !song->path[0]) return false;
-
     albumart_info_t info;
     albumart_info_from_song_row(song, &info);
-
-    uint64_t mtime_t0 = db_log_now_ms();
-    DB_LOG("ART_LAZY", "source_mtime_ms=%llu song=%lld", (unsigned long long) (db_log_now_ms() - mtime_t0),
-           (long long) song->id);
-
     artwork_fail_reason_t fail_reason = ARTWORK_FAIL_NONE;
     if (artwork_failure_cache_is_blocked(song->id, source_mtime, &fail_reason)) return false;
 
-    char found[PATH_MAX];
-    char thumbnail_found[PATH_MAX];
-    uint8_t * data = NULL;
-    uint32_t size = 0;
-    bool have_cached_thumbnail = false;
+    art_load_t load = { prio, cancel_cb, user_data, false, out_pixels };
     album_art_thumb_from_user_file = false;
-
-    /* Step 1: Try sized Rockbox thumbnail cache (.<N>x<N>.bmp) */
-    bool step1_hit = !sized_cache_checked &&
-                     album_thumbnail_sized_cache_hit(&info, thumbnail_found, sizeof(thumbnail_found));
-    DB_LOG("ART_LAZY", "step1 song=%lld artist=%s albumartist=%s album=%s key=%016llx hit=%d found=%s",
+    char thumbnail[PATH_MAX];
+    bool cached = !sized_cache_checked && album_thumbnail_sized_cache_hit(&info, thumbnail, sizeof(thumbnail));
+    DB_LOG("ART_LAZY", "song=%lld artist=%s albumartist=%s album=%s key=%016llx cached=%s",
            (long long) song->id, info.artist, info.albumartist, info.album,
-           (unsigned long long) albumart_debug_thumbnail_key(&info), step1_hit,
-           step1_hit ? thumbnail_found : "");
-    if (step1_hit) {
-        albumart_load_result_t load = albumart_load_file_ex(thumbnail_found, &data, &size, THUMBNAIL_SIDECAR_MAX_BYTES, prio);
-        if (load == ALBUMART_LOAD_TEMPORARY) {
-            artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_TEMPORARY);
-            return false; /* Do not delete a valid cache file under memory pressure. */
-        }
-        if (load == ALBUMART_LOAD_OK) {
-            cover_decode_result_t res = cover_decode_to_rgb565_ex(data, size, ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX,
-                                                                  prio, cancel_cb, user_data, out_pixels);
-            free(data);
-            data = NULL;
-            size = 0;
-            if (res == COVER_DECODE_OK && *out_pixels) {
-                /* A warmer pass must continue to the original source when
-                 * only the thumbnail cache exists, so it can materialize 480px.
-                 * Keep the fresh thumbnail pixels while doing that work; do not
-                 * decode or rewrite the thumbnail a second time. */
-                if (!album_art_materialize_player || album_player_cache_hit(&info, found, sizeof(found)))
-                    return true;
-                have_cached_thumbnail = true;
-                album_art_thumb_from_user_file = !albumart_is_generated_cache_file(thumbnail_found);
-            }
-            if (res == COVER_DECODE_FAIL_CANCELLED) return false;
-            if (cover_decode_result_is_temporary(res)) {
-                artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_TEMPORARY);
-                return false;
-            }
-            /* Corrupt sized thumbnail -> drop it (only if the app generated it;
-             * the search also finds user images) and fall through to sources */
-            if (res != COVER_DECODE_OK && albumart_is_generated_cache_file(thumbnail_found))
-                unlink(thumbnail_found);
-        } else if (albumart_is_generated_cache_file(thumbnail_found)) {
-            unlink(thumbnail_found);
-        }
-    }
+           (unsigned long long) albumart_debug_thumbnail_key(&info), cached ? thumbnail : "");
 
-    /* Step 2: Try external sidecar file (cover.jpg, folder.jpg, etc.) */
-    bool sidecar_searched = false;
-    if (sidecar_checked) {
-        if (sidecar_path && sidecar_path[0]) {
-            int sidecar_len = snprintf(found, sizeof(found), "%s", sidecar_path);
-            sidecar_searched = sidecar_len > 0 && (size_t) sidecar_len < sizeof(found);
-        }
-    } else {
-        sidecar_searched = albumart_search_files(&info, "", found, sizeof(found));
+    art_result_t result = cached ? art_from_sized_cache(&load, &info, thumbnail) : ART_NOT_FOUND;
+    if (result == ART_NOT_FOUND || load.have_thumbnail) {
+        result = art_from_sidecar(&load, &info, sidecar_path, sidecar_checked);
+        if (result == ART_NOT_FOUND) result = art_from_embedded(&load, &info, true, song->path);
+        if (result == ART_NOT_FOUND) result = load.have_thumbnail ? ART_FOUND : art_from_siblings(&load, &info, song->id);
     }
-    if (sidecar_searched) {
-        albumart_load_result_t load = albumart_load_file_ex(found, &data, &size, THUMBNAIL_SIDECAR_MAX_BYTES, prio);
-        if (load == ALBUMART_LOAD_TEMPORARY) {
-            if (have_cached_thumbnail) return true;
-            artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_TEMPORARY);
-            return false;
-        }
-        if (load == ALBUMART_LOAD_OK) {
-            uint16_t * player_pixels = NULL;
-            cover_decode_result_t player_res = album_thumbnail_maybe_store_player_cache(
-                &info, data, size, prio, cancel_cb, user_data, &player_pixels);
-            if (player_res == COVER_DECODE_FAIL_CANCELLED) {
-                free(player_pixels);
-                free(data);
-                if (have_cached_thumbnail) {
-                    free(*out_pixels);
-                    *out_pixels = NULL;
-                }
-                return false;
-            }
-            if (have_cached_thumbnail) {
-                free(player_pixels);
-                free(data);
-                return true;
-            }
-            /* Any OTHER temporary player-cache failure (memory admission,
-             * coordinator busy) must not abort the whole attempt --
-             * player_pixels is already NULL on any player_res failure (see
-             * album_thumbnail_maybe_store_player_cache()'s own contract), so
-             * falling through to the much smaller thumbnail-only decode
-             * below costs nothing extra and can very plausibly still
-             * succeed under the same pressure that blocked the larger 480px
-             * attempt. Only the outcome of THAT decode (checked below) gets
-             * recorded/returned. */
-            cover_decode_result_t res = album_thumbnail_pixels_from_source(
-                data, size, player_pixels, prio, cancel_cb, user_data, out_pixels);
-            free(player_pixels);
-            free(data);
-            data = NULL;
-            size = 0;
-            if (res == COVER_DECODE_OK && *out_pixels) {
-                albumart_store_rgb565(&info, ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX, *out_pixels);
-                return true;
-            }
-            if (res == COVER_DECODE_FAIL_CANCELLED) return false;
-            if (cover_decode_result_is_temporary(res)) {
-                artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_TEMPORARY);
-                return false;
-            }
-            /* Corrupt or oversized sidecar falls through to embedded art */
-        }
-    }
-
-    /* Step 3: Try embedded picture from audio file */
-    /* Serialize extraction with decoding too. The helper bounds parser
-     * allocations, and the parent admits the actual returned picture size. */
-    artwork_acquire_result_t admission = artwork_coordinator_acquire(
-        prio, ALBUM_ART_METADATA_START_BYTES, 300, cancel_cb, user_data);
-    if (admission == ARTWORK_ACQUIRE_CANCELLED || admission == ARTWORK_ACQUIRE_SUSPENDED) return false;
-    if (admission != ARTWORK_ACQUIRE_OK) {
-        artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_TEMPORARY);
-        return false;
-    }
-    track_metadata_t meta;
-    memset(&meta, 0, sizeof(meta));
-    metadata_artwork_result_t metadata_result =
-        metadata_read_artwork_isolated(song->path, &meta, ALBUM_ART_METADATA_TIMEOUT_MS, prio);
-    artwork_coordinator_release(prio);
-    data = meta.picture_data;
-    size = meta.picture_size;
-    free(meta.lyrics);
-    if (!info.artist[0]) snprintf(info.artist, sizeof(info.artist), "%s", meta.artist);
-    if (!info.album[0]) snprintf(info.album, sizeof(info.album), "%s", meta.album);
-    if (!info.albumartist[0]) snprintf(info.albumartist, sizeof(info.albumartist), "%s", meta.album_artist);
-
-    if (data && size > 0) {
-        uint16_t * player_pixels = NULL;
-        cover_decode_result_t player_res = album_thumbnail_maybe_store_player_cache(
-            &info, data, size, prio, cancel_cb, user_data, &player_pixels);
-        if (player_res == COVER_DECODE_FAIL_CANCELLED) {
-            free(player_pixels);
-            free(data);
-            if (have_cached_thumbnail) {
-                free(*out_pixels);
-                *out_pixels = NULL;
-            }
-            return false;
-        }
-        if (have_cached_thumbnail) {
-            free(player_pixels);
-            free(data);
-            return true;
-        }
-        /* See the mirrored sidecar-path comment above (Step 2) -- any OTHER
-         * temporary player-cache failure falls through to the smaller
-         * thumbnail-only decode instead of aborting immediately. */
-        cover_decode_result_t res = album_thumbnail_pixels_from_source(
-            data, size, player_pixels, prio, cancel_cb, user_data, out_pixels);
-        free(player_pixels);
-        free(data);
-        data = NULL;
-        size = 0;
-        if (res == COVER_DECODE_OK && *out_pixels) {
-            albumart_store_rgb565(&info, ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX, *out_pixels);
-            return true;
-        }
-        if (res == COVER_DECODE_FAIL_CANCELLED) return false;
-        if (cover_decode_result_is_temporary(res)) {
-            artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_TEMPORARY);
-            return false;
-        }
-    }
-
-    if (metadata_result == METADATA_ARTWORK_TEMPORARY_FAILURE) {
-        if (have_cached_thumbnail) return true;
-        artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_TEMPORARY);
-        return false;
-    }
-
-    if (have_cached_thumbnail) return true;
-
-    /* Step 3b: the representative song for this album may simply be a track
-     * with no embedded picture of its own (e.g. a short intro/interlude or
-     * bonus track) even though sibling tracks in the same album do carry
-     * art -- and Step 2 already searched the whole folder for a sidecar, so
-     * a missing sidecar here means there truly isn't one. Try a bounded
-     * number of other songs from the same album before giving up on the album
-     * entirely. A cancelled/suspended or merely transient outcome on any
-     * probe stops the loop immediately without recording anything permanent --
-     * only a probe that actually completed and found nothing counts toward
-     * "try the next sibling". */
-    if (info.album[0] && info.albumartist[0]) {
-        song_row_t siblings[ALBUM_ART_SIBLING_FALLBACK_MAX];
-        int sibling_count = metadata_db_get_album_songs(info.album, info.albumartist, 0,
-                                                         siblings, ALBUM_ART_SIBLING_FALLBACK_MAX);
-        for (int i = 0; i < sibling_count; i++) {
-            if (siblings[i].id == song->id || !siblings[i].path[0]) continue;
-            if (cancel_cb && cancel_cb(user_data)) return false;
-            sibling_art_result_t sr = album_thumbnail_try_embedded_art_from_path(
-                &info, siblings[i].path, prio, cancel_cb, user_data, out_pixels);
-            if (sr == SIBLING_ART_FOUND) return true;
-            if (sr == SIBLING_ART_CANCELLED) return false;
-            if (sr == SIBLING_ART_TEMPORARY) {
-                artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_TEMPORARY);
-                return false;
-            }
-            /* SIBLING_ART_NOT_FOUND -- try the next sibling */
-        }
-    }
-
-    /* Step 4: No valid artwork found or permanent decode failure */
-    artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_PERMANENT);
-    return false;
+    if (result == ART_TEMPORARY) artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_TEMPORARY);
+    if (result == ART_NOT_FOUND) artwork_failure_cache_record(song->id, source_mtime, ARTWORK_FAIL_PERMANENT);
+    return result == ART_FOUND;
 }
 
 bool album_thumbnail_load_or_decode_ex(const song_row_t * song, artwork_priority_t prio,

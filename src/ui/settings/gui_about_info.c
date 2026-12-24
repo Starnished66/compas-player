@@ -1,6 +1,7 @@
 #include "gui_about_info.h"
 #include "../appearance/brand_marks.h"
 #include "../appearance/gui_theme.h"
+#include "../widgets/builders/screen_builders.h"
 #include "../text/i18n/i18n.h"
 #include "../../core/system/runtime/app_version.h"
 #include "../../core/system/runtime/board_config.h"
@@ -12,9 +13,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/statvfs.h>
-
-extern lv_style_t style_theme_text_primary;
-extern lv_style_t style_theme_text_muted;
 
 #define ABOUT_REFRESH_MS 2000
 #define INTERNAL_PATH "/usr/data"

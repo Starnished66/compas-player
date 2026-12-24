@@ -26,17 +26,9 @@ int fb_stride_pixels = 0; /* line_length in PIXELS, not bytes -- see fb_open()'s
  * this can be nonzero on this exact hardware. */
 int fb_base_offset_pixels = 0;
 
-/* Compact (no stride padding) heap copy of the decoded background, for
- * fb_restore_background()'s fast blit -- see fb_draw.h's own doc comment on
- * why this exists instead of re-decoding the JPEG on each redraw. NULL until
- * fb_draw_background_jpeg() succeeds at least
- * once. Freed by fb_close() -- this bootloader stays alive as the
- * fork/waitpid supervisor for however long the chosen player runs (see
- * main.c's own run_player_supervised()), so this 768000-byte allocation
- * must not just be left pinned for that entire lifetime once the
- * framebuffer itself is done with it; that matters on this 56 MiB
- * device even though it's a supervisor process doing nothing but
- * waitpid() by that point. */
+/* Compact (unpadded) decoded background copy for fast redraws; NULL until
+ * fb_draw_background_jpeg() succeeds. Must be freed in fb_close() because the
+ * bootloader remains alive supervising the player on a 56 MiB device. */
 uint16_t * bg_cache = NULL;
 
 /* Off-screen back buffer used by drawing primitives to assemble frames before
@@ -317,19 +309,9 @@ static size_t jpeg_file_read(JDEC * jd, uint8_t * buff, size_t ndata) {
     return fread(buff, 1, ndata, ctx->f);
 }
 
-/* JD_FORMAT is 0 in tjpgdcnf.h (shared with the main player's own cover-art
- * decode) -- bitmap here is already plain RGB888, 3 bytes/pixel, no BGR
- * swap needed (that swap in cover_decode.c's own output callback is for a
- * DIFFERENT reason specific to its own pipeline -- this one is required
- * regardless of any downstream pipeline: tjpgd's own conversion loop
- * writes bytes in B,G,R order despite JD_FORMAT's own comment calling it
- * "RGB888"; cover_decode.c's jpeg_mem_output() already swaps indices 0
- * and 2 for exactly this, and without the same swap here every baseline
- * JPEG this draws has its red and blue channels swapped). Writes straight
- * into the framebuffer via put_pixel() (which already accounts for
- * fb_base_offset_pixels) instead of an intermediate buffer -- there is no
- * resize/crop step to justify one, see fb_draw_background_jpeg()'s own
- * doc comment on why. */
+/* With JD_FORMAT == 0, tjpgd emits bytes in B,G,R order, so swap channels
+ * 0 and 2 when packing RGB565. Writes straight to the framebuffer via
+ * put_pixel() (which applies fb_base_offset_pixels) with no intermediate buffer. */
 static int jpeg_file_output_to_fb(JDEC * jd, void * bitmap, JRECT * rect) {
     (void) jd;
     int w = rect->right - rect->left + 1;

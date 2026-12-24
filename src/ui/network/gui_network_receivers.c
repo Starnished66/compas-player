@@ -288,18 +288,8 @@ static lv_obj_t * build_airplay_overlay_screen(void) {
     lv_obj_set_style_text_align(airplay_overlay_title_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align_to(airplay_overlay_title_label, airplay_overlay_cover_img, LV_ALIGN_OUT_BOTTOM_MID, 0, BOARD_SCALE_PX(24));
 
-    /* The AirPlay settings tile's own "wireless/airplay.png" is a stock
-     * theme2 asset with a completely different (colored, wireless-grid)
-     * style -- not the recognizable AirPlay-audio glyph (concentric arcs
-     * over an upward triangle). This is a project-owned custom asset
-     * instead: assets/theme2/playing_plane/airplay_logo_white.png, a
-     * solid-white recolor of the standard glyph (transparent background,
-     * alpha-preserved from the original anti-aliased edges) sized for this
-     * overlay specifically. Resolved via asset_path()'s own THEME_OVERRIDE_
-     * ROOT mechanism on target (see assets.c's own comment -- exactly the
-     * "asset this app adds with no stock equivalent" case that exists for)
-     * and committed directly under assets/theme2/ for the host build,
-     * matching stream_media/subsonic.png's own precedent. */
+    /* Uses the custom white AirPlay glyph (assets/theme2/playing_plane/airplay_logo_white.png, resolved via
+     * asset_path()) rather than the stock wireless/airplay.png settings icon, which has a colored grid style. */
     lv_obj_t * airplay_logo = lv_image_create(scr);
     lv_image_set_src(airplay_logo, asset_path("playing_plane/airplay_logo_white.png"));
 #if defined(BOARD_TEMPOTEC_V1)
@@ -358,18 +348,8 @@ void gui_network_poll_airplay_overlay(void) {
 
             nav_push(airplay_overlay_screen);
         } else {
-            /* Reset to defaults here, on SESSION END, not on the next
-             * session's start -- metadata for a new session can (and
-             * regularly does) arrive slightly before airplay_bridge_is_
-             * streaming() flips true for it (see the unconditional-apply
-             * comment below), and resetting on start would wipe that
-             * early update right back out, leaving the "AirPlay"
-             * placeholder up for the entire session since nothing else
-             * would trigger a re-apply. Resetting here instead means by
-             * the time a NEW session's early metadata can possibly arrive,
-             * this session's leftover content is already gone -- closing
-             * the same staleness gap without racing a legitimate early
-             * update for the next session. */
+            /* Reset to defaults on session end, not on next session start: metadata for a new session can arrive
+             * before airplay_bridge_is_streaming() turns true, and resetting on start would wipe that early update. */
             lv_label_set_text(airplay_overlay_title_label, TR("AirPlay"));
             free(airplay_overlay_cover_bytes);
             airplay_overlay_cover_bytes = NULL;
@@ -397,18 +377,8 @@ void gui_network_poll_airplay_overlay(void) {
     airplay_metadata_update_t upd;
     if (!airplay_metadata_consume_update(&upd)) return;
 
-    /* Applied regardless of `streaming` -- the metadata and PCM bridge are
-     * two independent threads/connections (airplay_metadata.c vs. airplay_
-     * bridge.c), so a title/cover update for a session can arrive slightly
-     * before airplay_bridge_is_streaming() actually flips true. Discarding
-     * it here (an earlier version of this function did) meant the overlay
-     * showed the plain "AirPlay" placeholder for the entire first track of
-     * every session unless a later track change happened to resend it.
-     * Applying it always is safe: the streaming->false reset above already
-     * runs the instant a session ends, before a NEW session's own metadata
-     * could possibly arrive, so nothing from a PREVIOUS session is ever
-     * still sitting in these widgets by the time an early update for a new
-     * one shows up here. */
+    /* Apply regardless of `streaming`: metadata and PCM arrive on independent threads, so the first track's
+     * title/cover can land before streaming turns true. Session-end reset above clears prior session state first. */
     lv_label_set_text(airplay_overlay_title_label, upd.title[0] ? upd.title : TR("AirPlay"));
 
     if (!upd.has_cover) {

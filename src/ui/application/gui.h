@@ -43,6 +43,7 @@ void gui_init(uint32_t screen_width, uint32_t screen_height);
 void gui_stream_media_teardown(void);
 void gui_stream_media_rebuild(void);
 void gui_stream_media_refresh(void);
+extern lv_obj_t * stream_media_screen;
 void gui_deinit(void);
 /* True while the screen is lit or its selected wake surface is ready to paint. */
 bool gui_display_refresh_allowed(void);
@@ -81,20 +82,11 @@ void gui_release_memory_for_external_session(void);
  * play_list/show_toast, see compas-plugins/PLUGINS.md) reach
  * gui.c's existing screens/playback plumbing instead of duplicating it. */
 
-/* Repopulates and pushes a shared plugin-list screen (one of a small
- * reusable pool -- see gui.c's own comment on why a pool rather than a
- * single shared screen) showing `labels[0..count)` as plain tappable rows.
- * Tapping row i calls plugin_manager_list_item_selected(slot, i). icon_paths[i]/
- * text_sizes[i] (either may be NULL wholesale, or contain per-row NULLs) are
- * optional per-row icon (raw absolute filesystem path, see
- * screen_builders.h's pill_row_apply_icon())/text-size ("small"/"medium"/
- * "large", already validated by plugin_registries.c) -- a row with neither set
- * anywhere in this call keeps today's exact plain-label rendering. height
- * (0 = shared font-aware 96px default, scaled for the board) applies
- * to every row in this call, not per-row. Icon rows inherit native category
- * gradients and use 44px reference icons. wrap_labels opts individual rows
- * into multiline text and grows them beyond the minimum height to fit. Returns
- * the selected screen-pool slot so callbacks can be stored per slot. */
+/* Populates and pushes a pooled plugin list screen with labels[0..count).
+ * Tapping row i calls plugin_manager_list_item_selected(slot, i). icon_paths
+ * and text_sizes (or per-row entries) are optional; height 0 uses the font-
+ * aware 96px scaled default, and wrap_labels enables multiline rows that grow
+ * to fit. Returns the pool slot index for per-slot callback storage. */
 int gui_plugin_show_list(const char * title, const char * const * labels, const char * const * icon_paths,
                           const char * const * text_sizes, const bool * wrap_labels, int32_t height, int32_t width,
                           int selected_index, int count, int columns, int replace_slot);
@@ -104,25 +96,12 @@ bool gui_plugin_list_is_top(int slot);
  * still the navigation top. Returns false for an invalid or covered slot. */
 bool gui_plugin_list_reset_scroll(int slot);
 
-/* Repopulates and pushes a shared plugin-settings-list screen -- a SEPARATE
- * pool from gui_plugin_show_list()'s own (PLUGIN_SETTINGS_LIST_SCREEN_POOL_
- * SIZE slots, plugin_manager.h), for a plugin's own nested settings submenu
- * built from real toggle/slider rows, not plain tappable text. Parallel
- * arrays, row_types[i] one of PLUGIN_SETTINGS_ROW_TAP/_TOGGLE/_SLIDER
- * (plugin_manager.h) -- toggle_initial[]/slider_min[]/slider_max[]/
- * slider_value[] are read only for the matching row type, ignored (may be
- * garbage) otherwise. icon_paths[i]/heights[i]/widths[i]/text_sizes[i] are the same
- * per-row options as gui_plugin_show_list() above, except height IS per-row
- * here (ignored for a "slider" row -- see screen_builders.h's PILL_ROW_
- * HEIGHT_MIN comment for why a resized row needs a different background,
- * which a slider's own fixed-layout card doesn't support). Returns the pool
- * slot index this call landed in, so plugin_list_screens.c can key its own
- * per-slot Lua callback-ref storage off the same slot gui.c actually used.
- * When update_existing is true, an already-live screen with this title is
- * repopulated in place and is not pushed again; absent a match, a new screen
- * is opened normally. When `faders` is true, every slider row is drawn as a
- * vertical fader in one bank, placed where the first slider row is; the
- * other rows keep their order around it (options.layout = "faders", ui.settings_list_faders). */
+/* Populates and pushes a pooled plugin settings screen (separate from the list
+ * pool) using parallel arrays keyed by row_types[i] (TAP/TOGGLE/SLIDER); type-
+ * specific arrays are ignored for other row types, and heights[i] is ignored
+ * for slider rows. update_existing repopulates a live matching-title screen in
+ * place; faders groups all slider rows into one vertical fader bank at the
+ * first slider position. Returns the pool slot index for callback storage. */
 struct plugin_control_dashboard_options;
 struct plugin_status_options;
 bool gui_plugin_settings_is_top(int slot);
@@ -189,18 +168,9 @@ void gui_plugin_reset_launcher_layout(void);
 void gui_plugin_set_player_layout(const player_layout_config_t * config);
 void gui_plugin_reset_player_layout(void);
 
-/* ---- Playback control bridges for plugin.toggle_pause()/stop()/next_track()/
- * prev_track()/seek()/set_volume()/is_playing()/is_paused()/get_position()/
- * get_duration() ----
- *
- * Unlike peq.c's plugin.eq_*() bindings (which call peq_set_*()/peq_save()
- * directly from plugin_playback_bindings.c, no LVGL/gui.c state involved), these can't
- * just call audio_toggle_pause()/audio_stop()/audio_set_volume() directly --
- * gui.c's own native call sites always pair each of those with extra local
- * state (the play/pause icon, the volume slider/popup, shuffle-aware
- * next/prev stepping, DAC-mode blocking) that would otherwise go stale. Each
- * bridge below just calls the exact same local gui.c helper the native UI
- * itself already uses for that action. */
+/* Playback control bridges for Lua plugins. Unlike PEQ bindings, these must go
+ * through gui.c helpers instead of audio_* directly so play/pause icons, volume
+ * UI, shuffle-aware stepping, and DAC-mode guards stay in sync. */
 
 /* Calls the same local toggle_play_pause() the play/pause button's own
  * click handler uses -- includes its external_dac_block_reason() guard,

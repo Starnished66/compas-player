@@ -117,18 +117,10 @@ bool playlist_files_create(const char * dir, const char * name, const char * son
 bool playlist_files_delete(const char * m3u_path);
 bool playlist_files_has_active_write(void);
 
-/* Reads back a playlist's song paths, in file order -- the read-back
- * counterpart to playlist_files_append()/_create(). Skips blank lines and
- * '#'-prefixed M3U directives/comments. Doesn't filter by file extension
- * the way file_browser.c's own file_browser_build_playlist_from_m3u() does
- * (that one also has to handle directory listings and hand-dropped M3U
- * files, which can contain non-audio entries) -- these playlists are only
- * ever written by this app's own playlist_files_append()/_create(), which
- * already only ever write real song paths, and this function deliberately
- * stays free of any LVGL/screen dependency (file_browser.c pulls those in
- * via screen_builders.h) so it can be called from a plain background
- * thread. Caller owns *out_paths (free each entry, then the array).
- * Returns false if the file can't be read. */
+/* Reads playlist song paths in file order, skipping blank lines and '#'
+ * comments without extension filtering (LVGL-free; safe on background threads).
+ * Caller owns *out_paths (free each entry and the array). Returns false if
+ * the file cannot be read. */
 bool playlist_files_read(const char * m3u_path, char *** out_paths, int * out_count);
 typedef enum {
     PLAYLIST_READ_OK, PLAYLIST_READ_EMPTY, PLAYLIST_READ_IO_ERROR,

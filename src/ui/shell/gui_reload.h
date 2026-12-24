@@ -2,16 +2,9 @@
 
 #include <stdbool.h>
 
-/* In-process "soft" UI reload: tears down every screen, style, and
- * plugin-contributed UI element and rebuilds them fresh in the same
- * process, without restarting it -- so a plugin.set_icon()/set_background_
- * color()/set_text_color() call can take full effect without requiring the
- * player to be killed and relaunched. Deliberately never touches
- * audio_init()'s playback state or any network/Bluetooth/D-Bus connection
- * (Wi-Fi, Subsonic, DLNA, AirPlay, Remote Control) -- only the LVGL screen
- * tree, style objects, the image cache, and the plugin Lua state get reset.
- * See gui_reload.c's own top comment for the exact teardown/rebuild
- * sequence and why each step is ordered the way it is. */
+/* In-process soft UI reload: tears down and rebuilds LVGL screens, styles,
+ * image cache, and plugin Lua states so theme/icon changes take full effect
+ * without restarting. Leaves audio playback and network/BT/D-Bus state intact. */
 
 /* Synchronous -- runs the full teardown/rebuild sequence inline. Must ONLY
  * be called from the main loop (gui.c's while(1), via lv_timer_handler()),

@@ -5,16 +5,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* Parametric EQ: PEQ_NUM_BANDS independent biquad filters in cascade, each
- * with adjustable center frequency, gain, Q, and filter type (peaking /
- * low shelf / high shelf) -- standard RBJ Audio EQ Cookbook coefficients
- * (shelves use the Q definition of Squiglink/AutoEQ LSQ and HSQ filters,
- * rather than the cookbook's alternate S/slope parameter, so every band
- * exposes the same freq/gain/Q trio regardless of type). Applied to interleaved S16 stereo (or mono) PCM in the audio
- * output path, with independent filter state per channel so left/right
- * don't interfere with each other. Band layout (10 bands, ISO standard
- * center frequencies, first/last as shelves) matches a typical hardware
- * DAP's own PEQ screen. */
+/* Parametric EQ: PEQ_NUM_BANDS cascaded biquads (peaking, low/high shelf using Squiglink/AutoEQ Q definitions)
+ * applied to interleaved stereo or mono PCM with independent per-channel filter state. */
 
 #define PEQ_NUM_BANDS 10
 
@@ -62,47 +54,12 @@ void peq_set_balance(double balance);
 double peq_get_stereo_width(void);
 void peq_set_stereo_width(double width);
 
-/* Headphone crossfeed strength, 0 (off) through 1 (full effect).
- *
- * Filtered-difference headphone blend, not a stereo-width matrix and not a
- * room or HRTF model. Each channel keeps its
- * sample and adds k times the one-pole low-pass difference between the
- * channels (cutoff PEQ_CROSSFEED_FC_HZ): yL = xL + k * (delayedLP_R - lpL),
- * and the mirror for R. Angle 0 uses no explicit delay and keeps steady mono
- * (L == R) at unity. Nonzero angles delay only the opposite channel's
- * filtered contribution, changing mono frequency phase as an inherent ITD
- * tradeoff; DC remains at unity.
- *
- * At strength s the low-frequency cross coefficient is
- * k = s * PEQ_CROSSFEED_MAX_BLEND (direct 1 - k once the low-pass has
- * settled). High frequencies approach direct = 1, cross = 0. k <= 0.30, so
- * a full-scale hard-panned steady tone cannot exceed full scale from the
- * mix itself. A polarity reversal can still reach about 1 + 2k times full
- * scale while the low-pass holds the previous sample. The 1 ms limiter
- * attack does not cover those first samples. While crossfeed is active,
- * that same sample applies a stereo-linked gain so the frame peak does not
- * exceed the limiter ceiling (32760 in 16-bit, 8386560 in 24-bit) unless
- * the pre-crossfeed peak was already above it. In-range audio is not
- * attenuated. Strength 0 does not apply this gain, and the baseline limiter
- * is unchanged.
- *
- * Processing order for an active PCM buffer: per-channel preamp, per-channel
- * EQ, crossfeed (including that immediate gain), soundstage, stereo width,
- * limiter and clamp. Mono buffers skip crossfeed and width. Strength 0 is an exact
- * no-op (the PCM fast path returns before the sample loop when preamp,
- * bands, width, and crossfeed are all idle). Native DoP never enters
- * peq_process(). PEQ bypass disables preamp, bands, and stereo width while
- * Crossfeed remains independent and can still run through this PCM stage.
- *
- * The stored default is 0 for new installs, reset, and profiles that omit
- * the key. PEQ_CROSSFEED_SUGGESTED is a conservative strength for a caller
- * that is explicitly turning the effect on. The audio thread ramps strength
- * and angle tap changes over PEQ_CROSSFEED_RAMP_SEC. Going idle or a
- * non-stereo buffer clears the low-pass and delay history. A sample-rate
- * or PCM-format change, and a PCM discontinuity noted by the audio thread,
- * prime both from the next input sample so the previous stream is not
- * replayed and steady DC does not step. Continuous gapless PCM and ordinary
- * block boundaries retain history. */
+/* Headphone crossfeed strength, 0 (off) to 1 (full); filtered-difference blend yL = xL + k*(delayedLP_R - lpL)
+ * with k = s * PEQ_CROSSFEED_MAX_BLEND (<= 0.30, cutoff PEQ_CROSSFEED_FC_HZ). Angle 0 keeps steady mono at unity;
+ * nonzero angles delay only the opposite filtered path (DC stays unity). Stereo-linked immediate gain caps polarity-reversal
+ * peaks at the limiter ceiling (32760 in 16-bit, 8386560 in 24-bit) unless pre-crossfeed audio already exceeded it.
+ * Order: preamp, EQ, crossfeed, soundstage, width, limiter, clamp. Mono/DoP skip crossfeed; PEQ bypass leaves it active.
+ * Default is 0; audio thread ramps changes over PEQ_CROSSFEED_RAMP_SEC and resets/primes history on idle, rate/format change, or discontinuity. */
 #define PEQ_CROSSFEED_FC_HZ 700.0
 #define PEQ_CROSSFEED_MAX_BLEND 0.30
 #define PEQ_CROSSFEED_RAMP_SEC 0.020

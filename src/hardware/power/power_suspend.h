@@ -10,17 +10,11 @@ typedef enum {
     POWER_SUSPEND_SKIPPED_POWER  /* external power connected or unknown, before or after preparation */
 } power_suspend_result_t;
 
-/* Initiates suspend-to-RAM via /sys/power/state. Wraps suspension with
- * framebuffer blanking (FB_BLANK_POWERDOWN / FB_BLANK_UNBLANK) to prevent
- * display driver timeouts on resume.
- *
- * Tears down active Wi-Fi and Bluetooth radios before suspend. Bluetooth is
- * restored in a background thread upon waking so the GUI can unblank the
- * display immediately; Wi-Fi is handed to the shell's toggle worker through
- * power_suspend_take_wifi_restore(). Whatever it took down is restored on
- * every path, including the ones that do not sleep.
- *
- * wake_after_s > 0 arms the RTC to wake the SoC after that many seconds; 0 sets no alarm. */
+/* Suspends to RAM via /sys/power/state, blanking/unblanking the framebuffer
+ * to prevent display resume timeouts. Tears down active Wi-Fi and BT before
+ * sleep and restores them on every exit path (BT asynchronously; Wi-Fi via
+ * power_suspend_take_wifi_restore()). wake_after_s > 0 arms an RTC alarm;
+ * 0 sets no alarm. */
 power_suspend_result_t power_suspend_now(unsigned wake_after_s);
 
 /* Seconds on a clock that keeps counting while asleep. */

@@ -5,15 +5,10 @@
 #include "../../core/system/runtime/board_config.h"
 #include "../text/rendering/fallback_font.h"
 #include "../widgets/builders/screen_builders.h"
+#include "../shell/gui_shell.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
-
-extern lv_style_t style_theme_card_bg;
-extern lv_style_t style_theme_text_primary;
-extern lv_style_t style_theme_text_muted;
-extern void register_swipe_dead_zone(lv_obj_t * obj);
-extern void unregister_swipe_dead_zone(lv_obj_t * obj);
 
 #define DASH_SCALE(x) BOARD_SCALE_PX(x)
 

@@ -16,20 +16,10 @@
 #define COVER_ART_WIDTH 350
 #define COVER_ART_HEIGHT 350
 
-/* On-demand fallback for the Playing Now page when the background warmer
- * has not produced the player-sized (ALBUMART_PLAYER_CACHE_SIZE) cache for
- * this track yet: finds the original art (external sidecar file, then
- * embedded picture via the same bounded/isolated extraction the warmer
- * uses), decodes and persists the cache exactly as the warmer would, and
- * returns edge x edge pixels for immediate display.
- * One-time cost per track -- once the cache file exists, the caller's own
- * fast path never reaches this again for it.
- *
- * *out_no_art_confirmed (may be NULL) is set true only on a false return
- * that means "this track genuinely has no usable art anywhere", safe for
- * the caller to remember and stop retrying; left false on every transient
- * failure (coordinator busy, isolated-helper fork/pipe/timeout,
- * cancellation), which a caller must retry rather than treat as final. */
+/* On-demand Playing Now cover fallback when the warmer cache is absent: finds sidecar or isolated embedded art,
+ * decodes and writes the player cache, and returns edge x edge RGB565 pixels in *out_pixels.
+ * *out_no_art_confirmed (optional) is set true only on a false return when the track has no usable art (safe to cache);
+ * left false on transient failures (busy, fork/pipe/timeout, cancel) so callers retry. */
 bool gui_library_generate_player_cover(const char * track_path, const char * artist,
                                        const char * album, const char * album_artist, int edge,
                                        artwork_cancel_fn cancel_cb, void * user_data,

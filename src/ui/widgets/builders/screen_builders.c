@@ -60,22 +60,9 @@ static void marquee_label_changed_cb(lv_event_t * e) {
 /* Card tiles: a filled squircle card, no outline. */
 #define ICON_GRID_TILE_RADIUS BOARD_SCALE_PX(20)
 
-/* Theming: three shared, mutable-in-place bg_color styles, one per
- * "background category" the app has -- every screen root
- * (style_theme_screen_bg), every popup/EQ-card/slider-card
- * (style_theme_card_bg), and every list row (list_row_style itself,
- * reused directly -- no separate style needed, its bg_color just needs to
- * become live-mutable too). Declared here (not gui.c) since screen_builders.c
- * already owns list_row_style, the one existing precedent for a style
- * shared across both files; gui.c's plugin_manager bridge
- * (gui_plugin_set_background_color()) mutates whichever of these three a
- * plugin's plugin.set_background_color() call names, then
- * lv_obj_report_style_change()s it -- the exact same "shared style updated
- * in place + report_style_change" mechanism apply_accent_color() already
- * uses successfully for the app's existing accent color feature. Not
- * style_accent itself: that style already claims bg_color for its own
- * purpose (slider/switch fill), so reusing it here would wrongly tie
- * every screen's background to whatever accent color is picked. */
+/* Shared mutable theme styles updated in place via lv_obj_report_style_change()
+ * (separate from style_accent so screen/card backgrounds do not follow accent
+ * color). Defined here alongside list_row_style. */
 lv_style_t style_theme_screen_bg;
 lv_style_t style_theme_card_bg;
 lv_style_t style_theme_tile;

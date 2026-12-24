@@ -168,192 +168,175 @@ static uint32_t text_view_color_field(lua_State * L, const char * field) {
     return (uint32_t) value;
 }
 
+/* The options table of show_text_view. The strings and callbacks stay on the
+ * Lua stack until the view has copied them; the *_index fields say where the
+ * callbacks are, 0 when absent. */
+typedef struct {
+    gui_text_view_opts view;
+    const char * image_paths[GUI_TEXT_VIEW_MAX_IMAGES];
+    bool replace;
+    int turn_index;
+    int close_index;
+    int end_index;
+} text_view_options_t;
+
+static void read_position_options(lua_State * L, gui_text_view_opts * view) {
+    lua_getfield(L, 3, "page");
+    if (lua_isnumber(L, -1)) {
+        view->has_page = true;
+        view->page = (int) lua_tointeger(L, -1);
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, 3, "offset");
+    if (lua_isnumber(L, -1)) {
+        lua_Integer offset = lua_tointeger(L, -1);
+        view->has_offset = true;
+        view->offset = offset < 0 ? 0 : (size_t) offset;
+    }
+    lua_pop(L, 1);
+}
+
+static void read_text_size_option(lua_State * L, gui_text_view_opts * view) {
+    lua_getfield(L, 3, "text_size");
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        return;
+    }
+    const char * size = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : NULL;
+    if (!size || (strcmp(size, "small") != 0 && strcmp(size, "medium") != 0 && strcmp(size, "large") != 0))
+        luaL_error(L, "plugin.show_text_view: text_size must be \"small\", \"medium\" or \"large\"");
+    view->text_size = size;
+}
+
+static void read_color_options(lua_State * L, gui_text_view_opts * view) {
+    lua_getfield(L, 3, "colors");
+    if (!lua_isnil(L, -1)) {
+        if (!lua_istable(L, -1)) luaL_error(L, "plugin.show_text_view: colors must be a table");
+        lua_getfield(L, -1, "background");
+        if (!lua_isnil(L, -1)) {
+            view->has_background = true;
+            view->background = text_view_color_field(L, "background");
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, -1, "text");
+        if (!lua_isnil(L, -1)) {
+            view->has_text_color = true;
+            view->text_color = text_view_color_field(L, "text");
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+}
+
+/* Picture files for the "<ESC>n<ESC>" markers, see gui_text_view.h. */
+static void read_image_options(lua_State * L, text_view_options_t * options) {
+    lua_getfield(L, 3, "images");
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        return;
+    }
+    if (!lua_istable(L, -1)) luaL_error(L, "plugin.show_text_view: images must be a list of paths");
+    lua_Integer count = luaL_len(L, -1);
+    if (count < 0 || count > GUI_TEXT_VIEW_MAX_IMAGES)
+        luaL_error(L, "plugin.show_text_view: at most %d images", GUI_TEXT_VIEW_MAX_IMAGES);
+    for (lua_Integer i = 1; i <= count; i++) {
+        lua_rawgeti(L, -1, i);
+        size_t len = 0;
+        const char * path = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &len) : NULL;
+        if (!path || len == 0 || len >= 512 || strlen(path) != len)
+            luaL_error(L, "plugin.show_text_view: images[%d] must be a path", (int) i);
+        options->image_paths[i - 1] = path;
+        lua_pop(L, 1);
+    }
+    options->view.images = options->image_paths;
+    options->view.image_count = (int) count;
+}
+
+/* Leaves the callback on the stack and returns its index, or 0 when absent. */
+static int read_callback_option(lua_State * L, const char * field) {
+    lua_getfield(L, 3, field);
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        return 0;
+    }
+    if (!lua_isfunction(L, -1)) luaL_error(L, "plugin.show_text_view: %s must be a function", field);
+    return lua_gettop(L);
+}
+
+static void read_text_view_options(lua_State * L, text_view_options_t * options) {
+    memset(options, 0, sizeof(*options));
+    if (lua_isnoneornil(L, 3)) return;
+    if (!lua_istable(L, 3)) luaL_error(L, "plugin.show_text_view: options must be a table");
+    read_position_options(L, &options->view);
+    read_text_size_option(L, &options->view);
+    read_color_options(L, &options->view);
+    lua_getfield(L, 3, "replace");
+    options->replace = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+    read_image_options(L, options);
+    options->turn_index = read_callback_option(L, "on_turn");
+    options->close_index = read_callback_option(L, "on_close");
+    options->end_index = read_callback_option(L, "on_end");
+    if (options->end_index) options->view.on_end = text_view_end_trampoline;
+}
+
+static text_view_ctx_t * free_text_view_ctx(void) {
+    for (int i = 0; i < TEXT_VIEW_CTX_MAX; i++)
+        if (!text_view_ctxs[i].live) return &text_view_ctxs[i];
+    return NULL;
+}
+
+static int text_view_refused(lua_State * L, const char * reason) {
+    lua_pushboolean(L, false);
+    lua_pushstring(L, reason);
+    return 2;
+}
+
+static void push_callback_or_nil(lua_State * L, int index) {
+    if (index) lua_pushvalue(L, index);
+    else lua_pushnil(L);
+}
+
 int plugin_text_view_bindings_show(lua_State * L,
                                    plugin_text_view_guarded_call_fn guarded_call,
                                    plugin_text_view_owner_is_aborted_fn owner_is_aborted) {
     const char * title = luaL_checkstring(L, 1);
     size_t text_len = 0;
     const char * text = luaL_checklstring(L, 2, &text_len);
-
-    gui_text_view_opts opts;
-    memset(&opts, 0, sizeof(opts));
-    const char * image_paths[GUI_TEXT_VIEW_MAX_IMAGES];
-
-    bool has_turn = false;
-    bool has_close = false;
-    bool has_end = false;
-    bool replace = false;
-    int turn_abs = 0;
-    int close_abs = 0;
-    int end_abs = 0;
-
-    if (lua_gettop(L) >= 3 && !lua_isnil(L, 3)) {
-        if (!lua_istable(L, 3)) {
-            return luaL_error(L, "plugin.show_text_view: options must be a table");
-        }
-
-        lua_getfield(L, 3, "page");
-        if (!lua_isnil(L, -1)) {
-            if (lua_isnumber(L, -1)) {
-                opts.has_page = true;
-                opts.page = (int) lua_tointeger(L, -1);
-            }
-        }
-        lua_pop(L, 1);
-
-        lua_getfield(L, 3, "offset");
-        if (!lua_isnil(L, -1)) {
-            if (lua_isnumber(L, -1)) {
-                opts.has_offset = true;
-                lua_Integer off = lua_tointeger(L, -1);
-                opts.offset = (off < 0) ? 0 : (size_t) off;
-            }
-        }
-        lua_pop(L, 1);
-
-        lua_getfield(L, 3, "font_px");
-        lua_pop(L, 1);
-
-        lua_getfield(L, 3, "text_size");
-        if (!lua_isnil(L, -1)) {
-            const char * size = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : NULL;
-            if (!size || (strcmp(size, "small") != 0 && strcmp(size, "medium") != 0 && strcmp(size, "large") != 0))
-                return luaL_error(L, "plugin.show_text_view: text_size must be \"small\", \"medium\" or \"large\"");
-            opts.text_size = size; /* the string stays on the stack */
-        } else {
-            lua_pop(L, 1);
-        }
-
-        lua_getfield(L, 3, "colors");
-        if (!lua_isnil(L, -1)) {
-            if (!lua_istable(L, -1)) return luaL_error(L, "plugin.show_text_view: colors must be a table");
-            lua_getfield(L, -1, "background");
-            if (!lua_isnil(L, -1)) {
-                opts.has_background = true;
-                opts.background = text_view_color_field(L, "background");
-            }
-            lua_pop(L, 1);
-            lua_getfield(L, -1, "text");
-            if (!lua_isnil(L, -1)) {
-                opts.has_text_color = true;
-                opts.text_color = text_view_color_field(L, "text");
-            }
-            lua_pop(L, 1);
-        }
-        lua_pop(L, 1);
-
-        lua_getfield(L, 3, "replace");
-        replace = lua_toboolean(L, -1);
-        lua_pop(L, 1);
-
-        /* options.images: picture files for "<ESC>n<ESC>" markers (see
-         * gui_text_view.h). The table stays on the stack until the view has
-         * copied the paths, keeping these strings alive. */
-        lua_getfield(L, 3, "images");
-        if (!lua_isnil(L, -1)) {
-            if (!lua_istable(L, -1)) return luaL_error(L, "plugin.show_text_view: images must be a list of paths");
-            lua_Integer count = luaL_len(L, -1);
-            if (count < 0 || count > GUI_TEXT_VIEW_MAX_IMAGES)
-                return luaL_error(L, "plugin.show_text_view: at most %d images", GUI_TEXT_VIEW_MAX_IMAGES);
-            for (lua_Integer i = 1; i <= count; i++) {
-                lua_rawgeti(L, -1, i);
-                size_t len = 0;
-                const char * path = lua_type(L, -1) == LUA_TSTRING ? lua_tolstring(L, -1, &len) : NULL;
-                if (!path || len == 0 || len >= 512 || strlen(path) != len)
-                    return luaL_error(L, "plugin.show_text_view: images[%d] must be a path", (int) i);
-                image_paths[i - 1] = path;
-                lua_pop(L, 1);
-            }
-            opts.images = image_paths;
-            opts.image_count = (int) count;
-        } else {
-            lua_pop(L, 1);
-        }
-
-        lua_getfield(L, 3, "on_turn");
-        if (!lua_isnil(L, -1)) {
-            if (!lua_isfunction(L, -1)) {
-                return luaL_error(L, "plugin.show_text_view: on_turn must be a function");
-            }
-            has_turn = true;
-            turn_abs = lua_gettop(L);
-        } else {
-            lua_pop(L, 1);
-        }
-
-        lua_getfield(L, 3, "on_close");
-        if (!lua_isnil(L, -1)) {
-            if (!lua_isfunction(L, -1)) {
-                return luaL_error(L, "plugin.show_text_view: on_close must be a function");
-            }
-            has_close = true;
-            close_abs = lua_gettop(L);
-        } else {
-            lua_pop(L, 1);
-        }
-
-        lua_getfield(L, 3, "on_end");
-        if (!lua_isnil(L, -1)) {
-            if (!lua_isfunction(L, -1)) {
-                return luaL_error(L, "plugin.show_text_view: on_end must be a function");
-            }
-            has_end = true;
-            end_abs = lua_gettop(L);
-        } else {
-            lua_pop(L, 1);
-        }
-    }
+    text_view_options_t options;
+    read_text_view_options(L, &options);
 
     lua_State * main_L = plugin_lua_main_state(L);
-    text_view_ctx_t * ctx = NULL;
-    if (replace) {
+    text_view_ctx_t * ctx;
+    if (options.replace) {
         ctx = text_view_ctx_owned_by(main_L);
-        if (!ctx) {
-            lua_pushboolean(L, false);
-            lua_pushstring(L, "not open");
-            return 2;
-        }
-    } else if (gui_text_view_is_open()) {
-        lua_pushboolean(L, false);
-        lua_pushstring(L, "busy");
-        return 2;
+        if (!ctx) return text_view_refused(L, "not open");
     } else {
-        for (int i = 0; i < TEXT_VIEW_CTX_MAX; i++) {
-            if (!text_view_ctxs[i].live) {
-                ctx = &text_view_ctxs[i];
-                break;
-            }
-        }
-        if (!ctx) {
-            lua_pushboolean(L, false);
-            lua_pushstring(L, "busy");
-            return 2;
-        }
+        ctx = gui_text_view_is_open() ? NULL : free_text_view_ctx();
+        if (!ctx) return text_view_refused(L, "busy");
     }
 
     /* Slot stays free until the refs exist. A Lua error while storing
      * them must not consume a context. */
     if (!lua_checkstack(L, 5)) return luaL_error(L, "stack overflow");
-    text_view_refs_t refs = { has_turn, has_close, has_end, LUA_NOREF, LUA_NOREF, LUA_NOREF };
+    text_view_refs_t refs = { options.turn_index != 0, options.close_index != 0, options.end_index != 0,
+                              LUA_NOREF, LUA_NOREF, LUA_NOREF };
     lua_pushcfunction(L, text_view_store_refs);
     lua_pushlightuserdata(L, &refs);
-    if (has_turn) lua_pushvalue(L, turn_abs);
-    else lua_pushnil(L);
-    if (has_close) lua_pushvalue(L, close_abs);
-    else lua_pushnil(L);
-    if (has_end) lua_pushvalue(L, end_abs);
-    else lua_pushnil(L);
+    push_callback_or_nil(L, options.turn_index);
+    push_callback_or_nil(L, options.close_index);
+    push_callback_or_nil(L, options.end_index);
     if (lua_pcall(L, 4, 0, 0) != LUA_OK) {
         text_view_refs_unref(L, &refs);
         return lua_error(L);
     }
-    if (has_end) opts.on_end = text_view_end_trampoline;
 
     bool ok;
-    if (replace) {
+    if (options.replace) {
         /* The old content's callbacks are dropped, not called. */
-        ok = gui_text_view_replace(title, text, text_len, &opts,
-                                   has_turn ? text_view_turn_trampoline : NULL,
+        ok = gui_text_view_replace(title, text, text_len, &options.view,
+                                   options.turn_index ? text_view_turn_trampoline : NULL,
                                    text_view_close_trampoline, ctx);
         if (ok) text_view_ctx_unref(ctx);
     } else {
@@ -362,16 +345,14 @@ int plugin_text_view_bindings_show(lua_State * L,
         ctx->owner_is_aborted = owner_is_aborted;
         ctx->turn_ref = ctx->close_ref = ctx->end_ref = LUA_NOREF;
         ctx->live = true;
-        ok = gui_text_view_show(title, text, text_len, &opts,
-                                has_turn ? text_view_turn_trampoline : NULL,
+        ok = gui_text_view_show(title, text, text_len, &options.view,
+                                options.turn_index ? text_view_turn_trampoline : NULL,
                                 text_view_close_trampoline, ctx);
     }
     if (!ok) {
         text_view_refs_unref(L, &refs);
-        if (!replace) text_view_ctx_release(ctx);
-        lua_pushboolean(L, false);
-        lua_pushstring(L, "unavailable");
-        return 2;
+        if (!options.replace) text_view_ctx_release(ctx);
+        return text_view_refused(L, "unavailable");
     }
     ctx->turn_ref = refs.turn_ref;
     ctx->close_ref = refs.close_ref;

@@ -51,17 +51,9 @@ bool plugin_disabled_list_contains(const char * filename) {
     return false;
 }
 
-/* Same atomic-write discipline as settings.c's settings_write_file(): write
- * to a .tmp path, fsync the file, rename over the real path, then fsync the
- * containing directory too -- this device's UBIFS partition has confirmed
- * form of dropping recently-written-but-uncommitted metadata across
- * anything other than a clean shutdown.
- *
- * Every step's return is checked (a full/removed SD card can fail any of
- * fprintf/fflush/fsync/fclose) and the rename is skipped entirely on any
- * failure -- the original, still-valid DISABLED_LIST_PATH is left
- * untouched rather than replaced with a truncated .tmp file that happened
- * to still rename successfully. */
+/* Atomic write via .tmp + fsync + rename + dir fsync to survive UBIFS power
+ * loss. Any write/flush/sync/close error aborts before rename so the existing
+ * DISABLED_LIST_PATH stays intact. */
 static bool write_disabled_list(void) {
     FILE * f = fopen(DISABLED_LIST_TMP_PATH, "w");
     if (!f) return false;

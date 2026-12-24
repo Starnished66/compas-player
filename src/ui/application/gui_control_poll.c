@@ -372,27 +372,9 @@ static bool bt_output_connected_debounced(void) {
     return bt_connected_debounced;
 }
 
-/* Auto-stop on headphone-output loss: this hardware has no built-in
- * speaker, so a mid-playback disconnect (headphone jack pulled, or the
- * connected Bluetooth A2DP headphone drops) leaves nowhere for the
- * audio to go -- stop outright rather than leaving it silently playing
- * into nothing. Checked every tick, deliberately NOT gated on
- * screen_on_now below (background, screen-off playback needs the same
- * protection). get_headphone_state() is a cheap sysfs read (no
- * subprocess); the A2DP half reuses whatever poll_refresh_bt_icon()
- * last found rather than re-querying bluealsactl here every tick --
- * that's already throttled to its own ~5s cadence (see
- * refresh_bt_icon_thread_func()), and a few seconds of extra latency on
- * just the Bluetooth half is an acceptable tradeoff against forking a
- * process every single tick.
- *
- * Target-only: HOST_BUILD has no real jack/BT hardware to detect at
- * all (get_headphone_state() is unconditionally HEADPHONE_STATE_NONE there, see
- * headphone_status.h), so this would otherwise fire a spurious "stop"
- * on the very first tick after starting playback in the simulator --
- * there's no real disconnect to protect against on host, since the dev
- * machine's own speakers are the actual output regardless of this
- * app's simulated jack/BT state. */
+/* Target-only auto-pause when all audio outputs disconnect (no built-in speaker; HOST_BUILD has no jack/BT detection).
+ * Runs every tick even with screen off: uses cheap sysfs get_headphone_state() and the cached BT icon state
+ * (already polled every ~5 s) rather than spawning bluealsactl on the UI tick. */
 static void poll_output_connection(void) {
     bool bt_connected_debounced = bt_output_connected_debounced();
 
@@ -479,18 +461,8 @@ static void car_mode_shutdown_if_pending(const car_mode_state_t *s) {
     }
 }
 
-/* Car Mode:
- * When external power is disconnected, save current playback position and
- * power off the device (idle_shutdown_now()). When power returns, the device
- * boots and auto-resumes playback.
- *
- * External power presence is edge-triggered using physical power supply state
- * rather than battery charging status, which is a charger-activity signal, not
- * a cable-presence one (see battery_is_charging()'s own doc comment). Power
- * removal must persist for three consecutive 500ms control ticks to filter
- * transient fluctuations.
- *
- * Powers off whatever is running: local playback, stopped, AirPlay or a DAC mode. */
+/* Car Mode: when external power disappears for 3 consecutive 500 ms ticks, triggers idle_shutdown_now() regardless of active mode.
+ * Uses physical power-supply state rather than battery_is_charging() (which reflects charger activity, not cable presence). */
 static void poll_car_mode(void) {
     car_mode_state_t *s = &car_mode_state;
     if (!current_settings.car_mode_enabled) {
@@ -498,19 +470,8 @@ static void poll_car_mode(void) {
     } else {
         /* Keep the sysfs directory/file reads completely out of the
          * normal 500ms control path when Car Mode is disabled. */
-        /* No charge_limiter_is_holding()-based fallback for an UNKNOWN
-         * read here (there used to be one): under the old on/off
-         * percentage limiter, "holding" only became true once the
-         * charger had actually been disabled near 85% SoC while
-         * plugged in -- a reasonable proxy for "must be on external
-         * power". Under the current voltage-cap design, "holding" just
-         * means the 4.2V register write succeeded, which happens
-         * throughout an entire charge session regardless of whether
-         * power is still connected at the moment of THIS poll (the
-         * AXP2101 is I2C-reachable off the system rail either way) --
-         * it is no longer meaningful evidence of a physical cable.
-         * Treating UNKNOWN as ambiguous (see the branch below) is the
-         * existing safe default already. */
+        /* Do not fall back to charge_limiter_is_holding() on UNKNOWN: under voltage-cap limiting it only indicates
+         * the 4.2 V register write succeeded and does not prove external power is still connected. Treat UNKNOWN as ambiguous. */
         car_mode_sample_power(s, battery_get_external_power_state());
     }
 

@@ -217,19 +217,9 @@ static const char * claim_and_copy_override(lua_State * L, const char * source_p
     return NULL;
 }
 
-/* options.background_image (PLUGINS.md, plugin.set_home_layout()): copies a
- * plugin-supplied SD-card image into a FIXED theme-override destination
- * ("home/background.<ext>", extension preserved from source_path so the
- * right LVGL decoder -- lv_lodepng_init()/lv_tjpgd_init(), assets.c's own
- * assets_init() -- picks it up), then records that relative path in
- * *config for build_home_screen() (gui_settings.c) to read. Unlike
- * l_plugin_set_icon() below, the destination name is fixed by native code
- * rather than plugin-controlled, so this needs none of set_icon()'s own
- * ".." rejection -- only source_path (already validated by
- * plugin_lua_check_external_path() at the call site) ever reaches copy_file().
- * No-op (config left untouched) on HOST_BUILD, where there is no writable
- * override root for asset_path() to ever check -- see PLUGIN_THEME_
- * OVERRIDE_ROOT's own comment. */
+/* Copies validated source_path to fixed "home/background.<ext>" (preserving
+ * extension for LVGL's decoder) and records it in *config. Destination is
+ * native-controlled (no ".." check needed); no-op on HOST_BUILD. */
 static void set_home_background_image(lua_State * L, const char * source_path, home_layout_config_t * config) {
     const char * dot = strrchr(source_path, '.');
     const char * ext = NULL;
@@ -292,18 +282,9 @@ static void set_home_background_image(lua_State * L, const char * source_path, h
 }
 #endif
 
-/* Reskins an EXISTING theme2 asset in place, e.g.
- * plugin.set_icon("launcher/book.png", plugin.sd_root() .. "/my_book.png")
- * to change what Home's Books tile looks like -- a different case from
- * plugin.register_stream_media_tile()'s own icon argument (which points a
- * BRAND NEW tile at whatever icon it likes with no special handling
- * needed). Copies source_path's bytes into
- * THEME_OVERRIDE_ROOT/relative_path and claims it for this plugin, so
- * asset_path() prefers it while the plugin stays loaded.
- *
- * LVGL caches decoded images by path, so callback-time batches must end
- * with plugin.refresh_theme(). Startup calls need no refresh because
- * plugin_manager_init() runs before the UI is built. */
+/* Reskins an existing theme asset in place by copying source_path into
+ * THEME_OVERRIDE_ROOT/relative_path. Callback-time calls need
+ * plugin.refresh_theme() to flush LVGL's image cache; startup calls do not. */
 static int l_plugin_set_icon(lua_State * L) {
     const char * relative_path = luaL_checkstring(L, 1);
     const char * source_path = plugin_lua_check_external_path(L, 2, "plugin.set_icon");
@@ -402,53 +383,9 @@ int32_t check_int32_field(lua_State * L, lua_Integer value, const char * fn_name
     return (int32_t) value;
 }
 
-/* Restyles Home's tiles and controls which ones are shown, and in what
- * order (PLUGINS.md). This never writes anything to disk; persistence
- * requires a top-level re-call next boot. plugin.refresh_theme() applies a
- * callback-time change immediately.
- *
- * Every plugin restyles the SAME single global layout -- there is no
- * per-plugin slot, so if two installed plugins both call this, whichever
- * one loads later (see plugin_manager_init()'s now-deterministic,
- * alphabetical-by-filename load order) completely replaces the earlier
- * one's config, not merged.
- *
- * `tiles`: array of tables, one per tile being restyled -- { key, bg_color,
- * text_color, radius, height, width, align, accessory, text_size, icon }.
- * `key` is one of the native names ("music"/"stream_media"/"wireless"/
- * "books"/"settings"/"dac"/"subsonic") or a plugin.register_home_tile() id -- unlike
- * before API 7, an unrecognized-looking key is NOT rejected here: it may
- * name a plugin tile that hasn't registered yet (plugin_manager_init()
- * loads plugins in filename order, so a theme plugin can run before the
- * plugin providing a tile it references), so resolution against both the
- * native keys and the live plugin-tile registry happens later, in
- * build_home_screen(), which always runs after every plugin has finished
- * loading. A tile key never mentioned keeps every field at its native
- * default; a REPEATED key within this same array cleanly replaces the
- * earlier entry for that tile rather than merging the two. height/width are
- * passed through unclamped (same as register_list_item()'s own options) --
- * build_pill_list_screen() clamps them to PILL_ROW_HEIGHT_MIN/MAX and
- * PILL_ROW_WIDTH_MIN/MAX itself when list mode actually renders them.
- *
- * `options` (optional): { mode = "tile"|"list", tile_gap, row_gap, order }.
- * `mode` defaults to "tile" (today's icon grid) if `options` or `mode` is
- * omitted. `tile_gap`/`row_gap` are passed through unclamped here too --
- * clamped to 16-64 (card gap floor) in build_icon_grid_screen() and, for row_gap,
- * to 0-84 in home_list_row_gap() (gui_home.c) before build_pill_list_screen()
- * (screen_builders_menus.c), the same "clamp at the point of use"
- * pattern height/width above already follow, since tile_gap in particular
- * feeds directly into an available-space subtraction that goes wrong long
- * before any Lua-side integer range check would think to reject it.
- *
- * `order` (optional array of strings): which tiles Home shows and in what
- * position -- position IS order. Each entry is a native key or a plugin
- * tile id, same "resolved later" deferral as `tiles`' own `key` above.
- * Omitted entirely (order left empty) means "unconfigured", falling back to
- * today's exact fixed 6-native-tile order. A native key simply not
- * mentioned in `order` is not shown at all -- this is how a theme drops a
- * tile, not just reorders one. Duplicate entries are rejected immediately
- * (unlike unresolved-key names, a literal repeat is unambiguously a
- * mistake, not a load-order timing issue). */
+/* Replaces the single in-memory Home layout (not persisted; later plugins
+ * overwrite earlier ones). Tile keys and order IDs resolve later at Home build
+ * time for load-order independence; sizes and gaps are clamped at render time. */
 static int l_plugin_set_home_layout(lua_State * L) {
     luaL_checktype(L, 1, LUA_TTABLE);
 
@@ -628,16 +565,8 @@ static int l_plugin_set_home_layout(lua_State * L) {
         }
         lua_pop(L, 1); /* order (nil or table) */
 
-        /* build_icon_grid_screen() (screen_builders_menus.c) cannot scroll -- its
-         * vertical scroll-direction setting exists only to stop it from
-         * capturing the app-wide back-swipe gesture, not to provide real
-         * scrolling -- so a tile-mode order past 2 columns x 3 reference
-         * rows (ICON_GRID_REFERENCE_ROWS*2, screen_builders_menus.c -- duplicated
-         * here as a literal since that constant isn't exposed via a header)
-         * would render with tiles silently unreachable off-screen. Fail
-         * loud here instead, matching this function's own tiles-array-
-         * length rejection above and register_stream_media_tile()'s own
-         * cap rejection. */
+        /* Icon grid mode cannot scroll (its vertical scroll flag only avoids back-swipe
+         * capture), so reject >6 tiles (2x3 reference rows) instead of hiding tiles off-screen. */
         if (!config.list_mode && config.order_count > 6) {
             return luaL_error(L, "plugin.set_home_layout: tile mode supports at most 6 tiles (got %d in "
                                "options.order) -- use { mode = \"list\" } for more", config.order_count);

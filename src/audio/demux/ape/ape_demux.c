@@ -19,15 +19,13 @@
 typedef struct {
     uint64_t pos;
     uint64_t size;
-    uint32_t nblocks;
-    uint32_t skip;
+    uint32_t skip; /* from pos to the first coded bit: bytes, or bits before 3.81 */
 } ape_frame_t;
 
 struct ape_demux {
     FILE *f;
     int version;
     uint16_t compression;
-    uint16_t flags;
     uint16_t channels;
     uint16_t bps;
     uint32_t samplerate;
@@ -51,220 +49,170 @@ static bool file_size(FILE *f, uint64_t *size) {
     return true;
 }
 
-static bool add_u64(uint64_t a, uint64_t b, uint64_t *out) {
-    if (UINT64_MAX - a < b) return false;
-    *out = a + b;
+/* Where the frames are, as the headers declare it. */
+typedef struct {
+    uint64_t file_size;
+    uint64_t table_pos; /* seek table: one 32-bit position per frame */
+    uint32_t table_len;
+    uint64_t first_pos; /* audio from here */
+    uint64_t end_pos;   /* to here */
+} ape_layout_t;
+
+/* Header of versions 3.98 and later, from just after the version field. */
+static bool read_header(ape_demux_t *d, ape_layout_t *l) {
+    uint8_t b[46];
+    if (fread(b, 1, 46, d->f) != 46) return false;
+    uint32_t descriptor_len = audio_read_u32le(b + 2);
+    uint32_t header_len = audio_read_u32le(b + 6);
+    l->table_len = audio_read_u32le(b + 10);
+    uint32_t wav_header_len = audio_read_u32le(b + 14);
+    uint64_t audio_len = ((uint64_t)audio_read_u32le(b + 22) << 32) | audio_read_u32le(b + 18);
+    uint32_t wav_tail_len = audio_read_u32le(b + 26);
+    if (descriptor_len < 52 || descriptor_len > 4096 || header_len < 24 || header_len > 4096) return false;
+
+    if (!seek_abs(d->f, descriptor_len) || fread(b, 1, 24, d->f) != 24) return false;
+    d->compression = audio_read_u16le(b);
+    d->blocksperframe = audio_read_u32le(b + 4);
+    d->finalframeblocks = audio_read_u32le(b + 8);
+    d->totalframes = audio_read_u32le(b + 12);
+    d->bps = audio_read_u16le(b + 16);
+    d->channels = audio_read_u16le(b + 18);
+    d->samplerate = audio_read_u32le(b + 20);
+
+    /* Four 32-bit lengths cannot overflow 64 bits. */
+    l->table_pos = (uint64_t)descriptor_len + header_len;
+    l->first_pos = l->table_pos + l->table_len + wav_header_len;
+    if (l->first_pos > l->file_size || wav_tail_len > l->file_size - l->first_pos) return false;
+    l->end_pos = l->file_size - wav_tail_len;
+    if (audio_len) {
+        /* A cut-off file ends before its declared length. */
+        if (audio_len > UINT64_MAX - l->first_pos) return false;
+        uint64_t declared_end = l->first_pos + audio_len;
+        if (declared_end > l->file_size) declared_end = l->file_size;
+        if (declared_end > l->end_pos) return false;
+        l->end_pos = declared_end;
+    }
     return true;
 }
 
-ape_demux_t *ape_demux_open(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    uint64_t size;
-    uint8_t b[64];
-    if (!file_size(f, &size) || size < 32 || fread(b, 1, 6, f) != 6 || memcmp(b, "MAC ", 4)) {
-        fclose(f); return NULL;
-    }
-    int version = (int)audio_read_u16le(b + 4);
-    if (version < 3800 || version > 3990) { fclose(f); return NULL; }
+static uint32_t legacy_blocks_per_frame(int version, int compression) {
+    if (version >= 3950) return 73728U * 4U;
+    if (version >= 3900 || compression >= 4000) return 73728U;
+    return 9216U;
+}
 
-    uint64_t descriptor_len = 0;
-    uint32_t header_len = 0, seek_len = 0, wav_header_len = 0, wav_tail_len = 0;
-    uint32_t blocks_per_frame, final_blocks, frames;
-    uint16_t compression, flags, channels, bps;
-    uint32_t rate;
-    uint64_t table_pos;
-    if (version >= 3980) {
-        if (fread(b, 1, 46, f) != 46) { fclose(f); return NULL; }
-        descriptor_len = audio_read_u32le(b + 2);
-        header_len = audio_read_u32le(b + 6);
-        seek_len = audio_read_u32le(b + 10);
-        wav_header_len = audio_read_u32le(b + 14);
-        uint32_t audio_len = audio_read_u32le(b + 18);
-        uint32_t audio_len_hi = audio_read_u32le(b + 22);
-        wav_tail_len = audio_read_u32le(b + 26);
-        if (descriptor_len < 52 || descriptor_len > 4096 || header_len < 24 || header_len > 4096 ||
-            !seek_abs(f, descriptor_len)) { fclose(f); return NULL; }
-        if (fread(b, 1, 24, f) != 24) { fclose(f); return NULL; }
-        compression = audio_read_u16le(b);
-        flags = audio_read_u16le(b + 2);
-        blocks_per_frame = audio_read_u32le(b + 4);
-        final_blocks = audio_read_u32le(b + 8);
-        frames = audio_read_u32le(b + 12);
-        bps = audio_read_u16le(b + 16);
-        channels = audio_read_u16le(b + 18);
-        rate = audio_read_u32le(b + 20);
-        uint64_t audio_start;
-        if (!add_u64(descriptor_len, header_len, &table_pos) ||
-            !add_u64(table_pos, seek_len, &audio_start) ||
-            !add_u64(audio_start, wav_header_len, &audio_start) || audio_start > size) {
-            fclose(f); return NULL;
-        }
-        uint64_t audio_bytes = ((uint64_t)audio_len_hi << 32) | audio_len;
-        uint64_t audio_end;
-        if (audio_bytes) {
-            uint64_t declared_end;
-            if (!add_u64(audio_start, audio_bytes, &declared_end)) { fclose(f); return NULL; }
-            audio_end = declared_end < size ? declared_end : size;
-        } else {
-            if (wav_tail_len > size - audio_start) { fclose(f); return NULL; }
-            audio_end = size - wav_tail_len;
-        }
-        if (audio_end > size || audio_end < audio_start || wav_tail_len > size - audio_end) {
-            fclose(f); return NULL;
-        }
-        if (!seek_abs(f, table_pos)) { fclose(f); return NULL; }
-        /* For the modern layout the first seek-table entry is redundant. */
-        uint64_t first_pos = audio_start;
-        uint64_t end_pos = audio_end;
-        ape_demux_t *d = calloc(1, sizeof(*d));
-        if (!d) { fclose(f); return NULL; }
-        d->f = f; d->version = version; d->compression = compression; d->flags = flags;
-        d->channels = channels; d->bps = bps; d->samplerate = rate;
-        d->blocksperframe = blocks_per_frame; d->finalframeblocks = final_blocks; d->totalframes = frames;
-        uint64_t minimum = (uint64_t)frames * 4;
-        if (!frames || frames > APE_MAX_FRAMES || minimum > seek_len || !blocks_per_frame ||
-            blocks_per_frame > APE_MAX_BLOCKS || !final_blocks || final_blocks > blocks_per_frame ||
-            channels < 1 || channels > 2 || (bps != 8 && bps != 16 && bps != 24) || !rate) {
-            ape_demux_close(d); return NULL;
-        }
-        d->frames = calloc(frames, sizeof(*d->frames));
-        if (!d->frames) { ape_demux_close(d); return NULL; }
-        uint8_t ent[4];
-        if (fread(ent, 1, 4, f) != 4) { ape_demux_close(d); return NULL; }
-        d->frames[0].pos = first_pos;
-        d->frames[0].nblocks = blocks_per_frame;
-        for (uint32_t i = 1; i < frames; i++) {
-            if (fread(ent, 1, 4, f) != 4) { ape_demux_close(d); return NULL; }
-            uint64_t pos = audio_read_u32le(ent);
-            if (pos <= d->frames[i - 1].pos) { ape_demux_close(d); return NULL; }
-            d->frames[i].pos = pos;
-            d->frames[i].nblocks = blocks_per_frame;
-            d->frames[i - 1].size = d->frames[i - 1].pos < end_pos
-                ? (pos < end_pos ? pos : end_pos) - d->frames[i - 1].pos : 0;
-            d->frames[i].skip = (uint32_t)((pos - first_pos) & 3U);
-        }
-        d->frames[frames - 1].nblocks = final_blocks;
-        uint64_t last_size = d->frames[frames - 1].pos < end_pos
-            ? end_pos - d->frames[frames - 1].pos : 0;
-        last_size -= last_size & 3U;
-        d->frames[frames - 1].size = last_size;
-        for (uint32_t i = 0; i < frames; i++) {
-            ape_frame_t *fr = &d->frames[i];
-            if (fr->pos >= end_pos) { fr->size = 0; continue; }
-            if (fr->skip > fr->pos) { ape_demux_close(d); return NULL; }
-            fr->pos -= fr->skip;
-            fr->size += fr->skip;
-            fr->size = (fr->size + 3U) & ~(uint64_t)3U;
-            uint64_t fend;
-            if (!add_u64(fr->pos, fr->size, &fend) || fend > size || fr->size > APE_MAX_FRAME_BYTES) {
-                fr->size = 0;
-            }
-        }
-        d->total_samples = (uint64_t)blocks_per_frame * (frames - 1) + final_blocks;
-        return d;
-    }
+/* Header of versions 3.80 to 3.97, from just after the version field. */
+static bool read_legacy_header(ape_demux_t *d, ape_layout_t *l) {
+    uint8_t b[26];
+    if (fread(b, 1, 26, d->f) != 26) return false;
+    d->compression = audio_read_u16le(b);
+    uint16_t flags = audio_read_u16le(b + 2);
+    d->channels = audio_read_u16le(b + 4);
+    d->samplerate = audio_read_u32le(b + 6);
+    uint32_t wav_header_len = audio_read_u32le(b + 10);
+    uint32_t wav_tail_len = audio_read_u32le(b + 14);
+    d->totalframes = audio_read_u32le(b + 18);
+    d->finalframeblocks = audio_read_u32le(b + 22);
+    d->bps = flags & APE_FORMAT_8_BIT ? 8 : flags & APE_FORMAT_24_BIT ? 24 : 16;
+    d->blocksperframe = legacy_blocks_per_frame(d->version, d->compression);
 
-    /* Legacy descriptor (file versions 3.80 through 3.97). */
-    if (fread(b, 1, 26, f) != 26) { fclose(f); return NULL; }
-    compression = audio_read_u16le(b);
-    flags = audio_read_u16le(b + 2);
-    channels = audio_read_u16le(b + 4);
-    rate = audio_read_u32le(b + 6);
-    wav_header_len = audio_read_u32le(b + 10);
-    wav_tail_len = audio_read_u32le(b + 14);
-    frames = audio_read_u32le(b + 18);
-    final_blocks = audio_read_u32le(b + 22);
-    header_len = 32;
-    if (flags & APE_FORMAT_PEAK) { if (fseek(f, 4, SEEK_CUR)) { fclose(f); return NULL; } header_len += 4; }
+    if ((flags & APE_FORMAT_PEAK) && fread(b, 1, 4, d->f) != 4) return false;
+    uint32_t entries = d->totalframes;
     if (flags & APE_FORMAT_SEEK_ELEMENTS) {
-        if (fread(b, 1, 4, f) != 4) { fclose(f); return NULL; }
-        uint32_t count = audio_read_u32le(b);
-        if (count > UINT32_MAX / 4) { fclose(f); return NULL; }
-        seek_len = count * 4;
-        header_len += 4;
-    } else {
-        if (frames > UINT32_MAX / 4) { fclose(f); return NULL; }
-        seek_len = frames * 4;
+        if (fread(b, 1, 4, d->f) != 4) return false;
+        entries = audio_read_u32le(b);
     }
-    bps = (flags & APE_FORMAT_8_BIT) ? 8 : ((flags & APE_FORMAT_24_BIT) ? 24 : 16);
-    if (version >= 3950) blocks_per_frame = 73728U * 4U;
-    else if (version >= 3900 || (version >= 3800 && compression >= 4000)) blocks_per_frame = 73728U;
-    else blocks_per_frame = 9216U;
-    if (!(flags & APE_FORMAT_CREATE_WAV)) {
-#if LONG_MAX < UINT32_MAX
-        if (wav_header_len > LONG_MAX) { fclose(f); return NULL; }
-#endif
-        if (fseek(f, (long)wav_header_len, SEEK_CUR)) { fclose(f); return NULL; }
+    if (entries > UINT32_MAX / 4) return false;
+    l->table_len = entries * 4;
+
+    long pos = ftell(d->f);
+    if (pos < 0) return false;
+    l->table_pos = (uint64_t)pos + (flags & APE_FORMAT_CREATE_WAV ? 0 : wav_header_len);
+    l->first_pos = l->table_pos + l->table_len;
+    if (d->version < 3810) l->first_pos += d->totalframes; /* bit offsets, one byte each */
+    l->end_pos = l->file_size - (wav_tail_len <= l->file_size ? wav_tail_len : l->file_size);
+    return l->first_pos < l->end_pos;
+}
+
+static bool format_supported(const ape_demux_t *d, const ape_layout_t *l) {
+    return d->totalframes && d->totalframes <= APE_MAX_FRAMES && l->table_len >= d->totalframes * 4 &&
+           d->blocksperframe && d->blocksperframe <= APE_MAX_BLOCKS &&
+           d->finalframeblocks && d->finalframeblocks <= d->blocksperframe &&
+           (d->channels == 1 || d->channels == 2) && d->samplerate &&
+           (d->bps == 8 || d->bps == 16 || d->bps == 24);
+}
+
+/* Widens a frame to whole 32-bit words, counted from the first frame. A frame
+ * that is not in the file gets size 0, and plays as silence. */
+static void align_frame(ape_frame_t *fr, const ape_layout_t *l) {
+    if (fr->pos >= l->end_pos) {
+        fr->size = 0;
+        return;
     }
-    long tab = ftell(f);
-    if (tab < 0) { fclose(f); return NULL; }
-    table_pos = (uint64_t)tab;
-    uint64_t first_pos = table_pos + seek_len;
-    if (version < 3810) first_pos += frames;
-    uint64_t end_pos = size - (wav_tail_len <= size ? wav_tail_len : size);
-    if (!frames || frames > APE_MAX_FRAMES || !final_blocks || final_blocks > blocks_per_frame ||
-        blocks_per_frame > APE_MAX_BLOCKS || channels < 1 || channels > 2 || !rate ||
-        seek_len < (uint64_t)frames * 4 || first_pos >= end_pos || !seek_abs(f, table_pos)) {
-        fclose(f); return NULL;
-    }
-    ape_demux_t *d = calloc(1, sizeof(*d));
-    if (!d) { fclose(f); return NULL; }
-    d->f = f; d->version = version; d->compression = compression; d->flags = flags;
-    d->channels = channels; d->bps = bps; d->samplerate = rate;
-    d->blocksperframe = blocks_per_frame; d->finalframeblocks = final_blocks; d->totalframes = frames;
-    d->frames = calloc(frames, sizeof(*d->frames));
-    uint8_t *table = malloc((size_t)frames * 4);
-    if (!d->frames || !table || fread(table, 4, frames, f) != frames) {
-        free(table); ape_demux_close(d); return NULL;
-    }
-    d->frames[0].pos = first_pos;
-    for (uint32_t i = 1; i < frames; i++) {
-        uint64_t pos = (uint64_t)audio_read_u32le(table + (size_t)i * 4);
-        if (pos <= d->frames[i - 1].pos) { free(table); ape_demux_close(d); return NULL; }
+    fr->pos -= fr->skip;
+    fr->size = (fr->size + fr->skip + 3U) & ~(uint64_t)3U;
+    if (fr->size > APE_MAX_FRAME_BYTES || fr->size > l->file_size - fr->pos) fr->size = 0;
+}
+
+static bool read_frame_table(ape_demux_t *d, const ape_layout_t *l) {
+    uint32_t count = d->totalframes;
+    d->frames = calloc(count, sizeof(*d->frames));
+    if (!d->frames || !seek_abs(d->f, l->table_pos)) return false;
+    for (uint32_t i = 0; i < count; i++) {
+        uint8_t entry[4];
+        if (fread(entry, 1, 4, d->f) != 4) return false;
+        /* The first entry is redundant, and wrong in some files. */
+        uint64_t pos = i ? audio_read_u32le(entry) : l->first_pos;
+        if (i && pos <= d->frames[i - 1].pos) return false;
         d->frames[i].pos = pos;
-        d->frames[i - 1].size = d->frames[i - 1].pos < end_pos
-            ? (pos < end_pos ? pos : end_pos) - d->frames[i - 1].pos : 0;
-        d->frames[i].skip = (uint32_t)((pos - first_pos) & 3U);
+        d->frames[i].skip = (uint32_t)((pos - l->first_pos) & 3U);
     }
-    free(table);
-    d->frames[frames - 1].nblocks = final_blocks;
-    uint64_t final_size = end_pos - d->frames[frames - 1].pos;
-    final_size -= final_size & 3U;
-    if (!final_size) final_size = (uint64_t)final_blocks * 8;
-    d->frames[frames - 1].size = final_size;
-    /* Word-align frame starts before applying the pre-3.81 bit table. */
-    for (uint32_t i = 0; i < frames; i++) {
+    for (uint32_t i = 0; i < count; i++) {
         ape_frame_t *fr = &d->frames[i];
-        if (fr->pos >= end_pos) { fr->size = 0; continue; }
-        if (fr->skip) {
-            if (fr->skip > fr->pos) { ape_demux_close(d); return NULL; }
-            fr->pos -= fr->skip;
-            fr->size += fr->skip;
-        }
-        fr->size = (fr->size + 3U) & ~(uint64_t)3U;
-        uint64_t fend;
-        if (fr->size > APE_MAX_FRAME_BYTES || !add_u64(fr->pos, fr->size, &fend) || fend > size)
-            fr->size = 0;
-    }
-    if (version < 3810) {
-        uint64_t bit_at = table_pos + seek_len;
-        if (!seek_abs(f, bit_at)) { ape_demux_close(d); return NULL; }
-        for (uint32_t i = 0; i < frames; i++) {
-            int bits = fgetc(f);
-            if (bits == EOF) { ape_demux_close(d); return NULL; }
-            if (i && bits) d->frames[i - 1].size += 4;
-            d->frames[i].skip = (d->frames[i].skip << 3) | (uint32_t)bits;
+        bool last = i + 1 == count;
+        uint64_t end = last || d->frames[i + 1].pos > l->end_pos ? l->end_pos : d->frames[i + 1].pos;
+        fr->size = fr->pos < end ? end - fr->pos : 0;
+        if (last) {
+            fr->size &= ~(uint64_t)3U;
+            if (!fr->size && d->version < 3980) fr->size = (uint64_t)d->finalframeblocks * 8;
         }
     }
-    for (uint32_t i = 0; i < frames; i++) {
-        ape_frame_t *fr = &d->frames[i];
-        if (version >= 3900 && fr->skip > 3) { ape_demux_close(d); return NULL; }
-        if (fr->size && fr->size < 4) {
-            ape_demux_close(d); return NULL;
-        }
+    for (uint32_t i = 0; i < count; i++) align_frame(&d->frames[i], l);
+    return true;
+}
+
+/* Before 3.81, frames start at any bit: a second table has the bit offsets. */
+static bool read_bit_offsets(ape_demux_t *d, const ape_layout_t *l) {
+    if (!seek_abs(d->f, l->table_pos + l->table_len)) return false;
+    for (uint32_t i = 0; i < d->totalframes; i++) {
+        int bits = fgetc(d->f);
+        if (bits == EOF) return false;
+        if (i && bits) d->frames[i - 1].size += 4; /* it ends inside the next word */
+        d->frames[i].skip = (d->frames[i].skip << 3) | (uint32_t)bits;
     }
-    d->total_samples = (uint64_t)blocks_per_frame * (frames - 1) + final_blocks;
+    return true;
+}
+
+static bool read_layout(ape_demux_t *d) {
+    ape_layout_t l = {0};
+    uint8_t b[6];
+    if (!file_size(d->f, &l.file_size) || l.file_size < 32 || fread(b, 1, 6, d->f) != 6 || memcmp(b, "MAC ", 4))
+        return false;
+    d->version = audio_read_u16le(b + 4);
+    if (d->version < 3800 || d->version > 3990) return false;
+    if (!(d->version >= 3980 ? read_header(d, &l) : read_legacy_header(d, &l))) return false;
+    return format_supported(d, &l) && read_frame_table(d, &l) && (d->version >= 3810 || read_bit_offsets(d, &l));
+}
+
+ape_demux_t *ape_demux_open(const char *path) {
+    ape_demux_t *d = calloc(1, sizeof(*d));
+    if (!d) return NULL;
+    d->f = fopen(path, "rb");
+    if (!d->f || !read_layout(d)) {
+        ape_demux_close(d);
+        return NULL;
+    }
+    d->total_samples = (uint64_t)d->blocksperframe * (d->totalframes - 1) + d->finalframeblocks;
     return d;
 }
 
@@ -276,7 +224,10 @@ int ape_demux_get_compression_level(const ape_demux_t *d) { return d ? d->compre
 uint64_t ape_demux_get_total_samples(const ape_demux_t *d) { return d ? d->total_samples : 0; }
 uint32_t ape_demux_get_frame_count(const ape_demux_t *d) { return d ? d->totalframes : 0; }
 uint32_t ape_demux_get_blocks_per_frame(const ape_demux_t *d) { return d ? d->blocksperframe : 0; }
-uint32_t ape_demux_get_final_frame_blocks(const ape_demux_t *d) { return d ? d->finalframeblocks : 0; }
+uint32_t ape_demux_get_frame_blocks(const ape_demux_t *d, uint32_t i) {
+    if (!d || i >= d->totalframes) return 0;
+    return i + 1 == d->totalframes ? d->finalframeblocks : d->blocksperframe;
+}
 uint32_t ape_demux_get_frame_size(const ape_demux_t *d, uint32_t i) { return d && i < d->totalframes ? (uint32_t)d->frames[i].size : 0; }
 uint32_t ape_demux_get_frame_skip(const ape_demux_t *d, uint32_t i) { return d && i < d->totalframes ? d->frames[i].skip : 0; }
 

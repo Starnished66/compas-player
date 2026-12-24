@@ -186,16 +186,9 @@ static bool ape_read_key(FILE * f, char * key, size_t cap, size_t * key_len) {
     return c != EOF;
 }
 
-/* ---- APE (Monkey's Audio): APEv2 footer tag -- no existing helper to
- * reuse, ape_demux.c only ever parses the file-start descriptor/header for
- * decoding, never anything at the file's end. Spec layout: a 32-byte
- * footer (magic "APETAGEX" + version u32LE + tag_size u32LE, which counts
- * the items plus this footer itself but never the file's actual end if a
- * legacy trailing ID3v1 tag also follows + item_count u32LE + flags u32LE
- * + 8 reserved bytes), preceded by item_count items of
- * { value_length u32LE, item_flags u32LE, null-terminated key, raw value }.
- * A walk reads one kind of item, UTF-8 text (item_flags bits 1-2 == 0) or
- * binary (bits 1-2 == 1), and skips the rest without reading them. */
+/* APEv2 footer tag walker (32-byte "APETAGEX" footer, possibly before trailing ID3v1; tag_size covers items + footer).
+ * Items are {u32LE value_len, u32LE flags, NUL-terminated key, raw value}; reads either UTF-8 text (flags bits 1-2 == 0)
+ * or binary (bits 1-2 == 1) and skips the rest. */
 static void ape_walk_items(const char * path, bool binary, metadata_text_item_fn item, void * ctx) {
     FILE * f = fopen(path, "rb");
     if (!f) return;
@@ -258,19 +251,8 @@ void read_ape_metadata(const char * path, track_metadata_t * out, bool include_b
     if (wants_picture(include_blobs)) ape_walk_items(path, true, ape_cover_item, out);
 }
 
-/* ---- DFF (DSDIFF): real-world files use two different, incompatible
- * tagging conventions depending on which tool wrote them -- many modern
- * taggers (dBpoweramp, foobar2000, ...) embed a non-standard top-level
- * "ID3 " chunk, exactly AIFF's own convention above, even though it isn't
- * part of the official Philips DSDIFF spec; the spec's own native
- * mechanism is a "DIIN" chunk containing "DIAR" (artist)/"DITI" (title)
- * sub-chunks (plain strings, no ID3-style text-encoding byte). Tries the
- * ID3 chunk first (richer -- covers title/artist/album in one read_id3v2()
- * call), falling back to DIIN/DIAR/DITI only if no "ID3 " chunk was found
- * anywhere in the file. Independent chunk walk from dsd_decoder.c's own
- * open_dff() (big-endian 64-bit chunk sizes, unlike AIFF's 32-bit) --
- * that one stops once channels/sample_rate/data are all found, which
- * happens before any trailing "ID3 "/"DIIN" chunk would be reached. */
+/* DSDIFF (DFF) metadata walker using 64-bit big-endian chunk sizes (separate from dsd_decoder.c, which stops before
+ * trailing tags). Prefers non-standard top-level "ID3 " chunks for full tags, falling back to spec-native DIIN/DIAR/DITI. */
 static bool dff_read_chunk_header(FILE * f, char id_out[5], uint64_t * size_out) {
     uint8_t header[12];
     if (fread(header, 1, sizeof(header), f) != sizeof(header)) return false;

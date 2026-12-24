@@ -6,34 +6,16 @@
 #include "lvgl/lvgl.h"
 #include "../../assets/assets.h"
 #include "../../application/gui.h"
+#include "../../shell/gui_navigation.h"
+#include "../../library/library_search.h"
+#include "../../plugins/gui_plugins.h"
+#include "../../../plugins/manager/plugin_manager.h"
 #include "../../widgets/builders/screen_builders.h"
 #include "../../appearance/gui_theme.h"
 #include "fallback_font.h"
 #include <ctype.h>
 
-extern lv_style_t style_theme_screen_bg;
-extern lv_style_t style_theme_text_primary;
-extern lv_style_t style_theme_text_secondary;
-extern lv_style_t style_theme_row;
-extern lv_style_t style_theme_text_muted;
-extern lv_style_t style_theme_list_padding;
-extern lv_style_t style_button_pressed;
-
-extern void nav_remove_stack_slot(int depth);
-extern void enable_gesture_bubble_recursive(lv_obj_t * parent);
-extern void search_textarea_value_changed_cb(lv_event_t * e);
-extern void search_textarea_clicked_cb(lv_event_t * e);
-extern void search_keypad_dismissed(void);
-extern void nav_push(lv_obj_t * screen);
-extern void nav_pop(void);
-extern void nav_reset_to_home(void);
-extern void finalize_screen_navigation(lv_obj_t * screen);
-extern void generic_back_cb(lv_event_t * e);
-extern void plugin_manager_text_input_cancelled(void);
-
 /* gui_font_role_t defined in gui_theme.h */
-
-extern void plugin_text_entry_done_cb(const char * text, void * user_data);
 
 static lv_obj_t * text_entry_screen;
 static gui_popup_t text_entry_discard_popup;
@@ -140,16 +122,9 @@ static int text_entry_pending_key = -1;
 static int text_entry_pending_tap_index = 0;
 static lv_timer_t * text_entry_multitap_timer;
 
-/* The 10 T9 pad digit-slot keys, indexed by digit 0-9 -- kept so
- * text_entry_refresh_keys() can update their images/visibility in place
- * when the mode/shift/numeric-lock state changes, without rebuilding the
- * screen. Index 0 is special: it shares its screen position with Shift
- * (see text_entry_key0_click_cb's own comment). The numeric-lock decimal
- * and minus keys and the three mode-jump buttons (123/ABC/sym) each need
- * their own visibility toggled independently of the digit-slot keys, so
- * they get their own named pointers rather than living in this array; the
- * arrows, Space and the numeric-only blank tile are named because the
- * numeric layout moves or hides them. */
+/* T9 digit keys (0-9; index 0 shares its slot with Shift) and auxiliary keys
+ * kept as handles so text_entry_refresh_keys() updates visibility and layout
+ * in place across mode, shift, and numeric-lock changes. */
 static lv_obj_t * text_entry_key_img[10];
 static lv_obj_t * text_entry_dotneg_key;
 static lv_obj_t * text_entry_neg_key;
@@ -224,18 +199,9 @@ static void text_entry_multitap_timeout_cb(lv_timer_t * timer) {
     text_entry_finalize_pending();
 }
 
-/* Every character (or character group) a given digit-slot key currently
- * produces, as a NUL-terminated string -- length 1 means "just insert this
- * one character, no cycling" (NUM mode, or ABC mode's key 0/1, or a
- * genuinely single-symbol group); length > 1 is what the multi-tap cycle in
- * text_entry_key_click_cb() steps through. key_index 10 is the
- * numeric-lock-only decimal key, meaningful only when text_entry_numeric_only
- * is set (its caller already knows not to ask otherwise). out must be at
- * least 8 bytes -- the longest real group (TEXT_ENTRY_SYMBOL_GROUPS' 4-char
- * entries) plus the NUL. uppercase is passed in explicitly (rather than read
- * live off text_entry_is_uppercase()) so text_entry_handle_digit_key() can
- * pin a multi-tap cycle's case to whatever it was on that cycle's first tap
- * -- see text_entry_pending_shift's own comment. */
+/* Returns the NUL-terminated character group for key_index (10 = numeric-only
+ * decimal); length > 1 cycles on multi-tap. out needs >= 8 bytes; uppercase is
+ * passed in so multi-tap cycles keep the first tap's case. */
 static void text_entry_key_chars_ex(int key_index, char * out, size_t out_size, bool uppercase) {
     if (key_index == 10) {
         snprintf(out, out_size, ".");
@@ -347,25 +313,9 @@ static void text_entry_refresh_keys(void) {
     lv_obj_set_flag(text_entry_blank_key, LV_OBJ_FLAG_HIDDEN, !numeric);
 }
 
-/* Shared by every cycling key (the 9 digit-slot keys, the key-0/digit-0
- * slot when it isn't acting as Shift, and the numeric-lock "./-" key) --
- * pulled out of the click handler so text_entry_key0_click_cb below can
- * reuse it without duplicating the multi-tap bookkeeping. A tap on a key
- * whose current character group has more than one character, repeated on
- * the SAME key before text_entry_multitap_timer elapses, cycles to the next
- * character in that group instead of inserting a new one (classic phone-
- * keypad multi-tap: key 2 pressed twice quickly types "b", not "aa"). Any
- * other case (a new key, a single-character group, or the timer having
- * already elapsed) just inserts the group's first character fresh.
- *
- * Case is decided once, on the FIRST tap of a fresh cycle (same_key_pending
- * false), and then pinned in text_entry_pending_shift for any further taps
- * that just cycle through candidates for that SAME letter -- see that
- * variable's own comment. That first tap is also where a one-shot Shift
- * (text_entry_shift, as opposed to the persistent text_entry_caps_lock) gets
- * consumed: it already did its job baking uppercase into chars[] above, so
- * it's cleared right after, letting the very next DIFFERENT key fall back to
- * whatever text_entry_caps_lock alone says. */
+/* Shared multi-tap handler for digit keys, key 0, and numeric "./-". Repeated
+ * taps before the timer expires cycle within the group using the first tap's
+ * pinned case; one-shot Shift is consumed on the first tap of a fresh cycle. */
 static void text_entry_handle_digit_key(int key_index) {
     bool same_key_pending = (text_entry_pending_key == key_index);
     bool uppercase = same_key_pending ? text_entry_pending_shift : text_entry_is_uppercase();
@@ -590,16 +540,9 @@ static lv_obj_t * text_entry_make_tile(lv_obj_t * pad, int col, int row, int32_t
 #define QWERTY_FUNC(w) (QWERTY_CHAR(w) | LV_BUTTONMATRIX_CTRL_CUSTOM_1)
 #define QWERTY_BACKSPACE(w) (LV_BUTTONMATRIX_CTRL_CUSTOM_1 | (w))
 #define QWERTY_CHECKED(w) (QWERTY_FUNC(w) | LV_BUTTONMATRIX_CTRL_CHECKED)
-/* One grid for every page: a character key is 2 units, Shift/Backspace 3,
- * and every row of a page adds up to twice the page's column count (20 for
- * the 10-column pages, 22 for the 11-column ones, 24 for Cyrillic). A row
- * with fewer keys gives the spare unit at each edge to its edge key (3 units)
- * so keys keep the same width and column positions on every page instead of
- * being stretched to fill the row, with no dead gap. Row 4 is the same
- * shape on every page: first mode key 3 units, second mode key 2, arrows 2,
- * Space 7, Enter 4; on V1's Cyrillic page "abc" borrows one unit from Space.
- * The second key
- * is drawn checked on the accents page, where it names the current page. */
+/* Uniform QWERTY width grid: chars are 2 units, Shift/Backspace 3, row totals
+ * 2x column count (20/22/24); short rows give spare edge units to edge keys
+ * to preserve alignment. Row 4 is 3/2/2/7/2/4 (3/3/2/6/2/4 on V1 Cyrillic). */
 #define QWERTY_ROW4_CTRL(other_key) QWERTY_FUNC(3), other_key, QWERTY_FUNC(2), QWERTY_FUNC(7), QWERTY_FUNC(2), QWERTY_CHECKED(4)
 #define QWERTY_ROW4_CTRL_CYRILLIC QWERTY_FUNC(3), QWERTY_FUNC(3), QWERTY_FUNC(2), QWERTY_FUNC(6), QWERTY_FUNC(2), QWERTY_CHECKED(4)
 #define QWERTY_ROW4(mode_key, other_key) mode_key, other_key, QWERTY_KEY_LEFT, QWERTY_KEY_SPACE, QWERTY_KEY_RIGHT, QWERTY_KEY_ENTER
@@ -1302,24 +1245,9 @@ static lv_obj_t * build_qwerty_keyboard(lv_obj_t * parent) {
     return kb;
 }
 
-/* T9 keypad: 5 columns x 4 rows. Row 0: Mode:123 / 1 / 2-ABC / 3-DEF / Del.
- * Row 1: Mode:ABC / 4-GHI / 5-JKL / 6-MNO / 0-or-Shift. Row 2: Mode:sym / 7-PQRS /
- * 8-TUV / 9-WXYZ / Enter (spans rows 2-3). Row 3: Left / Right / Space (spans
- * cols 2-3) / Enter continues. Numeric-only fields hide the three mode buttons
- * and show a decimal key (same cell as Mode:123) and a minus key (same cell as
- * Mode:ABC) -- see text_entry_refresh_keys().
- *
- * Every key is built as a child of one `t9_pad` container, and that and the
- * QWERTY keyboard (see build_qwerty_keyboard()) are children of one `group`
- * container (a plain full-screen-sized, invisible object at (0,0)) rather
- * than directly on `parent`, so the whole keypad can be reparented in one
- * lv_obj_set_parent(group, ...) call -- see t9_keypad_attach()/
- * t9_keypad_release() -- instead of moving each key individually. Every
- * screen this ever attaches to is the same full-screen size, so
- * TEXT_ENTRY_GRID_X/Y's absolute-pixel positioning (already fixed
- * relative to `group`'s own (0,0) origin, which `t9_pad` shares) lands
- * identically regardless of which screen currently owns it. Only one of the
- * two layouts is visible at a time, see text_entry_select_layout(). */
+/* Full-screen invisible containers let t9_keypad_attach()/_release() reparent
+ * both T9 (5x4 grid) and QWERTY layouts in one lv_obj_set_parent() call while
+ * preserving absolute key coordinates; only one layout is visible at a time. */
 static lv_obj_t * text_entry_make_container(lv_obj_t * parent) {
     lv_obj_t * obj = lv_obj_create(parent);
     lv_obj_set_size(obj, lv_pct(100), lv_pct(100));

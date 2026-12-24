@@ -40,16 +40,8 @@
 #include "src/draw/lv_draw_buf.h"
 #include "src/draw/snapshot/lv_snapshot.h"
 
-extern void on_file_browser_selected(char ** new_playlist, int count, int selected_index);
-typedef struct file_browser_index file_browser_index_t;
-extern void on_file_browser_index_selected(file_browser_index_t *index, unsigned playable_count,
-                                           unsigned selected_playable);
-extern void open_queue_screen(void);
-extern void nav_remove_stack_slot(int depth);
-extern void library_load_from_cache_only(void);
-extern void remote_control_finish_collection(bool success, const char *error);
-void refresh_artist_albums_now_playing_indicator(void);
 #include "../../application/gui.h"
+#include "../../../core/persistence/settings.h"
 #include "../../appearance/gui_theme.h"
 #include "../../shell/gui_notifications.h"
 #include "../../settings/gui_settings.h"
@@ -73,7 +65,6 @@ void refresh_artist_albums_now_playing_indicator(void);
 #include "../../../library/artwork/coordinator/artwork_coordinator.h"
 #include "../../../hardware/device/device_config.h"
 #include "../../../core/themes/ui_customization.h"
-#include "../../../core/persistence/settings.h"
 #include "../../../audio/engine/audio.h"
 #include "../../../audio/probe/track_probe.h"
 #include "../../../core/process/subprocess.h"
@@ -102,14 +93,13 @@ void refresh_artist_albums_now_playing_indicator(void);
 /* STATUS_BAR_CLEARANCE is provided by screen_builders.h. */
 #define EXTERNAL_COVER_MAX_BYTES (4U * 1024U * 1024U)
 
-
 static metadata_db_album_sort_t configured_album_order(int mode, bool reverse, int maximum) {
     if (mode < 0 || mode > maximum) mode = 0;
     return (metadata_db_album_sort_t)(mode | (reverse ? METADATA_DB_ALBUM_SORT_REVERSE : 0));
 }
 
 /* Scalar settings snapshots also identify asynchronous work and stale results. */
-static metadata_db_album_sort_t requested_album_sort(void) {
+metadata_db_album_sort_t requested_album_sort(void) {
     return configured_album_order(current_settings.album_sort_mode, current_settings.album_sort_reverse,
                                   METADATA_DB_ALBUM_SORT_ALBUM_ARTIST_YEAR);
 }
@@ -142,131 +132,10 @@ metadata_db_album_sort_t gui_library_group_album_sort(metadata_db_group_kind_t k
     return effective_group_album_sort(kind);
 }
 
-pthread_mutex_t now_playing_lookup_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t now_playing_lookup_cond = PTHREAD_COND_INITIALIZER;
-static pthread_once_t now_playing_lookup_once = PTHREAD_ONCE_INIT;
-static now_playing_lookup_request_t now_playing_lookup_request;
-static now_playing_lookup_result_t now_playing_lookup_result;
-now_playing_lookup_result_t now_playing_lookup_applied_result;
-static uint64_t now_playing_lookup_generation;
-static uint64_t now_playing_lookup_lifetime;
-static bool now_playing_lookup_pending;
-static bool now_playing_lookup_result_ready;
-static bool now_playing_lookup_result_valid;
-bool now_playing_lookup_applied_valid;
-static bool now_playing_lookup_worker_started;
-static bool library_ui_live;
-
-static void apply_now_playing_indicator_result(const now_playing_lookup_result_t * result);
-
-static void * now_playing_lookup_worker(void * unused) {
-    (void) unused;
-    for (;;) {
-        now_playing_lookup_request_t request;
-        pthread_mutex_lock(&now_playing_lookup_mutex);
-        while (!now_playing_lookup_pending)
-            pthread_cond_wait(&now_playing_lookup_cond, &now_playing_lookup_mutex);
-        request = now_playing_lookup_request;
-        now_playing_lookup_pending = false;
-        pthread_mutex_unlock(&now_playing_lookup_mutex);
-
-        now_playing_lookup_result_t result = { .request = request,
-            .artist_row = -1, .album_row = -1, .album_sorted_row = -1,
-            .album_artist_row = -1, .all_songs_row = -1,
-            .recently_added_row = -1, .artist_albums_row = -1,
-            .effective_album_sort = METADATA_DB_ALBUM_SORT_NAME };
-        int32_t revision_before = metadata_db_get_generation();
-        result.request.library_revision = revision_before;
-        song_row_t song;
-        if (request.path[0] && metadata_db_get_song_by_path(request.path, &song)) {
-            int64_t value = 0;
-            if (metadata_db_try_artist_row(song.tags.artist, &value) && value >= 0 && value <= INT_MAX)
-                result.artist_row = (int) value;
-            value = metadata_db_get_group_offset(METADATA_DB_GROUP_ALBUM,
-                                                  song.tags.album, song.tags.album_artist);
-            if (value >= 0 && value <= INT_MAX) {
-                result.album_row = (int) value;
-                result.effective_album_sort = metadata_db_album_sort_available(request.album_sort)
-                    ? request.album_sort : (metadata_db_album_sort_t)(request.album_sort & METADATA_DB_ALBUM_SORT_REVERSE);
-                result.album_sorted_row = metadata_db_album_canonical_to_sorted(
-                    result.effective_album_sort, result.album_row);
-            }
-            value = metadata_db_get_group_offset(METADATA_DB_GROUP_ALBUM_ARTIST,
-                                                  song.tags.album_artist, NULL);
-            if (value >= 0 && value <= INT_MAX) result.album_artist_row = (int) value;
-            value = metadata_db_get_song_title_offset(request.path);
-            if (value >= 0 && value <= INT_MAX) result.all_songs_row = (int) value;
-            value = metadata_db_get_song_recency_offset(request.path);
-            if (value >= 0 && value <= INT_MAX) result.recently_added_row = (int) value;
-            if (request.artist_albums_name[0]) {
-                value = metadata_db_get_album_for_group_sorted_offset(request.artist_albums_kind,
-                                                                       request.artist_albums_name,
-                                                                       request.artist_albums_sort,
-                                                                       song.tags.album,
-                                                                       song.tags.album_artist);
-                if (value >= 0 && value < INT_MAX) result.artist_albums_row = (int) value + 1;
-            }
-        }
-        result.library_revision = metadata_db_get_generation();
-        bool revision_consistent = revision_before == result.library_revision;
-
-        pthread_mutex_lock(&now_playing_lookup_mutex);
-        if (request.generation == now_playing_lookup_generation &&
-            request.lifetime == now_playing_lookup_lifetime) {
-            now_playing_lookup_result = result;
-            now_playing_lookup_result_ready = true;
-            now_playing_lookup_result_valid = revision_consistent;
-        }
-        pthread_mutex_unlock(&now_playing_lookup_mutex);
-        ui_wake_notify();
-    }
-    return NULL;
-}
-
-static void start_now_playing_lookup_worker(void) {
-    pthread_t thread;
-    if (pthread_create(&thread, NULL, now_playing_lookup_worker, NULL) == 0) {
-        pthread_detach(thread);
-        now_playing_lookup_worker_started = true;
-    }
-}
-
-void request_now_playing_indicator_lookup(void) {
-    pthread_once(&now_playing_lookup_once, start_now_playing_lookup_worker);
-    int32_t revision = -1;
-    (void) metadata_db_try_get_generation(&revision);
-    pthread_mutex_lock(&now_playing_lookup_mutex);
-    now_playing_lookup_generation++;
-    now_playing_lookup_request.generation = now_playing_lookup_generation;
-    now_playing_lookup_request.lifetime = now_playing_lookup_lifetime;
-    snprintf(now_playing_lookup_request.path, sizeof(now_playing_lookup_request.path), "%s", now_playing_path);
-    now_playing_lookup_request.album_sort = requested_album_sort();
-    now_playing_lookup_request.library_revision = revision;
-    metadata_db_group_kind_t artist_albums_kind;
-    artist_albums_snapshot(&artist_albums_kind, now_playing_lookup_request.artist_albums_name,
-                           sizeof(now_playing_lookup_request.artist_albums_name), NULL);
-    now_playing_lookup_request.artist_albums_kind = artist_albums_kind;
-    now_playing_lookup_request.artist_albums_sort = requested_group_album_sort(artist_albums_kind);
-    now_playing_lookup_pending = now_playing_lookup_worker_started;
-    now_playing_lookup_result_ready = false;
-    now_playing_lookup_result_valid = false;
-    pthread_cond_signal(&now_playing_lookup_cond);
-    pthread_mutex_unlock(&now_playing_lookup_mutex);
-}
-static void music_files_tile_cb(lv_event_t * e);
-
 /* Screen pointers owned by this module */
 static lv_obj_t * global_search_screen;
 static lv_obj_t * global_search_list;
 static lv_obj_t * music_screen = NULL;
-static lv_obj_t * files_screen = NULL;
-static lv_obj_t * files_search_list = NULL;
-static file_browser_t * music_files_browser = NULL;
-static lv_obj_t * files_title_label = NULL;
-static lv_obj_t * files_options_btn = NULL;
-static lv_obj_t * files_sort_btn = NULL;
-static gui_popup_t files_menu_popup;
-static bool files_search_registered; /* the Search binding outlives the screen; trust it only once re-registered */
 
 lv_obj_t * all_songs_screen = NULL;
 lv_obj_t * all_songs_list = NULL;
@@ -300,294 +169,15 @@ lv_obj_t * cue_tracks_screen = NULL;
 lv_obj_t * cue_tracks_list = NULL;
 lv_obj_t * cue_tracks_title_label = NULL;
 
-/* Externs to player/queue and global state */
-extern player_settings_t current_settings;
-extern void nav_push(lv_obj_t * screen);
-extern void nav_pop(void);
-extern void nav_reset_to_home(void);
-extern void finalize_screen_navigation(lv_obj_t * screen);
-extern void on_file_selected(char ** new_playlist, int count, int selected_index);
-extern const char * playlist_path_at(int index);
-extern void enable_gesture_bubble_recursive(lv_obj_t * obj);
-extern void register_static_snapshot(int index, lv_obj_t * screen);
-extern void unregister_static_snapshot(lv_obj_t * screen);
-
-static void file_browser_long_press(const char * path, bool is_dir) {
-    if (!is_dir) {
-        if (!path || strlen(path) >= GUI_PLAYLIST_TARGET_SONG_PATH_CAPACITY) {
-            show_error_toast(TR("File path is too long"));
-            return;
-        }
-        open_song_context_menu(path);
-        return;
-    }
-    /* Match the folder menu's bounded path. */
-    char menu_path[PATH_MAX];
-    snprintf(menu_path, sizeof(menu_path), "%s", path);
-    gui_folder_actions_open_menu(menu_path);
-}
-
-enum files_menu_action {
-    FILES_MENU_ADD_TO_PLAYLIST,
-    FILES_MENU_SELECT_ALL,
-    FILES_MENU_DONE,
-    FILES_MENU_CANCEL,
-};
-
-static void files_update_title(void) {
-    if (!files_title_label) return;
-    if (!music_files_browser || !file_browser_is_selecting(music_files_browser)) {
-        lv_label_set_text(files_title_label, TR("Files"));
-    } else {
-        int count = (int)file_browser_selected_count(music_files_browser);
-        lv_label_set_text_fmt(files_title_label, TR_N("%d selected", "%d selected", count), count);
-    }
-    screen_title_fit(files_title_label);
-}
-
-static void files_selection_changed_cb(file_browser_t * fb) {
-    (void)fb;
-    if (!music_files_browser || !file_browser_is_selecting(music_files_browser))
-        gui_popup_hide(&files_menu_popup);
-    files_update_title();
-}
-
-static void files_start_selection(void) {
-    if (!music_files_browser || file_browser_at_storage_list(music_files_browser)) return;
-    file_browser_set_selecting(music_files_browser, true);
-    if (!file_browser_is_selecting(music_files_browser))
-        show_info_toast(TR("No playable files here"));
-}
-
-static void files_menu_backdrop_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    gui_popup_hide(&files_menu_popup);
-}
-
-static void files_menu_row_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    enum files_menu_action action = (enum files_menu_action)(intptr_t)lv_event_get_user_data(e);
-    gui_popup_hide(&files_menu_popup);
-    if (!music_files_browser) return;
-    switch (action) {
-        case FILES_MENU_ADD_TO_PLAYLIST: {
-            char ** paths = NULL;
-            int count = 0;
-            if (!file_browser_selected_paths(music_files_browser, &paths, &count)) return;
-            gui_playlists_open_for_paths((const char *const *)paths, count);
-            gui_playlist_paths_free(paths, count);
-            /* The selection stays for another try when the picker did not open. */
-            if (!gui_navigation_is_top(files_screen)) file_browser_set_selecting(music_files_browser, false);
-            break;
-        }
-        case FILES_MENU_SELECT_ALL:
-            file_browser_select_all(music_files_browser);
-            break;
-        case FILES_MENU_DONE:
-            file_browser_set_selecting(music_files_browser, false);
-            break;
-        case FILES_MENU_CANCEL:
-            break;
-    }
-}
-
-static void files_open_selection_menu(void) {
-    menu_popup_row_t rows[4];
-    int count = 0;
-    bool has_selected = file_browser_selected_count(music_files_browser) > 0;
-    if (has_selected) {
-        rows[count++] = (menu_popup_row_t){
-            .label = TR("Add to playlist"),
-            .cb = files_menu_row_cb,
-            .user_data = (void *)(intptr_t)FILES_MENU_ADD_TO_PLAYLIST,
-        };
-    }
-    rows[count++] = (menu_popup_row_t){
-        .label = TR("Select all"),
-        .cb = files_menu_row_cb,
-        .user_data = (void *)(intptr_t)FILES_MENU_SELECT_ALL,
-        .group_start = has_selected,
-    };
-    rows[count++] = (menu_popup_row_t){
-        .label = TR("Done"),
-        .cb = files_menu_row_cb,
-        .user_data = (void *)(intptr_t)FILES_MENU_DONE,
-    };
-    rows[count++] = (menu_popup_row_t){
-        .label = TR("Cancel"),
-        .cb = files_menu_row_cb,
-        .user_data = (void *)(intptr_t)FILES_MENU_CANCEL,
-        .cancel = true,
-        .group_start = true,
-    };
-    gui_popup_teardown(&files_menu_popup);
-    files_menu_popup.popup = build_menu_popup(rows, count, files_menu_backdrop_cb,
-                                              &files_menu_popup.backdrop);
-    gui_popup_show(&files_menu_popup);
-}
-
-static const char * files_home_subdir(void) {
-    return current_settings.files_root;
-}
-
-bool gui_library_valid_folder(const char * relative, char * valid) {
-    if (!settings_validate_subfolder(relative, valid, SETTINGS_SUBFOLDER_MAX)) return false;
-    if (valid[0]) {
-        char path[PATH_MAX];
-        struct stat st;
-        if (snprintf(path, sizeof(path), "%s/%s", MUSIC_ROOT_DIR, valid) >= (int) sizeof(path) ||
-            stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
-    }
-    return true;
-}
-
-bool gui_library_set_files_root(const char * relative) {
-    char valid[SETTINGS_SUBFOLDER_MAX];
-    if (!gui_library_valid_folder(relative, valid)) return false;
-    memcpy(current_settings.files_root, valid, sizeof(current_settings.files_root));
-    settings_save_async(&current_settings);
-    file_browser_home_changed();
-    return true;
-}
-
-/* The Files browser's current folder relative to the SD root ("" at the root),
- * or NULL outside the card. */
-static const char * files_current_relative(void) {
-    if (!music_files_browser) return NULL;
-    const char * current = file_browser_current_dir(music_files_browser);
-    if (!file_op_path_in_root(current, MUSIC_ROOT_DIR)) return NULL;
-    const char * relative = current + strlen(MUSIC_ROOT_DIR);
-    return *relative == '/' ? relative + 1 : relative;
-}
-
-/* Makes the current folder the top of the Files browser. */
-static void files_set_root(void) {
-    const char * relative = files_current_relative();
-    if (relative && !gui_library_set_files_root(relative)) show_error_toast(TR("Cannot use this folder"));
-}
-
-/* Updates the music database for the current folder only. */
-static void files_update_folder(void) {
-    const char * relative = files_current_relative();
-    if (!relative) return;
-    if (!gui_library_folder_updatable(relative)) show_error_toast(TR("Cannot use this folder"));
-    else if (!start_library_update_folder(relative)) show_info_toast(TR("Library is busy"));
-}
-
-static void files_current_folder_options_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED || !music_files_browser ||
-        file_browser_at_storage_list(music_files_browser)) return;
-    if (file_browser_is_selecting(music_files_browser)) {
-        files_open_selection_menu();
-        return;
-    }
-    const char * current = file_browser_current_dir(music_files_browser);
-    const bool under_sd = file_op_path_in_root(current, MUSIC_ROOT_DIR);
-    const bool is_home = strcmp(current, file_browser_home_dir(music_files_browser)) == 0;
-    const char * relative = files_current_relative();
-    gui_folder_actions_open_menu_with_hooks(current, files_start_selection,
-                                            under_sd && !is_home ? files_set_root : NULL,
-                                            relative && gui_library_folder_updatable(relative) ? files_update_folder : NULL);
-}
-
-static void files_screen_unloaded_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) == LV_EVENT_SCREEN_UNLOADED)
-        gui_popup_hide(&files_menu_popup);
-}
-
-static void files_screen_delete_cb(lv_event_t * e) {
-    if (lv_event_get_target(e) != files_screen) return;
-    music_files_browser = NULL;
-    files_title_label = NULL;
-    files_options_btn = NULL;
-    files_sort_btn = NULL;
-    files_search_registered = false;
-}
-
-static void files_header_back_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if (search_close_if_active_for_screen(files_screen)) return;
-    if (!file_browser_go_up_for_screen(files_screen)) nav_pop();
-}
-
-/* Shared entry point into the Add to Playlist picker -- the player's own
- * "..." menu (more_menu_add_to_playlist_cb() below) and the song long-press
- * context menu (song_context_menu_add_to_playlist_cb(), defined with the
- * rest of that popup further down) both reach this screen for whatever
- * song path they have, not necessarily the currently-playing one. */
-void open_add_to_playlist_for(const char * path) {
-    gui_playlists_open_for_song(path);
-}
-
-void on_cue_file_selected(const char * cue_path);
-
-/* Sorting and folder options mean nothing on the list of storages: they
- * hide, Search moves to the right edge and the title takes the room. */
-static void files_storage_list_cb(bool showing) {
-    if (showing) gui_popup_hide(&files_menu_popup);
-    lv_obj_t * buttons[] = { files_options_btn, files_sort_btn };
-    for (size_t i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++) {
-        if (!buttons[i]) continue;
-        if (showing) lv_obj_add_flag(buttons[i], LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_remove_flag(buttons[i], LV_OBJ_FLAG_HIDDEN);
-    }
-    lv_obj_t * search = files_search_registered ? library_search_button(SEARCH_BINDING_FILES) : NULL;
-    if (!search || !files_title_label || !files_sort_btn) return; /* register_search applies it once built */
-    lv_obj_align(search, LV_ALIGN_TOP_RIGHT, showing ? 0 : -HEADER_BUTTON_WIDTH,
-                 STATUS_BAR_CLEARANCE + (TITLE_ROW_HEIGHT - HEADER_BUTTON_WIDTH) / 2);
-    reserve_title_width_before(files_title_label, showing ? search : files_sort_btn);
-}
-
-static bool files_options_wanted(void) {
-    return !music_files_browser || !file_browser_at_storage_list(music_files_browser);
-}
-
-static void files_sort_cb(lv_event_t * e) {
-    (void)e;
-    gui_settings_open_sorting(GUI_LIBRARY_SORT_FILES);
-}
-
-static lv_obj_t * build_files_screen(void) {
-    lv_obj_t * scr = lv_obj_create(NULL);
-    lv_obj_add_style(scr, &style_theme_screen_bg, 0);
-    lv_obj_add_event_cb(scr, files_screen_delete_cb, LV_EVENT_DELETE, NULL);
-    lv_obj_add_event_cb(scr, files_screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);
-    lv_obj_add_event_cb(scr, gui_folder_actions_menu_screen_unloaded_cb,
-                        LV_EVENT_SCREEN_UNLOADED, NULL);
-
-    files_title_label = build_screen_header(scr, TR("Files"), files_header_back_cb, NULL, NULL);
-    files_options_btn = build_top_right_icon_button(scr, asset_path("navigation/more.png"),
-                                                    files_current_folder_options_cb);
-    lv_obj_t * sort = build_top_right_icon_button(scr, asset_path("breeze_rows/library_sorting.png"), files_sort_cb);
-    files_sort_btn = sort;
-    lv_obj_align(sort, LV_ALIGN_TOP_RIGHT, -2 * HEADER_BUTTON_WIDTH,
-                 STATUS_BAR_CLEARANCE + (TITLE_ROW_HEIGHT - HEADER_BUTTON_WIDTH) / 2);
-    reserve_title_width_before(files_title_label, sort);
-
-
-    file_browser_set_sort_reverse(current_settings.file_sort_reverse);
-    file_browser_set_sort_mode((file_browser_sort_mode_t) current_settings.file_sort_mode);
-    const file_browser_options_t options = {
-        .on_select = on_file_browser_selected,
-        .on_cue_select = on_cue_file_selected,
-        .on_index_select = on_file_browser_index_selected,
-        .on_selection = files_selection_changed_cb,
-        .on_long_press = file_browser_long_press,
-        .select_songs_only = true,
-        .storage_roots = true,
-        .on_storage_list = files_storage_list_cb,
-        .home_subdir = files_home_subdir,
-    };
-    music_files_browser = file_browser_create(scr, MUSIC_ROOT_DIR, &options);
-
-    finalize_screen_navigation(scr);
-    return scr;
-}
-
 /* One song within a group_songs_screen listing (Artist/Album Artist's
  * albums, one album, Favorites, Most Played, a user .m3u playlist) -- an
  * owned path and display title resolved via targeted database query. */
 /* group_song_entry_t defined in gui_library.h */
+
+/* Opens the Add to Playlist picker for any song. */
+void open_add_to_playlist_for(const char * path) {
+    gui_playlists_open_for_song(path);
+}
 
 void free_group_song_entries(group_song_entry_t * entries, int count) {
     if (!entries) return;
@@ -618,7 +208,6 @@ bool copy_group_song_entries(group_song_entry_t ** out, const group_song_entry_t
     *out = copy;
     return true;
 }
-
 
 /* Paged All Songs -- see build_all_songs_screen()'s own comment. offset is
  * a position in the DB's own title-sorted order (metadata_db_get_songs_
@@ -855,10 +444,7 @@ void register_search(search_binding_id_t id, lv_obj_t *screen, lv_obj_t *list,
     config.db_kind = db_kind;
     config.restore_fetch_page = restore_fetch_page;
     if (id == SEARCH_BINDING_FILES) {
-        config.files_title = files_title_label;
-        config.files_options = files_options_btn;
-        config.files_options_wanted = files_options_wanted;
-        config.inset_search_beside_options = true;
+        gui_library_files_configure_search(&config);
     } else if (id == SEARCH_BINDING_GROUP_SONGS) {
         config.restore_thumbnail_list = group_songs_list;
         config.group_item = group_songs_search_item;
@@ -884,9 +470,7 @@ void gui_library_apply_sorting(gui_library_sort_scope_t scope) {
         lv_obj_t *strip = library_az_index_strip_for_screen(all_songs_screen);
         if (strip) library_az_index_set_strip_visible(strip, false);
     } else if (scope == GUI_LIBRARY_SORT_FILES) {
-        if (library_search_is_active(SEARCH_BINDING_FILES)) search_close_if_active_for_screen(files_screen);
-        file_browser_set_sort_reverse(current_settings.file_sort_reverse);
-        file_browser_set_sort_mode((file_browser_sort_mode_t) current_settings.file_sort_mode);
+        gui_library_files_apply_sorting();
     } else if (scope == GUI_LIBRARY_SORT_ALBUMS && albums_list) {
         if (library_search_is_active(SEARCH_BINDING_ALBUMS)) search_close_if_active_for_screen(albums_screen);
         albums_rating_rearm();
@@ -907,165 +491,8 @@ void gui_library_apply_sorting(gui_library_sort_scope_t scope) {
     gui_navigation_invalidate_theme_snapshots();
 }
 
-
-
-/* Files' search (SEARCH_BINDING_FILES) is the one binding with no per-
- * screen row-click callback of its own to add a search_remap_index() line
- * to (see the other four's own callbacks) -- it plays the tapped result
- * directly, building its own playlist fresh in exactly the order currently
- * displayed (the filtered subset if one's active, matching
- * all_songs_row_click_cb's own "build in display order, pass display_index
- * straight through" shape), so display_index never needs remapping here. */
-static void files_search_row_click_cb(int display_index) {
-    if (library_rescan_active) return;
-    gui_player_seed_selection_song(NULL, NULL);
-    int all_songs_display_index = library_search_showing_results(SEARCH_BINDING_FILES)
-        ? search_remap_index(SEARCH_BINDING_FILES, display_index) : display_index;
-    set_player_source_all_songs(all_songs_display_index);
-    on_file_selected_lazy_all_songs(all_songs_display_index);
-}
-
-/* Called from apply_track_metadata_to_ui() right after now_playing_path is
- * updated -- the single dispatch point that pushes it out to every now-
- * playing-aware list. Resolves the playing path's own tags via a single DB
- * lookup (metadata_db_get_song_by_path()), then each of Artists/Albums/
- * Album Artist/All Songs gets its own display offset via metadata_db_get_
- * group_offset()/metadata_db_get_song_title_offset() -- Artists/Albums/
- * Album Artist match by name (a whole group's songs share one row, so the
- * indicator lights up whichever artist/album/album-artist the CURRENT
- * TRACK belongs to, not just an exact-song match); All Songs matches by
- * exact song identity. Skips (rather than asserts on) any list that's
- * NULL -- Artists/Albums/Album Artist/All Songs are all built once at
- * startup so in practice this only ever matters before gui_init() finishes
- * building them, but there's no reason to depend on call-order here when a
- * simple guard covers it. */
-/* The list row that shows the playing item: its row among search results
- * while searching (-1 if not among them), otherwise row plus the rows
- * above the items (none in the lists today). */
-static int now_playing_list_row(search_binding_id_t binding_id, int row, int prefix) {
-    if (library_search_is_active(binding_id)) return library_search_find_filtered_row(binding_id, row);
-    return row >= 0 ? row + prefix : -1;
-}
-
-static void apply_now_playing_indicator_result(const now_playing_lookup_result_t * result) {
-    if (!result || strcmp(result->request.path, now_playing_path) != 0) return;
-    int artist_row = result->artist_row;
-    int album_row = result->album_row;
-    int album_sorted_row = result->album_sorted_row;
-    int album_artist_row = result->album_artist_row;
-    int all_songs_row = result->all_songs_row;
-    if (!library_search_showing_results(SEARCH_BINDING_ALL_SONGS))
-        all_songs_row = all_songs_rating_active() ? all_songs_rating_display_row(all_songs_row) :
-            title_order_index(all_songs_row, (int)metadata_db_get_song_count(), all_songs_title_reversed());
-    int recently_added_row = result->recently_added_row;
-    if (artists_list) compact_list_set_now_playing(artists_list, now_playing_list_row(SEARCH_BINDING_ARTISTS, artist_row, 0));
-    if (albums_list) {
-        int display_row = library_search_showing_results(SEARCH_BINDING_ALBUMS)
-            ? library_search_find_filtered_row(SEARCH_BINDING_ALBUMS, album_row)
-            : albums_rating_active() ? albums_rating_display_row(album_row) : album_sorted_row;
-        compact_list_set_now_playing(albums_list, display_row);
-    }
-    if (album_artist_list)
-        compact_list_set_now_playing(album_artist_list,
-                                     now_playing_list_row(SEARCH_BINDING_ALBUM_ARTIST, album_artist_row, 0));
-    /* All Songs and Recently Added carry their Play / Shuffle bar as a list header, not as a row. */
-    if (all_songs_list)
-        compact_list_set_now_playing(all_songs_list, now_playing_list_row(SEARCH_BINDING_ALL_SONGS, all_songs_row, 0));
-    if (recently_added_list)
-        compact_list_set_now_playing(recently_added_list,
-                                     now_playing_list_row(SEARCH_BINDING_RECENTLY_ADDED, recently_added_row, 0));
-
-    refresh_group_songs_now_playing_indicator(); /* group_songs isn't compact_list-based -- see its own comment */
-    char current_artist_albums_name[128];
-    metadata_db_group_kind_t current_artist_albums_kind;
-    int current_artist_albums_group_count;
-    artist_albums_snapshot(&current_artist_albums_kind, current_artist_albums_name,
-                           sizeof(current_artist_albums_name), &current_artist_albums_group_count);
-    bool same_artist_album_view = result->request.artist_albums_kind == current_artist_albums_kind &&
-        strcmp(result->request.artist_albums_name, current_artist_albums_name) == 0;
-    if (artist_albums_list)
-        compact_list_set_now_playing(artist_albums_list,
-            same_artist_album_view && result->artist_albums_row > 0 &&
-            result->artist_albums_row <= current_artist_albums_group_count
-                ? result->artist_albums_row - 1 : -1);
-}
-
-void refresh_now_playing_indicators(void) {
-    request_now_playing_indicator_lookup();
-    /* These rows are already in memory, so keep their marker responsive while
-     * the database-only lookup runs. */
-    refresh_group_songs_now_playing_indicator();
-    refresh_artist_albums_now_playing_indicator();
-    gui_subsonic_refresh_now_playing();
-}
-
-void gui_library_poll_now_playing_indicators(void) {
-    now_playing_lookup_result_t result;
-    bool result_valid = false;
-    pthread_mutex_lock(&now_playing_lookup_mutex);
-    bool candidate = library_ui_live && now_playing_lookup_result_ready &&
-        now_playing_lookup_result.request.generation == now_playing_lookup_generation &&
-        now_playing_lookup_result.request.lifetime == now_playing_lookup_lifetime;
-    pthread_mutex_unlock(&now_playing_lookup_mutex);
-    if (!candidate) return;
-
-    /* Keep the completed result queued while a rebuild owns the DB lock. The
-     * try getter is bounded; the next UI poll can consume it after publication. */
-    int32_t current_revision;
-    if (!metadata_db_try_get_generation(&current_revision)) return;
-
-    pthread_mutex_lock(&now_playing_lookup_mutex);
-    bool ready = library_ui_live && now_playing_lookup_result_ready &&
-        now_playing_lookup_result.request.generation == now_playing_lookup_generation &&
-        now_playing_lookup_result.request.lifetime == now_playing_lookup_lifetime;
-    if (ready) {
-        result = now_playing_lookup_result;
-        result_valid = now_playing_lookup_result_valid;
-        now_playing_lookup_result_ready = false;
-    }
-    pthread_mutex_unlock(&now_playing_lookup_mutex);
-    if (ready && strcmp(result.request.path, now_playing_path) != 0) {
-        request_now_playing_indicator_lookup();
-        return;
-    }
-    if (ready && result.request.album_sort != requested_album_sort()) {
-        request_now_playing_indicator_lookup();
-        return;
-    }
-    if (ready && result.request.artist_albums_sort !=
-                 requested_group_album_sort(result.request.artist_albums_kind)) {
-        request_now_playing_indicator_lookup();
-        return;
-    }
-    if (ready && (!result_valid || result.library_revision != current_revision ||
-                  result.request.library_revision != result.library_revision)) {
-        request_now_playing_indicator_lookup();
-        return;
-    }
-    if (ready) {
-        apply_now_playing_indicator_result(&result);
-        pthread_mutex_lock(&now_playing_lookup_mutex);
-        now_playing_lookup_applied_result = result;
-        now_playing_lookup_applied_valid = true;
-        pthread_mutex_unlock(&now_playing_lookup_mutex);
-    }
-}
-
-/* Rebuilds the five prebuilt library screens (All Songs, Artists, Albums,
- * Album Artist, Recently Added) so each one's compact_list_set_paged_
- * provider() call recaptures a fresh total_count against the just-reloaded
- * library --
- * unlike group_songs_screen/artist_albums_screen (which rebuild their rows
- * on every visit) these are only ever built once at startup, so a stale
- * cached count would otherwise persist after ANY reload of the underlying
- * data, not just a full rescan. Shared by poll_library_rescan()'s
- * background-scan-completion path below and reload_library_on_sd_reinsert()'s
- * fast-cache-load path further down, both of which replace that data via a
- * different route (library_scan_once() vs library_load_from_cache_only())
- * but need the exact same screen-side cleanup afterward. playlists_screen
- * deliberately NOT rebuilt here -- see poll_library_rescan()'s own former
- * comment on why (still applies verbatim): its content is recomputed fresh
- * on every visit already, never stale to begin with. */
+/* Prebuilt library lists (All Songs, Artists, Albums, Album Artist, Recently Added) cache paged total_count and
+ * must be rearmed or rebuilt after catalog reloads; playlists_screen rebuilds on every visit and is omitted. */
 /* Targeted metadata refresh: the list screens stay alive and only re-read
  * their DB-backed pages. Deleting and rebuilding them here (the full-scan
  * path) is unsafe for a refresh started from inside the library: the busy
@@ -1313,7 +740,7 @@ static void playlists_tile_cb(lv_event_t * e) {
 
 static void music_files_tile_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    nav_push(files_screen);
+    nav_push(gui_library_get_files_screen());
 }
 
 static void cover_flow_tile_cb(lv_event_t * e) {
@@ -1542,15 +969,7 @@ static void library_teardown_diag(const char * step);
 static void library_teardown_diag_end(void);
 
 void gui_library_init(void) {
-    pthread_mutex_lock(&now_playing_lookup_mutex);
-    now_playing_lookup_lifetime++;
-    now_playing_lookup_generation++;
-    library_ui_live = true;
-    now_playing_lookup_pending = false;
-    now_playing_lookup_result_ready = false;
-    now_playing_lookup_result_valid = false;
-    now_playing_lookup_applied_valid = false;
-    pthread_mutex_unlock(&now_playing_lookup_mutex);
+    now_playing_lookup_set_live(true);
     gui_navigation_set_background_busy_cb(gui_library_background_busy);
     library_thumbnails_init(current_settings.show_artist_images, library_thumbnail_policy,
                             library_thumbnail_genre_context, detach_group_song_thumbnail,
@@ -1563,7 +982,7 @@ void gui_library_init(void) {
     library_teardown_diag("az_index_drag_timer before");
     library_az_index_init(find_pointer_indev, az_index_strip_allowed);
     library_teardown_diag("build_files_screen before");
-    files_screen = build_files_screen();
+    gui_library_files_build();
     library_teardown_diag("build_all_songs_screen before");
     all_songs_screen = build_all_songs_screen();
     library_teardown_diag("build_recently_added_screen before");
@@ -1636,21 +1055,8 @@ void gui_library_init(void) {
     register_search(SEARCH_BINDING_RECENTLY_ADDED, recently_added_screen, recently_added_list, NULL, NULL, false,
                     true, METADATA_DB_AZ_ALL_SONGS, recently_added_fetch_page);
 
-    library_teardown_diag("build_compact_list_widget(files_search) before");
-    files_search_list = build_compact_list_widget(files_screen, NULL, 0, files_search_row_click_cb, NULL, LIST_ROW_WIDTH_WIDE, false, NULL);
-    lv_obj_set_style_bg_opa(files_search_list, LV_OPA_COVER, 0);
-    lv_obj_add_style(files_search_list, &style_theme_screen_bg, 0);
-    lv_obj_add_flag(files_search_list, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(files_search_list, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    library_thumbnails_bind_list(files_screen, files_search_list, LIBRARY_THUMB_LIST_FILES_SEARCH);
-    library_teardown_diag("enable_gesture_bubble_recursive(files_search_list) before");
-    enable_gesture_bubble_recursive(files_search_list);
-
-    library_teardown_diag("register_search(files) before");
-    register_search(SEARCH_BINDING_FILES, files_screen, files_search_list, NULL, NULL, true,
-                     true, METADATA_DB_AZ_ALL_SONGS, songs_title_fetch_page);
-    files_search_registered = true;
-    files_storage_list_cb(!files_options_wanted()); /* the browser was built before Search */
+    library_teardown_diag("files_search before");
+    gui_library_files_build_search();
 
     library_teardown_diag("build_compact_list_widget(group_songs_search) before");
     group_songs_search_list = build_compact_list_widget(group_songs_screen, NULL, 0,
@@ -1690,16 +1096,8 @@ void gui_library_set_artist_images_enabled(bool enabled) {
     gui_navigation_invalidate_theme_snapshots();
 }
 
-/* For gui_reload.c's in-process UI reload -- deletes every screen this
- * module owns so gui_library_init() can rebuild them from a clean slate
- * without leaking the old objects. Deliberately does NOT touch
- * the A-Z drag timer (already guarded/reused correctly by library_az_index_
- * init() itself). gui_library_init() resets A-Z bindings before registering
- * the rebuilt screens, and search registration maintains its own prior state.
- * sd_mount_failed_popup/sd_format_confirm_popup
- * and their backdrops are built directly on lv_layer_top() (see
- * build_confirm_popup()'s own comment), not as children of any of these
- * screens, so they need their own explicit deletion. */
+/* UI reload teardown: deletes all screens owned by this module plus top-layer popups (sd_mount_failed_popup,
+ * sd_format_confirm_popup). Leaves the A-Z drag timer intact (reused by library_az_index_init()). */
 /* Diagnostic logging helper writing teardown and init steps to reload_diag.log
  * with fsync per line to pinpoint failures during theme reload. The file is
  * opened on the first line of a pass and closed by library_teardown_diag_end()
@@ -1737,15 +1135,7 @@ static void teardown_rating_lists(void) {
 void gui_library_teardown(void) {
     artist_choice_close();
     favorite_albums_teardown();
-    pthread_mutex_lock(&now_playing_lookup_mutex);
-    library_ui_live = false;
-    now_playing_lookup_lifetime++;
-    now_playing_lookup_generation++;
-    now_playing_lookup_pending = false;
-    now_playing_lookup_result_ready = false;
-    now_playing_lookup_result_valid = false;
-    now_playing_lookup_applied_valid = false;
-    pthread_mutex_unlock(&now_playing_lookup_mutex);
+    now_playing_lookup_set_live(false);
     gui_folder_actions_stop_work();
     library_setup_scan_complete = NULL;
     cancel_album_load();
@@ -1755,7 +1145,6 @@ void gui_library_teardown(void) {
     library_az_index_reset_bindings();
     library_prompt_requeue_visible();
     gui_popup_teardown(&library_update_prompt_popup);
-    gui_popup_teardown(&files_menu_popup);
     gui_folder_actions_teardown();
     gui_playlist_target_clear_folder();
     gui_playlists_reset_name_target_mode();
@@ -1790,7 +1179,7 @@ void gui_library_teardown(void) {
     library_teardown_diag("music_screen before");
     if (music_screen) { lv_obj_delete(music_screen); music_screen = NULL; }
     library_teardown_diag("files_screen before");
-    if (files_screen) { lv_obj_delete(files_screen); files_screen = NULL; }
+    gui_library_files_teardown();
     library_teardown_diag("all_songs_screen before");
     if (all_songs_screen) { lv_obj_delete(all_songs_screen); all_songs_screen = NULL; }
     library_teardown_diag("recently_added_screen before");
@@ -1822,7 +1211,6 @@ void gui_library_teardown(void) {
     gui_playlists_teardown_add_screen();
     /* The screens owned these children. Forget pointer identities before
      * clearing them; the component never dereferences them here. */
-    library_thumbnails_forget_list(files_search_list);
     library_thumbnails_forget_list(group_songs_search_list);
     teardown_rating_lists();
     library_thumbnails_forget_list(all_songs_list);
@@ -1836,7 +1224,6 @@ void gui_library_teardown(void) {
     library_thumbnails_forget_list(artist_albums_list);
     /* The screens owned these children; clear the borrowed pointers with
      * their parents so non-NULL remains a valid liveness check. */
-    files_search_list = NULL;
     group_songs_search_list = NULL;
     all_songs_list = NULL;
     recently_added_list = NULL;
@@ -1973,7 +1360,6 @@ void gui_library_cancel_background_work(void) {
 }
 
 lv_obj_t * gui_library_get_music_screen(void) { return music_screen; }
-lv_obj_t * gui_library_get_files_screen(void) { return files_screen; }
 lv_obj_t * gui_library_get_all_songs_screen(void) { return all_songs_screen; }
 lv_obj_t * gui_library_get_recently_added_screen(void) { return recently_added_screen; }
 lv_obj_t * gui_library_get_artists_screen(void) { return artists_screen; }

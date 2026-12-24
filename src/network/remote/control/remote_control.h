@@ -129,17 +129,9 @@ bool remote_control_consume_play_index(int64_t * out_index, char * out_playlist,
                                          size_t album_artist_size, char * out_album, size_t album_size,
                                          char * out_catalog_revision, size_t revision_size);
 
-/* Playlist, favorite, and folder reads and mutations run synchronously on
- * the HTTP thread; queue and playback changes are consumed by the UI thread.
- * docs/REMOTE_CONTROL_API.md is the endpoint reference.
- *
- * Additional endpoints:
- * - GET /api/library/artists and /api/library/album_artists
- * - GET /api/library/genres
- * - GET /api/library/albums?artist=NAME or ?album_artist=NAME
- * - GET /api/library/top_rated_albums (albums rated 3+ stars, with "stars")
- * - GET /api/library (with offset/limit/q and artist/album_artist/album/genre filters)
- * - GET /api/playlists/songs?name=NAME
- * - GET /api/art (optional ?index=N) */
+/* Playlist, favorite, and folder operations run synchronously on the HTTP thread; queue and playback changes are
+ * consumed on the UI thread. Full endpoint reference: docs/REMOTE_CONTROL_API.md.
+ * Library/art endpoints: /api/library{,/artists,/album_artists,/genres,/albums,/top_rated_albums},
+ * /api/playlists/songs, and /api/art. */
 
 #endif /* REMOTE_CONTROL_H */

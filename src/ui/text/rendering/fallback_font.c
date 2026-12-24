@@ -4,6 +4,7 @@
 #include "../../player/screen/gui_lyrics.h"
 #include "../../widgets/builders/screen_builders.h"
 #include "../../application/gui.h"
+#include "../../shell/gui_navigation.h"
 #ifdef UI_PERF_TRACE
 #include "../../diagnostics/ui_draw_trace.h"
 #define TRACE_UNWRAP_FONT(f) ui_draw_trace_unwrap_font(f)
@@ -86,9 +87,6 @@ lv_font_t app_font_display;
   #define STAGING_TMP_FILE "/data/app_data/fonts/custom_staged.tmp"
 #endif
 
-extern player_settings_t current_settings;
-extern void player_transition_mark_dirty(void);
-
 static int s_font_size_tier = 1;
 static int s_lyrics_font_size_tier = 1;
 static char s_active_custom_name[64] = "";
@@ -96,17 +94,9 @@ static bool s_custom_staged_valid = false;
 static uint32_t s_custom_font_generation = 0;
 static bool s_fallback_loaded = false;
 
-/* Custom SD-card fonts are loaded into memory and created via lv_tiny_ttf_create_data()
- * rather than streaming from file on demand. This avoids per-glyph read/seek syscalls
- * during list scrolling. The buffer is shared across pixel-size instances built from
- * the same file.
- *
- * Fallback faces (CJK, Chinese, Korean, Thai, Emoji, Arabic) stream from disk to preserve RAM given their
- * larger file sizes and lower consultation frequency.
- *
- * s_custom_font_data/_size/_generation holds the committed buffer that built
- * lv_font_t instances point to. s_candidate_font_data/_size is used mid-transaction
- * so a failed transaction never frees an active buffer. */
+/* Custom SD fonts stay resident in RAM via lv_tiny_ttf_create_data() to avoid
+ * per-glyph seek/read syscalls while scrolling; larger fallback faces stream
+ * from disk. s_candidate_font_data stages updates so failures keep active data. */
 static uint8_t * s_custom_font_data = NULL;
 static size_t s_custom_font_data_size = 0;
 static uint32_t s_custom_font_data_generation = 0;
@@ -864,19 +854,9 @@ bool fallback_font_validate_file(const char * path) {
         return false;
     }
 
-    /* Read the whole candidate file into RAM once (already bounded by the
-     * MAX_CUSTOM_FONT_FILE_SIZE check above) and validate against that in-memory
-     * copy via lv_tiny_ttf_create_data() instead of the disk-streamed
-     * lv_tiny_ttf_create_file() -- the streamed path routes every single glyph
-     * lookup below through real lv_fs_seek()/lv_fs_read() filesystem calls (see
-     * lv_tiny_ttf.c's own ttf_cb_stream_read()/ttf_cb_stream_seek()), and this
-     * loop does that lookup up to 950 times (10 pixel sizes x 95 ASCII
-     * characters) per newly-selected custom font -- a very large number of
-     * small, synchronous filesystem round trips entirely on the UI thread,
-     * which is what made applying certain custom fonts visibly lag the whole
-     * player. Validating against an already-resident buffer instead turns
-     * those into cheap in-memory accesses with no behavioral change to what's
-     * accepted or rejected. */
+    /* Read the candidate font (bounded by MAX_CUSTOM_FONT_FILE_SIZE) into RAM
+     * once for lv_tiny_ttf_create_data() validation, avoiding hundreds of
+     * synchronous filesystem seek/read calls on the UI thread. */
     rewind(f);
     uint8_t * data = lv_malloc((size_t) st.st_size);
     if (!data) {

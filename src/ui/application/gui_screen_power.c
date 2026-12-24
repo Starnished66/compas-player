@@ -22,20 +22,9 @@
 #include <string.h>
 #include "gui_internal.h"
 
-/* Full radio suspend after a long stretch with the screen off and nothing
- * going on -- deliberately separate from (and much longer than) the
- * screen-timeout backlight-off state itself: that can fire as often as
- * every 30s from ordinary momentary inactivity during otherwise-continuous
- * use, and WiFi/Bluetooth reassociation has a real cost, so tying radio
- * suspend to the same short timer would punish a user who's still actively
- * using the device, just with the screen dimming between taps. Skipped
- * entirely while music is playing, either DAC receive mode is on (both need
- * their radio to stay up to receive), or external power is connected or
- * unknown. A USB power source can remain connected while the battery reports
- * discharging, so charger status alone is not enough to identify that case.
- * Whichever radios were actually on get suspended, and only those get
- * resumed on wake -- a radio the user already had off before sleeping stays
- * off. */
+/* Prolonged-idle radio suspend (separate from short dimming to avoid reconnect
+ * churn). Skipped while playing, in DAC receive mode, or with external power
+ * connected/unknown (USB may power while discharging); resumes only prior-on radios. */
 #define RADIO_SUSPEND_DELAY_MS (10 * 60 * 1000)
 static uint32_t screen_off_since_tick = 0;
 static bool inactivity_dimmed = false;

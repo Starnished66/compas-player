@@ -185,16 +185,8 @@ static void bridge_log(const char * fmt, ...) {
 #endif
 
 #define UAC_SA_DEVICE_PATH "/dev/uac_sa"
-/* Host stream format, as reported by the driver itself: ioctl(fd,
- * UAC_SA_IOC_GET_INFO, int[3] {format, rate, bits}) -- the same call the stock
- * HiBy player makes after opening the device. Verified on an R1 (2026-09-26)
- * against a Linux host playing 16-, 24- and 32-bit streams at 44.1, 48 and
- * 96 kHz: rate is the host's exact rate, bits is always 32 and format 1, and
- * the data is interleaved stereo S32_LE with the audio MSB-aligned whatever
- * the host's own sample size (a 16-bit sample 0x0365 arrives as 0x03650000).
- * Reading that as 16-bit stereo -- this bridge's former assumption -- is what
- * produced a "noise" first channel, L/R alternating on one channel, and a
- * byte-rate "measurement" of twice the real rate. */
+/* ioctl(fd, UAC_SA_IOC_GET_INFO, int[3] {format, rate, bits}): reports exact host rate, format=1, bits=32.
+ * Incoming data is interleaved stereo S32_LE with samples MSB-aligned regardless of host bit depth (e.g. 16-bit 0x0365 arrives as 0x03650000). */
 #define UAC_SA_IOC_GET_INFO 1
 #define BRIDGE_CHANNELS 2
 #define USB_DEFAULT_SAMPLE_RATE 48000
@@ -245,23 +237,8 @@ static atomic_bool stop_requested = false;
 #endif
 
 #ifdef USB_DAC_BRIDGE_HAS_WORKERS
-/* Bounded circular byte buffer connecting the reader and writer threads.
- *
- * Buffer Capacity Rationale:
- * At the maximum supported rate (384 kHz, stereo 16-bit = 1,536,000 bytes/sec),
- * 512 KiB stores ~350 ms of audio; at standard 48 kHz (192,000 bytes/sec),
- * it stores ~2.8 seconds of audio. This easily absorbs realistic ALSA write
- * latencies (e.g. buffer draining, thread scheduling, Bluetooth aplay pipe
- * latency) across the full 32kHz-384kHz range without overflowing during
- * normal operation. On this device with >64MB RAM, 512 KiB is a lightweight,
- * trivial allocation.
- *
- * Overflow Policy:
- * When full, DROP THE OLDEST data in the ring buffer to accommodate new incoming
- * USB packets. The reader thread NEVER blocks on buffer full, ensuring the read()
- * cadence and sample rate measurement directly mirror the host's actual USB
- * data transmission rate without playback backpressure interference.
- */
+/* Circular byte buffer between reader and writer (~350 ms at 384 kHz stereo 16-bit, ~2.8 s at 48 kHz) to absorb ALSA/BT write jitter.
+ * On overflow, drops the oldest bytes so the reader never blocks on playback backpressure. */
 #define RING_BUFFER_CAPACITY (512 * 1024)
 
 typedef struct {
@@ -515,17 +492,9 @@ static void set_active_output(unsigned int rate, unsigned int bits) {
  * Opens /dev/uac_sa, reads the host's stream format from the driver, and
  * pushes raw incoming bytes into the ring buffer. Never calls audio_output.h. */
 
-/* Reader thread only, so no new-format bytes are queued before this returns.
- * On a change everything queued is in the old format: the ring is emptied
- * and the generation bumped under one bridge_mutex hold. A chunk the writer
- * took before the discard is then either played with the old generation
- * (still correct) or seen with the new one and dropped; after the discard
- * only new-format bytes can arrive. Lock order: bridge_mutex, then the ring
- * mutex (nothing takes them the other way round). Returns true when the
- * format changed. *frame_size_changed (optional) is set when the sample
- * container changed too: only then is the reader's partial-frame carry from
- * another layout; a rate-only change keeps the same framing, so the carry
- * still belongs to the continuing stream and must be kept. */
+/* Reader thread only. On a format change, empties the ring and bumps g_host_format_gen under one bridge_mutex hold.
+ * Lock order: bridge_mutex before the ring mutex. Returns true on change; sets *frame_size_changed only when bit depth
+ * changes so rate-only changes keep the reader's partial-frame carry. */
 static bool publish_host_format(unsigned int rate, unsigned int bits, bool * frame_size_changed) {
     pthread_mutex_lock(&bridge_mutex);
     /* Compared against what is in effect (the defaults until the driver
@@ -603,16 +572,9 @@ static void reader_finish(int fd, uint8_t * buf) {
     update_bridge_running_state();
 }
 
-/* Backlog control (#244). The reader hands over data as soon as it arrives
- * and the kernel's own feedback is switched off (dynamic_feedback = 0), so
- * no buffering is added for it. Instead the writer averages the backlog
- * (ring plus held bytes) over about a second and turns the distance from
- * CATCHUP_TARGET_RESERVE_MS into a correction of at most +-500 ppm: sent to
- * the host through the driver's feedback_ppm when it exists, otherwise
- * applied by slipping one frame at a time, interpolated over 64 frames so
- * it does not click. The periodic trim is the safety net: it cuts a large
- * surplus once (audio queued before the output opened, a stalled writer)
- * instead of slewing it away over a minute. */
+/* Backlog control: kernel dynamic_feedback is disabled; the writer averages ring+held backlog over ~1 s and applies
+ * up to +/-500 ppm via sysfs feedback_ppm when available, or 1-frame slips interpolated over 64 frames to avoid clicks.
+ * Periodic trim cuts large surpluses (startup/stall) outright instead of slewing them away slowly. */
 #define CATCHUP_TARGET_RESERVE_MS 20.0   /* controller target, also at startup and on a rate change */
 #define CATCHUP_PERIODIC_INTERVAL_MS 500.0
 #define CATCHUP_PERIODIC_TARGET_RESERVE_MS 40.0
@@ -1068,31 +1030,257 @@ static size_t writer_prepare_frames(const uint8_t * in, size_t frames, unsigned 
     return lead_out + rest;
 }
 
-static void writer_finish(uint8_t * in, int16_t * out16, int32_t * out24, bool close_output) {
-    free(in);
-    free(out16);
-    free(out24);
-    if (close_output) audio_output_close();
+/* What the writer thread carries from one period to the next. */
+typedef struct {
+    uint8_t * in; /* host frames, `have` bytes of them not played yet */
+    size_t in_cap;
+    size_t have;
+    int16_t * out16;
+    int32_t * out24;
+
+    /* Host format the output was opened for. */
+    unsigned int rate;
+    unsigned int bits;
+    unsigned int format_gen;
+
+    bool started_output;
+    uint64_t release_started_ns; /* 0 unless waiting to close the output */
+    uint64_t fade_remaining;
+    uint64_t fade_total;
+    uint64_t last_periodic_trim_ns;
+    drift_ctl_t drift;
+} writer_t;
+
+typedef enum {
+    WRITER_CONTINUE, /* on to the next step */
+    WRITER_RESTART,  /* back to the top of the loop */
+    WRITER_STOP,
+    WRITER_FAILED,
+} writer_step_t;
+
+static size_t writer_frame_bytes(const writer_t * w) {
+    return (size_t) BRIDGE_CHANNELS * (w->bits / 8);
+}
+
+static void set_output_releasing(bool releasing) {
     pthread_mutex_lock(&bridge_mutex);
-    bridge_owns_output = false;
-    output_releasing = false;
+    output_releasing = releasing;
+    pthread_mutex_unlock(&bridge_mutex);
+}
+
+/* Local playback may take the output now, or once the writer has closed it. */
+static void release_output_locked(bool still_open) {
+    output_releasing = still_open;
+    if (!still_open) bridge_owns_output = false;
+}
+
+static void release_output(bool still_open) {
+    pthread_mutex_lock(&bridge_mutex);
+    release_output_locked(still_open);
+    pthread_mutex_unlock(&bridge_mutex);
+}
+
+static bool output_wanted(void) {
+    pthread_mutex_lock(&bridge_mutex);
+    bool wanted = output_allowed && bridge_streaming;
+    pthread_mutex_unlock(&bridge_mutex);
+    return wanted;
+}
+
+static void writer_finish(writer_t * w) {
+    free(w->in);
+    free(w->out16);
+    free(w->out24);
+    if (w->started_output) audio_output_close();
+    pthread_mutex_lock(&bridge_mutex);
+    release_output_locked(false);
     g_writer_running = false;
     pthread_mutex_unlock(&bridge_mutex);
     update_bridge_running_state();
 }
 
-static void writer_fail(uint8_t * in, int16_t * out16, int32_t * out24, bool started_output) {
+/* Stops the whole bridge: without an output there is nothing to feed. */
+static void writer_fail(const writer_t * w) {
     pthread_mutex_lock(&bridge_mutex);
     output_failed = true;
-    if (started_output) output_releasing = true;
-    else {
-        bridge_owns_output = false;
-        output_releasing = false;
-    }
+    release_output_locked(w->started_output);
     pthread_mutex_unlock(&bridge_mutex);
     stop_requested = true;
     ring_buffer_signal_finished(&g_rb);
-    writer_finish(in, out16, out24, started_output);
+}
+
+static bool writer_alloc(writer_t * w) {
+    /* Room for one period of the largest container plus a partial frame
+     * carried over between reads. */
+    const size_t max_frame_bytes = (size_t) BRIDGE_CHANNELS * sizeof(int32_t);
+    const size_t samples = (size_t) BRIDGE_PERIOD_FRAMES * BRIDGE_CHANNELS;
+    w->in_cap = (size_t) BRIDGE_PERIOD_FRAMES * max_frame_bytes + max_frame_bytes;
+    w->in = malloc(w->in_cap);
+    w->out16 = malloc(samples * sizeof(int16_t));
+    w->out24 = malloc(samples * sizeof(int32_t));
+    return w->in && w->out16 && w->out24;
+}
+
+/* Holds or closes the output while it is not wanted. */
+static writer_step_t writer_follow_session(writer_t * w) {
+    if (output_wanted()) {
+        w->release_started_ns = 0;
+        set_output_releasing(false);
+        return WRITER_CONTINUE;
+    }
+    if (w->started_output) {
+        if (w->release_started_ns == 0) {
+            w->release_started_ns = monotonic_ns();
+            set_output_releasing(true);
+        }
+        if (monotonic_ns() - w->release_started_ns < 300000000ULL) return WRITER_CONTINUE;
+        audio_output_close();
+        w->started_output = false;
+        w->have = 0;
+        w->release_started_ns = 0;
+        release_output(false);
+    }
+
+    pthread_mutex_lock(&bridge_mutex);
+    if (bridge_owns_output) release_output_locked(false);
+    pthread_mutex_unlock(&bridge_mutex);
+    pthread_mutex_lock(&g_rb.mutex);
+    bool reader_finished = g_rb.producer_finished;
+    pthread_mutex_unlock(&g_rb.mutex);
+    if (reader_finished) return WRITER_STOP;
+    usleep(10000);
+    return WRITER_RESTART;
+}
+
+/* Whole frames already held are played before waiting for more, so
+ * they neither stall while the host pauses nor get lost at the end. */
+static writer_step_t writer_read(writer_t * w) {
+    if (w->started_output && w->have >= writer_frame_bytes(w)) return WRITER_CONTINUE;
+    size_t n = ring_buffer_read(&g_rb, w->in + w->have, w->in_cap - w->have);
+    w->have += n;
+    if (n > 0) return WRITER_CONTINUE;
+    /* Woke up due to stop_requested or empty buffer after reader finished */
+    if (stop_requested) return WRITER_STOP;
+    pthread_mutex_lock(&g_rb.mutex);
+    bool finished = g_rb.producer_finished && (g_rb.count == 0);
+    pthread_mutex_unlock(&g_rb.mutex);
+    return finished ? WRITER_STOP : WRITER_RESTART;
+}
+
+/* Waits for local playback to stop. False after two seconds. */
+static bool wait_for_local_playback(void) {
+    uint64_t started_ns = monotonic_ns();
+    while (!stop_requested && !audio_is_idle()) {
+        if (!output_wanted()) break;
+        if (monotonic_ns() - started_ns >= 2000000000ULL) return false;
+        usleep(20000);
+    }
+    return true;
+}
+
+static writer_step_t writer_open_output(writer_t * w) {
+    /* Publish ownership while holding the same mutex used by the
+     * session snapshot and permission revoke. This closes the race
+     * where local playback could start between the idle check and
+     * audio_output_ensure(). */
+    pthread_mutex_lock(&bridge_mutex);
+    bool may_open = output_allowed && bridge_streaming && !stop_requested;
+    if (may_open) {
+        bridge_owns_output = true;
+        output_releasing = false;
+    }
+    pthread_mutex_unlock(&bridge_mutex);
+    w->have = 0;
+    if (!may_open) return WRITER_RESTART;
+
+    if (!wait_for_local_playback()) return WRITER_FAILED;
+    bool wanted = output_wanted();
+    if (stop_requested || !wanted) {
+        release_output(w->started_output);
+        return WRITER_RESTART;
+    }
+    if (!audio_output_ensure(BRIDGE_CHANNELS, w->rate, true, true)) {
+        BRIDGE_LOG("usb_dac_bridge: audio_output_ensure failed (rate=%u)\n", w->rate);
+        return WRITER_FAILED;
+    }
+    w->started_output = true;
+    /* Backlog built up before output was ready (or in the old
+     * format) is stale: skip to the newest audio. The reader only
+     * queues whole frames, so having dropped `have` keeps alignment. */
+    w->fade_total = writer_catchup_trim(w->rate, writer_frame_bytes(w), w->format_gen, CATCHUP_TARGET_RESERVE_MS, true);
+    if (w->fade_total == 0) w->fade_total = (uint64_t) ((double) w->rate * CATCHUP_FADE_MS / 1000.0);
+    w->fade_remaining = w->fade_total;
+    w->last_periodic_trim_ns = monotonic_ns();
+    drift_open(&w->drift);
+    return WRITER_RESTART;
+}
+
+/* Sampled after the read: bytes read under a newer generation than
+ * the output was opened for are dropped, never played. */
+static writer_step_t writer_follow_format(writer_t * w) {
+    pthread_mutex_lock(&bridge_mutex);
+    unsigned int host_rate = g_host_rate;
+    unsigned int host_bits = g_host_bits;
+    unsigned int host_gen = g_host_format_gen;
+    pthread_mutex_unlock(&bridge_mutex);
+    if (w->started_output && host_gen == w->format_gen) return WRITER_CONTINUE;
+
+    if (w->started_output) {
+        BRIDGE_LOG("usb_dac_bridge: host format %u Hz/%u -> %u Hz/%u, reopening output\n",
+                   w->rate, w->bits, host_rate, host_bits);
+    }
+    w->rate = host_rate;
+    w->bits = host_bits;
+    w->format_gen = host_gen;
+    return writer_open_output(w);
+}
+
+/* False when the output refused the period. */
+static bool writer_play(writer_t * w) {
+    /* Cheap recheck; reopens only when the output target (e.g. Bluetooth
+     * routing) changed. */
+    if (!audio_output_ensure(BRIDGE_CHANNELS, w->rate, true, true)) {
+        BRIDGE_LOG("usb_dac_bridge: audio_output_ensure failed (rate=%u)\n", w->rate);
+    }
+    bool s24 = audio_output_is_s24_active();
+    set_active_output(w->rate, s24 ? 24 : 16);
+
+    size_t frame_bytes = writer_frame_bytes(w);
+    size_t frames = w->have / frame_bytes;
+    if (frames == 0) return true;
+
+    size_t used_frames;
+    frames = writer_prepare_frames(w->in, frames, w->bits, s24, w->out16, w->out24, &w->fade_remaining, w->fade_total,
+                                   &w->drift, &used_frames);
+    uint64_t written_frames = 0;
+    bool ok = s24 ? audio_output_write_s24(w->out24, frames, BRIDGE_CHANNELS, &written_frames)
+                  : audio_output_write(w->out16, frames, BRIDGE_CHANNELS, &written_frames);
+    if (!ok || written_frames != (uint64_t) frames) {
+        BRIDGE_LOG("usb_dac_bridge: audio_output_write failure/partial: ok=%d written=%" PRIu64 "/%zu frames\n",
+                   ok ? 1 : 0, written_frames, frames);
+    }
+    drift_played(&w->drift, frames);
+    size_t used = used_frames * frame_bytes;
+    memmove(w->in, w->in + used, w->have - used);
+    w->have -= used;
+    return ok;
+}
+
+/* Follows the host's clock, and cuts a backlog that still grew too long. */
+static void writer_control_latency(writer_t * w) {
+    size_t frame_bytes = writer_frame_bytes(w);
+    uint64_t now_ns = monotonic_ns();
+    drift_sample(&w->drift, ring_buffer_get_occupancy(&g_rb) + w->have, frame_bytes, w->rate, now_ns);
+    if (now_ns - w->last_periodic_trim_ns < (uint64_t) (CATCHUP_PERIODIC_INTERVAL_MS * 1000000.0)) return;
+    uint64_t fade = writer_catchup_trim(w->rate, frame_bytes, w->format_gen, CATCHUP_PERIODIC_TARGET_RESERVE_MS, false);
+    if (fade > 0) {
+        /* What is still in `in` precedes the cut; drop it so the
+         * fade starts right after the discontinuity. */
+        w->have = 0;
+        w->fade_total = w->fade_remaining = fade;
+        drift_reset(&w->drift, true);
+    }
+    w->last_periodic_trim_ns = now_ns;
 }
 
 /* 2. WRITER THREAD:
@@ -1102,216 +1290,32 @@ static void * bridge_writer_thread_func(void * arg) {
     (void) prctl(PR_SET_NAME, "usb_dac_wr");
     (void) arg;
 
-    /* Room for one period of the largest container plus a partial frame
-     * carried over between reads. */
-    const size_t max_frame_bytes = (size_t) BRIDGE_CHANNELS * sizeof(int32_t);
-    const size_t in_cap = (size_t) BRIDGE_PERIOD_FRAMES * max_frame_bytes + max_frame_bytes;
-    uint8_t * in = malloc(in_cap);
-    int16_t * out16 = malloc((size_t) BRIDGE_PERIOD_FRAMES * BRIDGE_CHANNELS * sizeof(int16_t));
-    int32_t * out24 = malloc((size_t) BRIDGE_PERIOD_FRAMES * BRIDGE_CHANNELS * sizeof(int32_t));
-    if (!in || !out16 || !out24) {
+    writer_t w;
+    memset(&w, 0, sizeof(w));
+    if (!writer_alloc(&w)) {
         BRIDGE_LOG("usb_dac_bridge: failed to allocate write buffers\n");
-        stop_requested = true;
-        pthread_mutex_lock(&bridge_mutex);
-        output_failed = true;
-        pthread_mutex_unlock(&bridge_mutex);
-        ring_buffer_signal_finished(&g_rb);
-        writer_finish(in, out16, out24, false);
+        writer_fail(&w);
+        writer_finish(&w);
         return NULL;
     }
 
-    unsigned int rate = 0, bits = 0, format_gen = 0;
-    bool started_output = false;
-    size_t have = 0;
-    uint64_t fade_remaining = 0, fade_total = 0;
-    uint64_t last_periodic_trim_ns = 0;
-    uint64_t release_started_ns = 0;
-    drift_ctl_t drift;
-    memset(&drift, 0, sizeof(drift));
-
     while (!stop_requested) {
-        pthread_mutex_lock(&bridge_mutex);
-        bool allowed_now = output_allowed;
-        bool streaming_now = bridge_streaming;
-        pthread_mutex_unlock(&bridge_mutex);
-        if (started_output && (!allowed_now || !streaming_now)) {
-            if (release_started_ns == 0) {
-                release_started_ns = monotonic_ns();
-                pthread_mutex_lock(&bridge_mutex);
-                output_releasing = true;
-                pthread_mutex_unlock(&bridge_mutex);
-            }
-            if (monotonic_ns() - release_started_ns >= 300000000ULL) {
-                audio_output_close();
-                started_output = false;
-                have = 0;
-                release_started_ns = 0;
-                pthread_mutex_lock(&bridge_mutex);
-                bridge_owns_output = false;
-                output_releasing = false;
-                pthread_mutex_unlock(&bridge_mutex);
-            }
-        } else if (allowed_now && streaming_now) {
-            release_started_ns = 0;
-            pthread_mutex_lock(&bridge_mutex);
-            output_releasing = false;
-            pthread_mutex_unlock(&bridge_mutex);
+        writer_step_t step = writer_follow_session(&w);
+        if (step == WRITER_CONTINUE) step = writer_read(&w);
+        if (step == WRITER_CONTINUE) step = writer_follow_format(&w);
+        if (step == WRITER_RESTART) continue;
+        if (step == WRITER_STOP) break;
+        if (step == WRITER_FAILED) {
+            writer_fail(&w);
+            break;
         }
-        if (!started_output && (!allowed_now || !streaming_now)) {
-            pthread_mutex_lock(&bridge_mutex);
-            if (bridge_owns_output) {
-                bridge_owns_output = false;
-                output_releasing = false;
-            }
-            pthread_mutex_unlock(&bridge_mutex);
-            pthread_mutex_lock(&g_rb.mutex);
-            bool reader_finished = g_rb.producer_finished;
-            pthread_mutex_unlock(&g_rb.mutex);
-            if (reader_finished) break;
-            usleep(10000);
-            continue;
-        }
-
-        /* Whole frames already held are played before waiting for more, so
-         * they neither stall while the host pauses nor get lost at the end. */
-        size_t held_frame_bytes = (size_t) BRIDGE_CHANNELS * (bits / 8);
-        if (!started_output || have < held_frame_bytes) {
-            size_t n = ring_buffer_read(&g_rb, in + have, in_cap - have);
-            if (n == 0) {
-                /* Woke up due to stop_requested or empty buffer after reader finished */
-                if (stop_requested) break;
-                pthread_mutex_lock(&g_rb.mutex);
-                bool finished = g_rb.producer_finished && (g_rb.count == 0);
-                pthread_mutex_unlock(&g_rb.mutex);
-                if (finished) break;
-                continue;
-            }
-            have += n;
-        }
-
-        /* Sampled after the read: bytes read under a newer generation than
-         * the output was opened for are dropped below, never played. */
-        pthread_mutex_lock(&bridge_mutex);
-        unsigned int host_rate = g_host_rate;
-        unsigned int host_bits = g_host_bits;
-        unsigned int host_gen = g_host_format_gen;
-        pthread_mutex_unlock(&bridge_mutex);
-
-        if (!started_output || host_gen != format_gen) {
-            if (started_output) {
-                BRIDGE_LOG("usb_dac_bridge: host format %u Hz/%u -> %u Hz/%u, reopening output\n",
-                           rate, bits, host_rate, host_bits);
-            }
-            rate = host_rate;
-            bits = host_bits;
-            format_gen = host_gen;
-            /* Publish ownership while holding the same mutex used by the
-             * session snapshot and permission revoke. This closes the race
-             * where local playback could start between the idle check and
-             * audio_output_ensure(). */
-            pthread_mutex_lock(&bridge_mutex);
-            bool may_open = output_allowed && bridge_streaming && !stop_requested;
-            if (may_open) {
-                bridge_owns_output = true;
-                output_releasing = false;
-            }
-            pthread_mutex_unlock(&bridge_mutex);
-            if (!may_open) { have = 0; continue; }
-
-            uint64_t idle_wait_started_ns = monotonic_ns();
-            while (!stop_requested && !audio_is_idle()) {
-                pthread_mutex_lock(&bridge_mutex);
-                may_open = output_allowed && bridge_streaming;
-                pthread_mutex_unlock(&bridge_mutex);
-                if (!may_open) break;
-                if (monotonic_ns() - idle_wait_started_ns >= 2000000000ULL) {
-                    writer_fail(in, out16, out24, started_output);
-                    return NULL;
-                }
-                usleep(20000);
-            }
-            pthread_mutex_lock(&bridge_mutex);
-            allowed_now = output_allowed;
-            streaming_now = bridge_streaming;
-            pthread_mutex_unlock(&bridge_mutex);
-            if (stop_requested || !allowed_now || !streaming_now) {
-                pthread_mutex_lock(&bridge_mutex);
-                if (started_output) output_releasing = true;
-                else {
-                    bridge_owns_output = false;
-                    output_releasing = false;
-                }
-                pthread_mutex_unlock(&bridge_mutex);
-                have = 0;
-                continue;
-            }
-            if (!audio_output_ensure(BRIDGE_CHANNELS, rate, true, true)) {
-                BRIDGE_LOG("usb_dac_bridge: audio_output_ensure failed (rate=%u)\n", rate);
-                writer_fail(in, out16, out24, started_output);
-                return NULL;
-            }
-            started_output = true;
-            size_t frame_bytes = (size_t) BRIDGE_CHANNELS * (bits / 8);
-            /* Backlog built up before output was ready (or in the old
-             * format) is stale: skip to the newest audio. The reader only
-             * queues whole frames, so dropping `have` keeps alignment. */
-            have = 0;
-            fade_total = fade_remaining = writer_catchup_trim(rate, frame_bytes, format_gen, CATCHUP_TARGET_RESERVE_MS, true);
-            if (fade_total == 0) fade_total = fade_remaining = (uint64_t) ((double) rate * CATCHUP_FADE_MS / 1000.0);
-            last_periodic_trim_ns = monotonic_ns();
-            drift_open(&drift);
-            continue;
-        }
-
-        /* Cheap recheck; reopens only when the output target (e.g. Bluetooth
-         * routing) changed. */
-        if (!audio_output_ensure(BRIDGE_CHANNELS, rate, true, true)) {
-            BRIDGE_LOG("usb_dac_bridge: audio_output_ensure failed (rate=%u)\n", rate);
-        }
-        bool s24 = audio_output_is_s24_active();
-        set_active_output(rate, s24 ? 24 : 16);
-
-        size_t frame_bytes = (size_t) BRIDGE_CHANNELS * (bits / 8);
-        size_t frames = have / frame_bytes;
-        bool write_ok = true;
-        if (frames > 0) {
-            size_t used_frames;
-            frames = writer_prepare_frames(in, frames, bits, s24, out16, out24, &fade_remaining, fade_total,
-                                           &drift, &used_frames);
-            uint64_t written_frames = 0;
-            write_ok = s24 ? audio_output_write_s24(out24, frames, BRIDGE_CHANNELS, &written_frames)
-                           : audio_output_write(out16, frames, BRIDGE_CHANNELS, &written_frames);
-            if (!write_ok || written_frames != (uint64_t) frames) {
-                BRIDGE_LOG("usb_dac_bridge: audio_output_write failure/partial: ok=%d written=%" PRIu64 "/%zu frames\n",
-                           write_ok ? 1 : 0, written_frames, frames);
-            }
-            drift_played(&drift, frames);
-            size_t used = used_frames * frame_bytes;
-            memmove(in, in + used, have - used);
-            have -= used;
-        }
-
         /* !stop_requested: keeps worst-case shutdown latency within
          * usb_dac_bridge_stop()'s join timeout. */
-        if (write_ok && !stop_requested) {
-            uint64_t now_ns = monotonic_ns();
-            drift_sample(&drift, ring_buffer_get_occupancy(&g_rb) + have, frame_bytes, rate, now_ns);
-            if (now_ns - last_periodic_trim_ns >= (uint64_t) (CATCHUP_PERIODIC_INTERVAL_MS * 1000000.0)) {
-                uint64_t fade = writer_catchup_trim(rate, frame_bytes, format_gen, CATCHUP_PERIODIC_TARGET_RESERVE_MS, false);
-                if (fade > 0) {
-                    /* What is still in `in` precedes the cut; drop it so the
-                     * fade starts right after the discontinuity. */
-                    have = 0;
-                    fade_total = fade_remaining = fade;
-                    drift_reset(&drift, true);
-                }
-                last_periodic_trim_ns = now_ns;
-            }
-        }
+        if (writer_play(&w) && !stop_requested) writer_control_latency(&w);
     }
 
     BRIDGE_LOG("usb_dac_bridge: writer thread exiting\n");
-    writer_finish(in, out16, out24, started_output);
+    writer_finish(&w);
     return NULL;
 }
 

@@ -12,17 +12,9 @@
 #define MAX_PLAYER_COVER_SIDE  MAX_DECODED_COVER_SIDE
 #define MAX_THUMBNAIL_COVER_SIDE MAX_DECODED_COVER_SIDE
 
-/* Hard sanity ceiling on native PNG dimensions eligible for the streaming
- * decoder (cover_decode.c's decode_png_streaming()) -- a security/sanity
- * bound against a pathological/malicious dimension claim, not a
- * memory-workaround bound (the streaming decoder's own peak RAM is bounded
- * by the post-scale output size regardless of native size, so this can be
- * generous). Matches MAX_JPEG_NATIVE_SIDE.
- * Shared with artwork_coordinator.c's admission estimate so the two can
- * never independently drift out of sync on what this decoder is allowed to
- * attempt (a prior mismatch -- estimator capped at 4096, decoder at 8192 --
- * silently made every 4097-8192px streaming-eligible PNG a permanent
- * LOW_MEMORY reject instead of ever reaching the decoder). */
+/* Sanity ceiling on native PNG side for streaming decode (peak RAM scales with
+ * output size, matching MAX_JPEG_NATIVE_SIDE). Shared with artwork_coordinator
+ * admission so estimator and decoder limits stay in sync. */
 #define MAX_PNG_STREAMING_NATIVE_SIDE 8192
 
 typedef enum {
@@ -92,36 +84,18 @@ typedef struct {
                             * genuinely malformed marker -- caller must treat as
                             * COVER_DECODE_FAIL_UNSUPPORTED regardless of
                             * is_progressive in that case. */
-    /* true for a sequential JPEG tjpgd cannot take: any SOF other than SOF0
-     * (SOF1, arithmetic SOF9), or a SOF0 whose per-component sampling
-     * factors tjpgd's own minimal whitelist would reject -- anything other
-     * than 4:4:4 (0x11), 4:2:0 (0x22), or 4:2:2-horizontal (0x21) for
-     * component 0, non-0x11 for any other component, or a component count
-     * other than 1 or 3 (see lvgl/src/libs/tjpgd/tjpgd.c's own SOF0
-     * handler). Always false when is_progressive is true (that case is
-     * already fully handled by is_progressive) or when !supported.
-     * This is a ROUTING HINT, not a decode guarantee: the libjpeg fallback
-     * converts 4-component CMYK/YCCK to RGB, but a 2-component file still
-     * fails to decode (cleanly). */
+    /* Routing hint for sequential JPEGs tjpgd rejects (non-SOF0, component
+     * count not 1 or 3, comp 0 sampling not 0x11/0x22/0x21, or other comps
+     * non-0x11). False when is_progressive or !supported; libjpeg handles CMYK
+     * but 2-component files still fail cleanly. */
     bool tjpgd_incompatible;
     int native_w;
     int native_h;
     int num_components;
-    /* Real coefficient-buffer size estimate for JPEG admission control -- 0
-     * only if !supported. Computed unconditionally for every supported
-     * SOF0/SOF2 (not just progressive) from the SOF marker's own component
-     * sampling factors (never assumed/guessed): MCU-round each component's
-     * block dimensions against the frame's own max sampling factors, 128
-     * bytes (64 coefficients * sizeof(int16_t)) per 8x8 block, summed across
-     * all components. This is the dominant, unavoidable memory cost of
-     * progressive JPEG -- it scales with native (SOF) dimensions, not the
-     * caller's requested output size, and no decoder (this one included)
-     * can avoid materializing it. A baseline (SOF0) file gets this same
-     * conservative worst-case estimate too, because a cheap header-only
-     * file whose first scan holds every component is single-scan; libjpeg
-     * streams those without a coefficient array, so they are billed 0. A
-     * sequential file with a partial first scan (or no scan header found)
-     * is billed as if multiscan, which needs the full array. */
+    /* Coefficient-buffer RAM estimate for admission control (0 if !supported or
+     * single-scan baseline where libjpeg streams). Computed from SOF sampling
+     * factors at 128 bytes per 8x8 block (MCU-rounded) across all components;
+     * progressive and multiscan sequential JPEGs require this full native array. */
     uint64_t coeff_bytes;
 } jpeg_probe_t;
 
@@ -133,21 +107,11 @@ typedef struct {
  * fields are zeroed/false and must not be used. */
 bool jpeg_probe(const uint8_t * data, uint32_t size, jpeg_probe_t * result);
 
-/* Decodes cover-art bytes (JPEG, PNG, or uncompressed 24/32-bit BMP) and resizes them
- * with a "cover fit" (scale to fully fill target_w x target_h, center-
- * cropping whichever dimension overflows -- same as a photo app's cover/
- * thumbnail mode) into a newly malloc()'d RGB565 buffer the caller owns and
- * must free(). JPEGs are decompressed at the largest 1/2^n that still covers
- * the target (tjpgd first for ordinary baseline, falling through to a
- * vendored libjpeg decoder if tjpgd itself fails on it; libjpeg is also
- * used directly for progressive, arithmetic, extended sequential and other
- * sampling/color layouts tjpgd cannot decode; see jpeg_probe_t). Native JPEG
- * sides may reach 8192px; scaling keeps the decoded sides within 1200px.
- * Coefficient storage has a permanent 16 MiB ceiling and is also
- * checked against currently available memory. BMP retains the 1200px cap.
- * Non-interlaced PNGs stream up to 8192px for 8/16-bit gray, gray+alpha,
- * RGB/RGBA and 8-bit palette; other PNG layouts retain the 1200px cap.
- * Serialized through the process-wide artwork decode coordinator with memory admission. */
+/* Decodes JPEG, PNG, or uncompressed 24/32-bit BMP cover art, cover-fitting
+ * (center-cropped) into a newly malloc()'d RGB565 buffer owned by the caller.
+ * JPEGs (up to 8192px native, <=1200px decoded, <=16 MiB coeffs) try tjpgd
+ * then libjpeg; non-interlaced 8/16-bit PNGs stream up to 8192px; other PNGs
+ * and BMPs cap at 1200px. Serialized via the artwork decode coordinator. */
 bool cover_decode_to_rgb565(const uint8_t * data, uint32_t size, int target_w, int target_h,
                             uint16_t ** out_pixels);
 

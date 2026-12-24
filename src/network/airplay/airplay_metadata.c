@@ -40,22 +40,9 @@ static volatile bool stop_requested = false;
 static bool pending_valid = false;
 static airplay_metadata_update_t pending;
 
-/* Bumped by airplay_metadata_invalidate() (natural PCM session end, called
- * from airplay_bridge.c) and by airplay_metadata_stop() (full teardown) --
- * lets a decode already in flight when either happens recognize, once it
- * finishes, that the session it was decoding for is no longer current.
- * Artwork decoding (cover_decode_to_rgb565() inside publish_pending()
- * below) is synchronous and can take long enough for either of those to
- * complete entirely while one is still running on this thread -- without
- * this check, that stale result would still get published afterward and
- * could be consumed as if it belonged to whatever (if anything) replaced
- * it. Read by publish_pending() fresh at the START of each record it
- * handles, NOT captured once per run_session() call: this metadata reader's
- * own connection cycle (its outer while loop reopening after each writer
- * EOF) runs continuously across MANY PCM-bridge sessions without ever
- * returning, so a single stale capture taken once at the top of run_session()
- * would permanently block every later session's updates the first time any
- * one session ever ended. */
+/* Incremented on session end (airplay_metadata_invalidate) and stop (airplay_metadata_stop) so an in-flight
+ * synchronous artwork decode discards its result instead of publishing stale art to a later session.
+ * Read fresh at the start of each publish_pending() because the reader loop spans multiple PCM sessions. */
 static unsigned int meta_generation = 0;
 
 static void free_pending_locked(void) {
@@ -308,19 +295,8 @@ void airplay_metadata_stop(void) {
 }
 
 void airplay_metadata_invalidate(void) {
-    /* Called by airplay_bridge.c the instant a PCM streaming session ends
-     * on its own (phone disconnect, error) -- NOT just on a full
-     * airplay_metadata_stop(). This module's own reader keeps running
-     * continuously across many such PCM sessions without ever stopping
-     * itself (its outer connection-retry loop has no notion of the
-     * bridge's session boundaries at all), so without this, a decode still
-     * in flight for the session that just ended would still get published
-     * as if it were current, and a later reconnect could start out showing
-     * it before its own metadata arrives. Same effect as the stop() half of
-     * this (bump generation, drop whatever's already pending) without
-     * actually stopping the reader thread itself -- AirPlay stays
-     * discoverable/listening across the session boundary, only the stale
-     * metadata is cleared. */
+    /* Called when a PCM session ends: bumps meta_generation and drops pending updates so an in-flight decode cannot
+     * leak into the next session, while keeping the metadata reader alive and listening across sessions. */
     pthread_mutex_lock(&meta_mutex);
     meta_generation++;
     free_pending_locked();

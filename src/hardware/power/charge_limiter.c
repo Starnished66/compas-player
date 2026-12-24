@@ -165,16 +165,8 @@ static bool mp_write(uint8_t r, uint8_t v) { return pmic_reg_write(MP_BUS, MP_AD
  * -- it is whatever the chip's own factory/OTP default leaves it at, so
  * there is no known constant to hardcode and a live pre-cap read remains
  * the only source of truth. */
-/* A missing, stale-version, or unparsable file is NOT a capture failure --
- * it just means there is no usable persisted baseline yet, exactly like a
- * fresh device. Always returns true; capture_baseline() falls through to a
- * live register read for whatever didn't load. Getting this wrong once
- * already happened: an earlier revision returned false on a version
- * mismatch, and capture_baseline() treated that as fatal forever (never
- * attempting a live read, so safe_charging_poll() could never apply or
- * restore the current cap for the rest of that boot) -- exactly the
- * failure mode BASELINE_VERSION's own bump from 1 to 2 would have
- * triggered on any device that had run the older format. */
+/* Missing, stale-version, or unparsable baseline files are not fatal: reset baseline and unlink the file
+ * so capture_baseline() falls through to a live register read. */
 static void load_baseline(void) {
     const char *path = CHARGE_LIMITER_BASELINE_PATH;
     FILE *f = fopen(path, "r");

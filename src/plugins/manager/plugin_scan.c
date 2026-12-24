@@ -21,17 +21,9 @@ static int plugin_filename_cmp(const void * a, const void * b) {
     return strcmp((const char *) a, (const char *) b);
 }
 
-/* Shared by plugin_manager_init() and plugin_manager_scan_available():
- * returns a malloc'd, filename-sorted, UNBOUNDED array of every *.lua
- * filename directly under <SD card>/.plugins/ (caller must free() it), and
- * writes that directory's path into dir_path_out. Returns NULL (and sets
- * *out_count to 0) if there's no .plugins folder or no .lua files in it.
- *
- * Deliberately not capped at PLUGIN_MAX_FILES here -- both callers need to
- * see the FULL on-disk list before applying their own separate cap
- * (plugin_manager_init() only after filtering out disabled names, so a
- * disabled file's load slot is actually reclaimed; plugin_manager_scan_available()
- * Scans and sorts plugin filenames alphabetically to ensure deterministic load order. */
+/* Returns a caller-freed, alphabetically sorted array of all *.lua filenames in <SD>/.plugins/ (NULL if none),
+ * writing the directory path to dir_path_out. Uncapped here so callers can filter disabled files before enforcing
+ * PLUGIN_MAX_FILES and reclaim disabled slots. */
 char (*scan_plugin_dir_sorted_names(char dir_path_out[600], int * out_count))[256] {
     *out_count = 0;
     snprintf(dir_path_out, 600, "%s/.plugins", MUSIC_ROOT_DIR);
@@ -182,16 +174,8 @@ int plugin_manager_scan_available(plugin_available_entry_t * out, int max) {
         /* Common case -- every file fits, plain alphabetical order. */
         for (int i = 0; i < name_count; i++) fill_available_entry(&out[count++], names[i]);
     } else {
-        /* More .lua files on disk than `max` can return. Guarantee every
-         * currently-LOADED plugin is still included -- there can only ever
-         * be PLUGIN_MAX_FILES of those, always <= max -- rather than
-         * truncating in pure alphabetical order and silently hiding an
-         * active plugin with no way to toggle it off from this list (real
-         * finding: N alphabetically-early disabled files would otherwise
-         * push a loaded, alphabetically-later one out of a naive cap).
-         * Loaded entries go first, then whatever budget remains is filled
-         * in alphabetical order -- sacrifices strict A-Z ordering only in
-         * this already-degenerate case. */
+        /* More .lua files than `max`: emit all currently loaded plugins first (always <= max) so early disabled files
+         * cannot hide an active plugin from the toggle list, then fill remaining slots alphabetically. */
         bool * included = calloc((size_t) name_count, sizeof(bool));
         if (!included) { free(names); return 0; }
 

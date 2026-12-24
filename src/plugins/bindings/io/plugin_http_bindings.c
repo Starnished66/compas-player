@@ -149,20 +149,9 @@ static void * plugin_async_http_thread_func(void * arg) {
             memcpy(hreq.long_header_name, req->long_header_name, sizeof(hreq.long_header_name));
             hreq.long_header_value = req->long_header_value;
         }
-        /* Backward-compat note: the OLD GET path (http_get_to_buffer_
-         * limited()) never received request_body at all -- a plugin's
-         * "body" field was parsed and allocated regardless of method, but
-         * silently dropped (never sent, never even passed to the GET
-         * function) unless method was POST. Likewise, do_get() never
-         * built a Content-Type header into the request either, even
-         * though the Lua-facing content_type field already defaulted to a
-         * non-empty string regardless of method. Preserve BOTH exactly:
-         * only pass body and content_type through for methods that
-         * conventionally carry one, so an existing GET-only plugin's
-         * request is byte-for-byte the same on the wire as before -- not
-         * a new (harmless to most servers, but still a real behavior
-         * change) body/Content-Length/Content-Type appearing on a GET for
-         * the first time just because the field happened to be set. */
+        /* Only send body and Content-Type on POST/PUT/PATCH so GET/HEAD/DELETE
+         * requests never emit unexpected body/Content-Length/Content-Type headers
+         * even when Lua populated those fields. */
         bool method_has_body = req->method == HTTP_METHOD_POST || req->method == HTTP_METHOD_PUT ||
                                 req->method == HTTP_METHOD_PATCH;
         hreq.body = method_has_body ? req->request_body : NULL;

@@ -111,16 +111,8 @@ void track_source_resolve(int index, const char * path, track_source_t * out) {
     out->is_remote = remote_track_meta_copy_for_path(path, &out->remote);
 }
 
-/* Resolves which of a track's own ReplayGain fields to actually hand to
- * audio.c, per Settings -> Playback -> ReplayGain's mode: Off (no gain at
- * all), Per Track (the default -- normalizes every track to the same
- * perceived loudness), or Per Album (preserves intentional relative
- * loudness differences between tracks on the same album). Falls back to
- * track gain when Per Album is selected but this particular file has no
- * album-level tag -- most taggers only write one or the other depending on
- * whether the rip was tagged as a whole album or track-at-a-time, and
- * silently playing unnormalized instead of falling back to whatever IS
- * available would be a worse outcome than just using track gain here. */
+/* Selects ReplayGain values for mode 0 (Off), 1 (Per Track), or 2 (Per Album).
+ * In Per Album mode, falls back to track gain (and track peak if album peak is missing) when album tags are absent. */
 void replaygain_for_mode(int mode, const track_metadata_t * meta, bool * out_has_gain,
                                 double * out_gain_db, bool * out_has_peak, double * out_peak) {
     if (mode == 2 && meta->has_replaygain_album) {

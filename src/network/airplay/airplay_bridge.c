@@ -101,16 +101,9 @@ bool airplay_bridge_is_stopped(void) {
 
 #ifndef HOST_BUILD
 static void run_session(uint8_t * buf, size_t buf_bytes, uint64_t * total_bytes_read) {
-    /* Carries 1-3 leftover bytes across read() calls within one streaming
-     * run -- a pipe read() is NOT guaranteed to land on a 4-byte (stereo
-     * s16) frame boundary just because shairport's own writes happen to be
-     * frame-aligned; the kernel pipe layer doesn't preserve write-sized
-     * boundaries at all. Dropping a stray remainder instead of carrying it
-     * would silently and permanently misalign every sample for the rest of
-     * the stream, not just glitch once. Reset whenever streaming actually
-     * (re)starts, not merely on a fresh FIFO open, since a fresh open no
-     * longer implies a fresh audio stream (see the listening/streaming
-     * split below). */
+    /* Carries 1-3 partial-frame bytes across pipe read()s (pipes do not preserve
+     * 4-byte stereo s16 boundaries; dropping them permanently misaligns samples).
+     * Reset when streaming starts, not on every FIFO open. */
     uint8_t leftover[FRAME_BYTES];
     size_t leftover_len = 0;
 
@@ -199,29 +192,9 @@ static void run_session(uint8_t * buf, size_t buf_bytes, uint64_t * total_bytes_
              * playback can reclaim it the moment the phone's own stream
              * ends, not only when the user later toggles AirPlay off. */
             audio_output_close();
-            /* Invalidate metadata BEFORE flipping is_streaming false, not
-             * after -- gui_network_poll_airplay_overlay() reads is_
-             * streaming() and airplay_metadata_consume_update() as two
-             * independent, unsynchronized calls. If set_streaming(false)
-             * ran first, the UI thread could observe streaming==false and
-             * still consume a not-yet-invalidated `pending` update from
-             * THIS session in the same tick (the overlay poll applies
-             * metadata regardless of streaming, see its own comment) --
-             * displaying this session's stale content on a screen with no
-             * active stream, or worse, into the next one before it gets its
-             * own update. Invalidating first means any update the UI can
-             * possibly see once it observes streaming==false has already
-             * gone through generation-checked publish_pending() with the
-             * new generation, or been dropped by free_pending_locked() here.
-             *
-             * airplay_metadata.c's own reader has no notion of PCM session
-             * boundaries and keeps running across many of these without
-             * airplay_metadata_stop() ever being called (that only happens
-             * on a full airplay_control_stop()), so without this call a
-             * slow artwork decode for the session that just ended could
-             * still publish afterward and surface on whatever reconnects
-             * next. Harmless to call even when nothing was actually pending
-             * or mid-decode. */
+            /* Invalidate metadata BEFORE set_streaming(false): the UI polls both
+             * without a lock, and the metadata reader persists across PCM sessions,
+             * so this prevents stale or late-decoded art leaking into idle/next session. */
             airplay_metadata_invalidate();
             set_streaming(false);
         }

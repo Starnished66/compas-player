@@ -97,10 +97,6 @@ static uint32_t custom_tick_get(void) {
 }
 
 #ifdef HOST_BUILD
-/* gui.h isn't included in the HOST_BUILD branch above (it pulls in
- * target-only headers transitively), so this is the only declaration
- * gui_init() gets there. */
-extern void gui_init(uint32_t screen_width, uint32_t screen_height);
 /* Host builds do not install the target crash handler. Shared workers still
  * call this hook, so retain a no-op definition for the simulator. */
 void install_thread_crash_altstack(void) {}
@@ -113,11 +109,6 @@ bool main_loop_discard_pointer_input(void) { return false; }
 #ifndef HOST_BUILD
 #include <ucontext.h>
 #include <sys/prctl.h>
-
-/* See scan_one_song_into_db()'s own comment (gui_library.c) -- breadcrumb
- * for the metadata-parser crash handler below. Reading this global char
- * array from a signal handler is safe (no allocation, no lock). */
-extern char g_scan_last_path[PATH_MAX];
 
 /* Crash line on internal storage, deliberately written regardless of the
  * debug logging setting. The SD diag below is opt-in and
@@ -564,6 +555,10 @@ void boot_checkpoint(const char * step) {
 #endif
 
 #ifdef HOST_BUILD
+void boot_checkpoint(const char * step) {
+    (void) step;
+}
+
 /* Host-only dev convenience: provides backtraces on crashes during host simulation.
  * Device builds use the async-signal-safe crash_diag_handler below. */
 // handler for signals that indicate crashes like SIGSEGV or SIGABRT
@@ -625,21 +620,24 @@ static uint32_t advance_tick_to_now(uint32_t * last_real_tick) {
     return now;
 }
 
-int main(int argc, char ** argv) {
+#ifdef UI_PERF_TRACE
+#define FRAME_TRACE(event, a, b) ui_frame_trace_event(event, a, b)
+#else
+#define FRAME_TRACE(event, a, b) ((void) 0)
+#endif
+
+static void install_signal_handlers(void) {
     /* Ignore SIGPIPE process-wide: a Bluetooth disconnect during playback
      * kills the `aplay -D bluealsa` child audio_output.c writes into, and
      * without this the next write() would kill the whole process instead of
      * just returning EPIPE (which audio_output_write() already handles
      * correctly). Must run before anything else opens a subprocess pipe. */
     signal(SIGPIPE, SIG_IGN);
-    fprintf(stdout, "Player model: %s\n", app_board_marker());
 #ifdef HOST_BUILD
     signal(SIGSEGV, crash_handler);
     signal(SIGABRT, crash_handler);
     signal(SIGINT, sigint_handler);  // interrupt handling (ctrl-c in terminal)
-#endif
-
-#ifndef HOST_BUILD
+#else
     struct sigaction crash_sa;
     memset(&crash_sa, 0, sizeof(crash_sa));
     crash_sa.sa_sigaction = crash_diag_handler;
@@ -660,62 +658,52 @@ int main(int argc, char ** argv) {
     sigaction(SIGFPE, &crash_sa, NULL);
     sigaction(SIGABRT, &crash_sa, NULL);
 #endif
+}
 
-    /* Recognized before validating the full argument count, so a malformed
-     * helper invocation (wrong arg count, unparsable fd/priority) fails
-     * fast here rather than falling through into normal application
-     * startup with a leftover "--metadata-artwork-helper" argv entry. */
-    if (argc >= 2 && strcmp(argv[1], "--metadata-scan-worker") == 0) {
-        if (argc != 4) return 1;
-        long fds[2];
-        for (int i = 0; i < 2; i++) {
-            char * end = NULL;
-            errno = 0;
-            fds[i] = strtol(argv[2 + i], &end, 10);
-            if (errno != 0 || !end || end == argv[2 + i] || *end != '\0' || fds[i] < 0 || fds[i] > INT_MAX)
-                return 1;
-        }
-        return metadata_scan_worker_run((int) fds[0], (int) fds[1]);
-    }
-    if (argc >= 2 && strcmp(argv[1], "--metadata-artwork-helper") == 0) {
-        if (argc != 5) return 1;
-        char * end = NULL;
-        errno = 0;
-        long fd = strtol(argv[2], &end, 10);
-        if (errno != 0 || !end || end == argv[2] || *end != '\0' || fd < 0 || fd > INT_MAX) return 1;
-        /* argv[4]: the parent's real artwork_priority_t (see
-         * metadata_read_artwork_isolated_impl()'s own comment on why this
-         * crosses the fork/exec boundary as a decimal string) -- any
-         * unparsable or out-of-range value defaults to the most
-         * conservative ARTWORK_PRIO_WARMER rather than being trusted, since
-         * a malformed value here must never grant a LARGER memory ceiling
-         * than intended. */
-        end = NULL;
-        errno = 0;
-        long prio_val = strtol(argv[4], &end, 10);
-        artwork_priority_t prio = ARTWORK_PRIO_WARMER;
-        if (errno == 0 && end && end != argv[4] && *end == '\0' &&
-            (prio_val == ARTWORK_PRIO_WARMER || prio_val == ARTWORK_PRIO_THUMBNAIL ||
-             prio_val == ARTWORK_PRIO_PLAYER)) {
-            prio = (artwork_priority_t) prio_val;
-        }
-        return metadata_artwork_helper_run(argv[3], (int) fd, prio);
-    }
-#ifndef HOST_BUILD
-    crash_player_pid = getpid();
-    /* After the helper dispatch above, so helper processes never lock. */
-    code_lock_audio();
-#endif
+static bool parse_fd(const char * text, int * fd) {
+    char * end = NULL;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    if (errno != 0 || end == text || *end != '\0' || value < 0 || value > INT_MAX) return false;
+    *fd = (int) value;
+    return true;
+}
 
-    setvbuf(stdout, NULL, _IOLBF, 0);
-    printf("Starting compas_player...\n");
-    /* PEQ saves target this directory directly; create it before audio_init()
-     * can load or persist the profile on both host and device builds. */
-    (void) mkdir(INTERNAL_COMPAS_DIR, 0755);
+/* The parent's artwork_priority_t, which crosses fork/exec as a decimal string
+ * (see metadata_read_artwork_isolated_impl()). Anything malformed becomes the
+ * most conservative one: it must never grant a LARGER memory ceiling. */
+static artwork_priority_t parse_artwork_priority(const char * text) {
+    char * end = NULL;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    if (errno == 0 && end != text && *end == '\0' &&
+        (value == ARTWORK_PRIO_WARMER || value == ARTWORK_PRIO_THUMBNAIL || value == ARTWORK_PRIO_PLAYER))
+        return (artwork_priority_t) value;
+    return ARTWORK_PRIO_WARMER;
+}
+
+/* This program also runs as its own helpers. True when it was started as one,
+ * with its exit code. Recognized before validating the full argument count, so a
+ * malformed helper invocation fails here instead of starting the player. */
+static bool run_as_helper(int argc, char ** argv, int * exit_code) {
+    if (argc < 2) return false;
+    *exit_code = 1;
+    int fds[2];
+    if (strcmp(argv[1], "--metadata-scan-worker") == 0) {
+        if (argc == 4 && parse_fd(argv[2], &fds[0]) && parse_fd(argv[3], &fds[1]))
+            *exit_code = metadata_scan_worker_run(fds[0], fds[1]);
+        return true;
+    }
+    if (strcmp(argv[1], "--metadata-artwork-helper") == 0) {
+        if (argc == 5 && parse_fd(argv[2], &fds[0]))
+            *exit_code = metadata_artwork_helper_run(argv[3], fds[0], parse_artwork_priority(argv[4]));
+        return true;
+    }
+    return false;
+}
 
 #ifndef HOST_BUILD
-    boot_checkpoint("main entered");
-
+static void prepare_device(void) {
     /* Fallback library search path on the writable partition, for restoring
      * a shared library the read-only squashfs rootfs is missing without
      * needing a reflash (e.g. libldacdec.so, required by bluealsa). */
@@ -744,12 +732,11 @@ int main(int argc, char ** argv) {
     boot_checkpoint("firmware_update_check_boot_combo begin");
     firmware_update_check_boot_combo();
     boot_checkpoint("firmware_update_check_boot_combo done");
+}
 #endif
 
-    /* 1. Initialize LVGL core */
-#ifndef HOST_BUILD
+static void init_lvgl(void) {
     boot_checkpoint("lv_init begin");
-#endif
     lv_init();
     /* Continuous corners: the closest superellipse (exponent 3.4, 1.55x the
      * style radius) to Apple's rounded rects. */
@@ -757,33 +744,18 @@ int main(int argc, char ** argv) {
 
     /* Register the custom tick source */
     lv_tick_set_cb(custom_tick_get);
-#ifndef HOST_BUILD
     boot_checkpoint("lv_init done");
-#endif
-
-    /* All app styles and default-font users assume these descriptors are
-     * ready. Load them before display creation, theme setup, or splash UI. */
-#ifndef HOST_BUILD
-    boot_checkpoint("ui_fonts_init begin");
-#endif
-    if (!ui_fonts_init()) {
-#ifndef HOST_BUILD
-        boot_checkpoint("ui_fonts_init FAILED, returning 1");
-#endif
-        return 1;
-    }
-#ifndef HOST_BUILD
-    boot_checkpoint("ui_fonts_init done");
-#endif
+}
 
 #ifdef HOST_BUILD
+static lv_display_t * init_display_and_input(void) {
     printf("Initializing Host Build (SDL2 Simulation at %dx%d)...\n", SCREEN_WIDTH, SCREEN_HEIGHT);
 
     /* Create SDL2 window and display */
     lv_display_t * disp = lv_sdl_window_create(SCREEN_WIDTH, SCREEN_HEIGHT);
     if (!disp) {
         fprintf(stderr, "Error: Failed to create SDL2 window\n");
-        return 1;
+        return NULL;
     }
     ui_wake_init(); /* workers cut the loop's sleep short here too */
     settings_load(&current_settings);
@@ -803,56 +775,10 @@ int main(int argc, char ** argv) {
     if (kbd) {
         lv_indev_set_display(kbd, disp);
     }
+    return disp;
+}
 #else
-    printf("Initializing Target Build (Linux Framebuffer and EVDEV touch)...\n");
-
-    /* Create Framebuffer display */
-    boot_checkpoint("lv_linux_fbdev_create begin");
-    lv_display_t * disp = lv_linux_fbdev_create();
-    if (!disp) {
-        fprintf(stderr, "Error: Failed to create Linux framebuffer display\n");
-        boot_checkpoint("lv_linux_fbdev_create FAILED, returning 1");
-        return 1;
-    }
-    boot_checkpoint("lv_linux_fbdev_create done");
-    boot_checkpoint("wait_for_fbdev_ready begin");
-    if (!wait_for_fbdev_ready("/dev/fb0", 50, 100)) {
-        fprintf(stderr, "Warning: /dev/fb0 not ready after 5s of retries, proceeding anyway...\n");
-    }
-    boot_checkpoint("wait_for_fbdev_ready done");
-    boot_checkpoint("lv_linux_fbdev_set_file begin");
-    if (lv_linux_fbdev_set_file(disp, "/dev/fb0") != LV_RESULT_OK) {
-        fprintf(stderr, "Error: Failed to open framebuffer device /dev/fb0\n");
-        boot_checkpoint("lv_linux_fbdev_set_file FAILED, returning 1");
-        return 1;
-    }
-    boot_checkpoint("lv_linux_fbdev_set_file done");
-    ui_frame_trace_install(disp);
-
-    boot_checkpoint("display settings_load begin");
-    settings_load(&current_settings);
-    boot_checkpoint("display settings_load done");
-    if (current_settings.screen_upside_down) {
-        lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_180);
-    }
-
-    /* The optional player splash is disabled at zero duration; boot artwork
-     * remains owned by the loader. */
-    boot_checkpoint("gui_show_boot_splash begin");
-    gui_show_boot_splash();
-    boot_checkpoint("gui_show_boot_splash done");
-
-    boot_checkpoint("settle_sd_mount_during_splash begin");
-    settle_sd_mount_during_splash();
-    boot_checkpoint("settle_sd_mount_during_splash done");
-    /* Tells tools on a computer which player this card belongs to. Skipped
-     * without a card; a read-only card simply keeps its old file. */
-    if (sd_mount_point_mounted()) (void) device_info_publish(SD_COMPAS_ROOT);
-
-    boot_checkpoint("ui_wake_init begin");
-    ui_wake_init();
-    boot_checkpoint("ui_wake_init done");
-
+static void init_touch(lv_display_t * disp) {
     /* Create Touch Input device via evdev. Auto-detect the touch controller
      * by name first (works on the R1's Hynitron "hyn_ts"); fall back to
      * guessing event0/event1 for variants where that lookup doesn't match. */
@@ -882,6 +808,59 @@ int main(int argc, char ** argv) {
     } else {
         fprintf(stderr, "Warning: No touch input device found.\n");
     }
+}
+
+static lv_display_t * init_display_and_input(void) {
+    printf("Initializing Target Build (Linux Framebuffer and EVDEV touch)...\n");
+
+    /* Create Framebuffer display */
+    boot_checkpoint("lv_linux_fbdev_create begin");
+    lv_display_t * disp = lv_linux_fbdev_create();
+    if (!disp) {
+        fprintf(stderr, "Error: Failed to create Linux framebuffer display\n");
+        boot_checkpoint("lv_linux_fbdev_create FAILED, returning 1");
+        return NULL;
+    }
+    boot_checkpoint("lv_linux_fbdev_create done");
+    boot_checkpoint("wait_for_fbdev_ready begin");
+    if (!wait_for_fbdev_ready("/dev/fb0", 50, 100)) {
+        fprintf(stderr, "Warning: /dev/fb0 not ready after 5s of retries, proceeding anyway...\n");
+    }
+    boot_checkpoint("wait_for_fbdev_ready done");
+    boot_checkpoint("lv_linux_fbdev_set_file begin");
+    if (lv_linux_fbdev_set_file(disp, "/dev/fb0") != LV_RESULT_OK) {
+        fprintf(stderr, "Error: Failed to open framebuffer device /dev/fb0\n");
+        boot_checkpoint("lv_linux_fbdev_set_file FAILED, returning 1");
+        return NULL;
+    }
+    boot_checkpoint("lv_linux_fbdev_set_file done");
+    ui_frame_trace_install(disp);
+
+    boot_checkpoint("display settings_load begin");
+    settings_load(&current_settings);
+    boot_checkpoint("display settings_load done");
+    if (current_settings.screen_upside_down) {
+        lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_180);
+    }
+
+    /* The optional player splash is disabled at zero duration; boot artwork
+     * remains owned by the loader. */
+    boot_checkpoint("gui_show_boot_splash begin");
+    gui_show_boot_splash();
+    boot_checkpoint("gui_show_boot_splash done");
+
+    boot_checkpoint("settle_sd_mount_during_splash begin");
+    settle_sd_mount_during_splash();
+    boot_checkpoint("settle_sd_mount_during_splash done");
+    /* Tells tools on a computer which player this card belongs to. Skipped
+     * without a card; a read-only card simply keeps its old file. */
+    if (sd_mount_point_mounted()) (void) device_info_publish(SD_COMPAS_ROOT);
+
+    boot_checkpoint("ui_wake_init begin");
+    ui_wake_init();
+    boot_checkpoint("ui_wake_init done");
+
+    init_touch(disp);
 
     /* Physical volume/skip/play-pause buttons: a separate poller thread,
      * since they're media-key shortcuts (act regardless of what's focused),
@@ -889,45 +868,41 @@ int main(int argc, char ** argv) {
     boot_checkpoint("hw_buttons_init begin");
     hw_buttons_init();
     boot_checkpoint("hw_buttons_init done");
+    return disp;
+}
 #endif
 
-    /* 2. Initialize audio playback and the application GUI */
+static void init_app(void) {
 #ifndef HOST_BUILD
     boot_checkpoint("sync_sound_device_nodes begin");
     sync_sound_device_nodes();
     boot_checkpoint("sync_sound_device_nodes done");
+#endif
     boot_checkpoint("audio_init begin");
-#endif
     audio_init();
-#ifndef HOST_BUILD
     boot_checkpoint("audio_init done");
-#endif
-#ifndef HOST_BUILD
     boot_checkpoint("gui_init begin");
-#endif
     gui_init(SCREEN_WIDTH, SCREEN_HEIGHT);
-#ifndef HOST_BUILD
     boot_checkpoint("gui_init done");
-#endif
 
     /* Complete the fallback chain only after every startup screen is built,
      * so the first paint uses the same fonts as later redraws. */
-#ifndef HOST_BUILD
     boot_checkpoint("startup fallback fonts begin");
-#endif
     fallback_font_load_now();
     /* Startup snapshots precede fallback loading. Rebuild them so transitions
      * use the same multilingual fonts as the live screens. */
     gui_navigation_invalidate_font_snapshots();
-#ifndef HOST_BUILD
     boot_checkpoint("startup fallback fonts done");
-#endif
+}
 
-    /* 3. Main event loop */
-    printf("Entering main event loop...\n");
-#ifndef HOST_BUILD
-    boot_checkpoint("entering main loop");
-#endif
+typedef struct {
+    uint32_t last_real_tick; /* what LVGL's clock has been advanced to */
+    uint32_t render_start_tick;
+    bool rendered_once;
+} main_loop_t;
+
+/* Hands the clock and the rendering over from LVGL to the main loop. */
+static void main_loop_begin(main_loop_t * loop, lv_display_t * disp) {
     /* LVGL calls its registered tick callback thousands of times per second.
      * The startup callback keeps real time advancing during eager setup;
      * switch to the in-memory tick counter for runtime to avoid even the
@@ -937,7 +912,7 @@ int main(int argc, char ** argv) {
     /* Preserve LVGL's exact clock domain across the handoff to prevent
      * wraparound differences with interactive timeout baselines. */
     uint32_t lvgl_handoff_tick = lv_tick_get();
-    uint32_t last_real_tick = custom_tick_get();
+    loop->last_real_tick = custom_tick_get();
     lv_tick_inc(lvgl_handoff_tick);
     lv_tick_set_cb(NULL);
 #ifndef HOST_BUILD
@@ -945,185 +920,217 @@ int main(int argc, char ** argv) {
      * runtime clock that update_timer_cb will read, not the boot clock. */
     gui_reset_interactive_timeout_baseline();
 #endif
-#ifndef HOST_BUILD
-    bool first_mainloop_handler = true;
+    /* The loop renders after the timers (see render_frame()); the refresh timer
+     * keeps its pause/resume/ready rules but must not also fire on its own
+     * 16 ms period, which drifts against the panel's vsync. */
+    lv_timer_t * refr_timer = lv_display_get_refr_timer(disp);
+    if (refr_timer) {
+        lv_timer_set_period(refr_timer, 1000);
+        /* The handler must never render by itself: a render in the middle
+         * of the timer list leaves the later timers' damage for a second
+         * render in the same pass. */
+        lv_timer_set_cb(refr_timer, refr_timer_stub_cb);
+    }
+    loop->render_start_tick = 0;
+    loop->rendered_once = false;
+}
+
+static void note_ui_activity(lv_display_t * disp, uint32_t now_tick) {
+    /* Ignore perpetual spinners/marquees: only interaction should defer scans. */
+    bool ui_active = lv_display_get_inactive_time(disp) < 50 ||
+                     gui_navigation_transition_in_progress() || transition_compositor_is_active();
+    for (lv_indev_t *input = lv_indev_get_next(NULL); input; input = lv_indev_get_next(input))
+        ui_active |= lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED ||
+                     lv_indev_get_scroll_obj(input) != NULL;
+    if (ui_active)
+        atomic_store_explicit(&library_scan_last_ui_activity_ms, now_tick, memory_order_relaxed);
+}
+
+static bool refresh_allowed(lv_display_t * disp) {
+    lv_timer_t * refr_timer = lv_display_get_refr_timer(disp);
+    return refr_timer && !lv_timer_get_paused(refr_timer);
+}
+
+/* Render here, after every timer and result of this pass, not from the
+ * refresh timer's own period: that period drifted against the panel's
+ * 16.3 ms vsync, so a frame sometimes started just before the vsync
+ * and was presented a whole refresh late. The pan blocks until the
+ * vsync, so the loop locks onto the panel instead. The refresh timer
+ * still carries every pause/resume/ready rule (screen off, RAM-stage,
+ * lyrics barrier): it is only rendered when it is not paused. */
+static void render_frame(main_loop_t * loop, lv_display_t * disp, uint32_t now_tick) {
+    /* Never more than one render per refresh period, whatever woke the
+     * loop (a flood of worker notifies) and whether or not the pan blocks. */
+    if (refresh_allowed(disp) &&
+        (!loop->rendered_once || now_tick - loop->render_start_tick >= LV_DEF_REFR_PERIOD)) {
+        loop->render_start_tick = now_tick;
+        loop->rendered_once = true;
+        lv_display_refr_timer(lv_display_get_refr_timer(disp));
+#ifdef UI_PERF_TRACE
+        ui_blit_verify_after_render();
 #endif
+    }
+}
+
+/* How long to sleep, from what LVGL's timers asked for. */
+static uint32_t sleep_time(const main_loop_t * loop, lv_display_t * disp, uint32_t time_till_next) {
+    /* With lv_tick_set_cb(NULL), LVGL's tick stays frozen across lv_timer_handler(), so blocking callbacks
+     * (e.g. ~16 ms fbdev vsync pan) are missing from time_till_next. Subtract elapsed handler time from the sleep
+     * without moving last_real_tick, so the next lv_tick_inc() still measures loop-top to loop-top. */
+    uint32_t handler_elapsed_ms = custom_tick_get() - loop->last_real_tick;
+    if (time_till_next > handler_elapsed_ms) time_till_next -= handler_elapsed_ms;
+    else time_till_next = 0;
+    /* Cap idle sleep duration: lv_timer_handler() returns LV_NO_TIMER_READY
+     * (0xFFFFFFFF) when no unpaused timers are ready, which would overflow
+     * microsecond conversion. */
+    /* While the backlight is off, LVGL's display-refresh timer is paused and only the 500 ms update timer needs
+     * service; raise the idle sleep cap from 100 ms to 500 ms using the shared backlight_screen_is_on() state. */
+    uint32_t idle_cap_ms = backlight_screen_is_on() ? 100 : 500;
+    if (time_till_next > idle_cap_ms) time_till_next = idle_cap_ms;
+    /* Damage queued while rendering (or by a result) asks for another frame:
+     * keep the old one-render-per-refresh-period rate, measured from this
+     * render's start, instead of spinning when nothing blocks. Only while
+     * the display really has invalidated areas: otherwise sleep in full. */
+    if (refresh_allowed(disp) && backlight_screen_is_on() && disp->inv_p > 0) {
+        uint32_t since_render = custom_tick_get() - loop->render_start_tick;
+        uint32_t until_next = since_render >= LV_DEF_REFR_PERIOD ? 0 : LV_DEF_REFR_PERIOD - since_render;
+        if (time_till_next > until_next) time_till_next = until_next;
+    }
+    return time_till_next;
+}
+
+#ifndef HOST_BUILD
+static void handle_wake(main_loop_t * loop, unsigned ready) {
+    FRAME_TRACE(UI_FRAME_TRACE_EVENT_HANDLER_BEGIN, ready, 1);
+    /* Advance ticks before dispatch: gestures must see real event
+     * time even after an idle wait. The handler accounts the rest. */
+    uint32_t input_tick = advance_tick_to_now(&loop->last_real_tick);
+    if ((ready & UI_WAKE_TOUCH_ERROR) && event_touch) {
+        /* Persistent error readiness cannot be consumed as data. */
+        fprintf(stderr, "Touch input: descriptor error, removing device\n");
+        lv_evdev_delete(event_touch);
+    } else if ((ready & UI_WAKE_TOUCH) && event_touch) {
+        atomic_store_explicit(&library_scan_last_ui_activity_ms, input_tick, memory_order_relaxed);
+        lv_indev_read(event_touch);
+        /* Explicitly preserve stationary long presses. LVGL also
+         * resumes this timer in its pointer press handler. */
+        ui_input_set_runtime_timer(event_touch, true);
+    }
+    if (ready & UI_WAKE_WORKER) gui_process_input_wake();
+    FRAME_TRACE(UI_FRAME_TRACE_EVENT_HANDLER_END, ready, 1);
+}
+#endif
+
+/* Sleeps, or until touch, a button or a worker needs the loop. */
+static void sleep_until_needed(main_loop_t * loop, uint32_t time_till_next) {
+    FRAME_TRACE(UI_FRAME_TRACE_EVENT_SLEEP_BEGIN, time_till_next, 0);
+#ifndef HOST_BUILD
+    if (ui_wake_enabled()) {
+        /* LVGL has no public enabled/transition getter. Mirror its read
+         * preconditions here: a disabled reader cannot drain a ready fd. */
+        bool can_read_touch = ui_event_input_can_read(event_touch);
+        unsigned ready = ui_wake_wait(can_read_touch ? event_touch_fd : -1, time_till_next);
+        FRAME_TRACE(UI_FRAME_TRACE_EVENT_SLEEP_END, time_till_next, 0);
+        if (ready) handle_wake(loop, ready);
+        return;
+    }
+#endif
+    /* Button presses notify too: consume them now, like the event loop does. */
+    if (ui_wake_sleep(time_till_next)) {
+        advance_tick_to_now(&loop->last_real_tick);
+        gui_process_input_wake();
+    }
+    FRAME_TRACE(UI_FRAME_TRACE_EVENT_SLEEP_END, time_till_next, 0);
+}
+
+/* Timers and worker results, then one frame, then sleep. */
+static void main_loop_pass(main_loop_t * loop, lv_display_t * disp, bool first) {
+    uint32_t real_tick = custom_tick_get();
+    lv_tick_inc(main_loop_tick_gap(real_tick, loop->last_real_tick));
+    loop->last_real_tick = real_tick;
+    FRAME_TRACE(UI_FRAME_TRACE_EVENT_HANDLER_BEGIN, 0, 0);
+    if (first) boot_checkpoint("first mainloop handler begin");
+    /* A worker published a result: let the pollers that only check "is the
+     * job done" run in this very pass, then apply what they found below. */
+    bool jobs_ready = ui_wake_take_jobs() || gui_jobs_take_deferred();
+    if (jobs_ready) gui_jobs_dispatch_begin();
+    uint32_t time_till_next = lv_timer_handler();
+    if (jobs_ready) gui_jobs_dispatch_end();
+
+    uint32_t now_tick = custom_tick_get();
+    note_ui_activity(disp, now_tick);
+    render_frame(loop, disp, now_tick);
+    FRAME_TRACE(UI_FRAME_TRACE_EVENT_HANDLER_END, time_till_next, 0);
+#ifndef HOST_BUILD
+    if (first) {
+        boot_checkpoint("first mainloop handler end");
+        boot_checkpoint(lv_linux_fbdev_last_present_succeeded(disp)
+                            ? "startup first present succeeded"
+                            : "startup first present failed");
+    }
+#endif
+    sleep_until_needed(loop, sleep_time(loop, disp, time_till_next));
+}
+
+int main(int argc, char ** argv) {
+    install_signal_handlers();
+    fprintf(stdout, "Player model: %s\n", app_board_marker());
+
+    int exit_code;
+    if (run_as_helper(argc, argv, &exit_code)) return exit_code;
+#ifndef HOST_BUILD
+    crash_player_pid = getpid();
+    /* After the helper dispatch above, so helper processes never lock. */
+    code_lock_audio();
+#endif
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    printf("Starting compas_player...\n");
+    /* PEQ saves target this directory directly; create it before audio_init()
+     * can load or persist the profile on both host and device builds. */
+    (void) mkdir(INTERNAL_COMPAS_DIR, 0755);
+
+#ifndef HOST_BUILD
+    boot_checkpoint("main entered");
+    prepare_device();
+#endif
+
+    init_lvgl();
+
+    /* All app styles and default-font users assume these descriptors are
+     * ready. Load them before display creation, theme setup, or splash UI. */
+    boot_checkpoint("ui_fonts_init begin");
+    if (!ui_fonts_init()) {
+        boot_checkpoint("ui_fonts_init FAILED, returning 1");
+        return 1;
+    }
+    boot_checkpoint("ui_fonts_init done");
+
+    lv_display_t * disp = init_display_and_input();
+    if (!disp) return 1;
+    init_app();
+
+    printf("Entering main event loop...\n");
+    boot_checkpoint("entering main loop");
+    main_loop_t loop;
+    main_loop_begin(&loop, disp);
+    bool first = true;
     /* HOST_BUILD only: a stray SIGINT on the real device must NOT reach this
      * loop's exit path -- falling through to gui_deinit(); return 0; makes
      * run_player_supervised() (src/bootloader/app/main.c) treat it as a clean,
      * intentional shutdown request and power the device off. sigint_handler
-     * is only ever wired up under HOST_BUILD (see main()'s own signal()
-     * call above), so `running` never leaves 1 on-device either way, but
+     * is only ever wired up under HOST_BUILD (see
+     * install_signal_handlers()), so `running` never leaves 1 on-device either way, but
      * looping on the literal constant here keeps that guarantee visible at
      * the one place it actually matters instead of relying on a variable
      * defined and set far away. */
-    /* The loop below renders after the timers (see there); the refresh timer
-     * keeps its pause/resume/ready rules but must not also fire on its own
-     * 16 ms period, which drifts against the panel's vsync. */
-    {
-        lv_timer_t * refr_timer = lv_display_get_refr_timer(disp);
-        if (refr_timer) {
-            lv_timer_set_period(refr_timer, 1000);
-            /* The handler must never render by itself: a render in the middle
-             * of the timer list leaves the later timers' damage for a second
-             * render in the same pass. */
-            lv_timer_set_cb(refr_timer, refr_timer_stub_cb);
-        }
-    }
-    uint32_t render_start_tick = 0;
-    bool rendered_once = false;
 #ifdef HOST_BUILD
     while (running) {
 #else
     while (1) {
 #endif
-        uint32_t real_tick = custom_tick_get();
-        lv_tick_inc(main_loop_tick_gap(real_tick, last_real_tick));
-        last_real_tick = real_tick;
-#ifdef UI_PERF_TRACE
-        ui_frame_trace_event(UI_FRAME_TRACE_EVENT_HANDLER_BEGIN, 0, 0);
-#endif
-#ifndef HOST_BUILD
-        if (first_mainloop_handler)
-            boot_checkpoint("first mainloop handler begin");
-#endif
-        /* A worker published a result: let the pollers that only check "is the
-         * job done" run in this very pass, then apply what they found below. */
-        bool jobs_ready = ui_wake_take_jobs() || gui_jobs_take_deferred();
-        if (jobs_ready) gui_jobs_dispatch_begin();
-        uint32_t time_till_next = lv_timer_handler();
-        if (jobs_ready) gui_jobs_dispatch_end();
-        /* Render here, after every timer and result of this pass, not from the
-         * refresh timer's own period: that period drifted against the panel's
-         * 16.3 ms vsync, so a frame sometimes started just before the vsync
-         * and was presented a whole refresh late. The pan blocks until the
-         * vsync, so the loop locks onto the panel instead. The refresh timer
-         * still carries every pause/resume/ready rule (screen off, RAM-stage,
-         * lyrics barrier): it is only rendered when it is not paused. */
-        uint32_t now_tick = custom_tick_get();
-        /* Ignore perpetual spinners/marquees: only interaction should defer scans. */
-        bool ui_active = lv_display_get_inactive_time(disp) < 50 ||
-                         gui_navigation_transition_in_progress() || transition_compositor_is_active();
-        for (lv_indev_t *input = lv_indev_get_next(NULL); input; input = lv_indev_get_next(input))
-            ui_active |= lv_indev_get_state(input) == LV_INDEV_STATE_PRESSED ||
-                         lv_indev_get_scroll_obj(input) != NULL;
-        if (ui_active)
-            atomic_store_explicit(&library_scan_last_ui_activity_ms, now_tick, memory_order_relaxed);
-        lv_timer_t * refr_timer = lv_display_get_refr_timer(disp);
-        /* Never more than one render per refresh period, whatever woke the
-         * loop (a flood of worker notifies) and whether or not the pan blocks. */
-        if (refr_timer && !lv_timer_get_paused(refr_timer) &&
-            (!rendered_once || now_tick - render_start_tick >= LV_DEF_REFR_PERIOD)) {
-            render_start_tick = now_tick;
-            rendered_once = true;
-            lv_display_refr_timer(refr_timer);
-#ifdef UI_PERF_TRACE
-            ui_blit_verify_after_render();
-#endif
-        }
-#ifdef UI_PERF_TRACE
-        ui_frame_trace_event(UI_FRAME_TRACE_EVENT_HANDLER_END, time_till_next, 0);
-#endif
-#ifndef HOST_BUILD
-        if (first_mainloop_handler) {
-            boot_checkpoint("first mainloop handler end");
-            boot_checkpoint(lv_linux_fbdev_last_present_succeeded(disp)
-                                ? "startup first present succeeded"
-                                : "startup first present failed");
-        }
-#endif
-#ifndef HOST_BUILD
-        first_mainloop_handler = false;
-#endif
-        /* After lv_tick_set_cb(NULL), LVGL's tick stays frozen at the loop-top
-         * lv_tick_inc() value for this entire handler pass. lv_timer_exec()
-         * stamps timer->last_run = lv_tick_get() (that frozen value)
-         * immediately before invoking the callback, so a blocking callback --
-         * the transition compositor waiting on FBIOPAN_DISPLAY vsync,
-         * commonly ~16ms -- is invisible to LVGL's time_till_next math, which
-         * then returns the timer's full period again. Sleeping that full
-         * amount on top of time already spent doubles the cycle. One extra
-         * custom_tick_get() here is cheap next to the thousands of
-         * clock_gettime() calls the NULL-cb handoff was designed to avoid.
-         * last_real_tick is left at the loop-top read: the next lv_tick_inc()
-         * must still measure loop-top-to-loop-top, independent of this
-         * sleep-only correction. */
-        uint32_t handler_elapsed_ms = custom_tick_get() - real_tick;
-        if (time_till_next > handler_elapsed_ms) time_till_next -= handler_elapsed_ms;
-        else time_till_next = 0;
-        /* Cap idle sleep duration: lv_timer_handler() returns LV_NO_TIMER_READY
-         * (0xFFFFFFFF) when no unpaused timers are ready, which would overflow
-         * microsecond conversion. */
-        /* Screen-off CPU/battery optimization: while the backlight is off,
-         * gui.c's own update_timer_cb() (still running every 500ms -- see
-         * its own comment on why that keeps going regardless) is the only
-         * timer that still needs prompt service; LVGL's display-refresh
-         * timer is paused for the same duration (see gui.c's screen_just_
-         * woke/screen_on_now handling), so there's nothing display-related
-         * this loop needs to wake up quickly for. Raising the idle cap to
-         * match that 500ms cadence while off (kept at 100ms while on, for
-         * touch/animation responsiveness) is what actually cuts main-loop
-         * wakeups -- backlight_screen_is_on() is the same shared source of
-         * truth gui.c itself uses, so this can never disagree with the
-         * paused/resumed state of the refresh timer. */
-        uint32_t idle_cap_ms = backlight_screen_is_on() ? 100 : 500;
-        if (time_till_next > idle_cap_ms) time_till_next = idle_cap_ms;
-        /* Damage queued while rendering (or by a result) asks for another frame:
-         * keep the old one-render-per-refresh-period rate, measured from this
-         * render's start, instead of spinning when nothing blocks. Only while
-         * the display really has invalidated areas: otherwise sleep in full. */
-        if (refr_timer && !lv_timer_get_paused(refr_timer) && backlight_screen_is_on() && disp->inv_p > 0) {
-            uint32_t since_render = custom_tick_get() - render_start_tick;
-            uint32_t until_next = since_render >= LV_DEF_REFR_PERIOD ? 0 : LV_DEF_REFR_PERIOD - since_render;
-            if (time_till_next > until_next) time_till_next = until_next;
-        }
-#ifdef UI_PERF_TRACE
-        ui_frame_trace_event(UI_FRAME_TRACE_EVENT_SLEEP_BEGIN, time_till_next, 0);
-#endif
-#ifndef HOST_BUILD
-        if (ui_wake_enabled()) {
-            /* LVGL has no public enabled/transition getter. Mirror its read
-             * preconditions here: a disabled reader cannot drain a ready fd. */
-            bool can_read_touch = ui_event_input_can_read(event_touch);
-            unsigned ready = ui_wake_wait(can_read_touch ? event_touch_fd : -1, time_till_next);
-#ifdef UI_PERF_TRACE
-            ui_frame_trace_event(UI_FRAME_TRACE_EVENT_SLEEP_END, time_till_next, 0);
-#endif
-            if (ready) {
-#ifdef UI_PERF_TRACE
-                ui_frame_trace_event(UI_FRAME_TRACE_EVENT_HANDLER_BEGIN, ready, 1);
-#endif
-                /* Advance ticks before dispatch: gestures must see real event
-                 * time even after an idle wait. The handler accounts the rest. */
-                uint32_t input_tick = advance_tick_to_now(&last_real_tick);
-                if ((ready & UI_WAKE_TOUCH_ERROR) && event_touch) {
-                    /* Persistent error readiness cannot be consumed as data. */
-                    fprintf(stderr, "Touch input: descriptor error, removing device\n");
-                    lv_evdev_delete(event_touch);
-                } else if ((ready & UI_WAKE_TOUCH) && event_touch) {
-                    atomic_store_explicit(&library_scan_last_ui_activity_ms, input_tick, memory_order_relaxed);
-                    lv_indev_read(event_touch);
-                    /* Explicitly preserve stationary long presses. LVGL also
-                     * resumes this timer in its pointer press handler. */
-                    ui_input_set_runtime_timer(event_touch, true);
-                }
-                if (ready & UI_WAKE_WORKER) gui_process_input_wake();
-#ifdef UI_PERF_TRACE
-                ui_frame_trace_event(UI_FRAME_TRACE_EVENT_HANDLER_END, ready, 1);
-#endif
-            }
-        } else
-#endif
-        {
-        /* Button presses notify too: consume them now, like the event loop does. */
-        if (ui_wake_sleep(time_till_next)) {
-            advance_tick_to_now(&last_real_tick);
-            gui_process_input_wake();
-        }
-#ifdef UI_PERF_TRACE
-        ui_frame_trace_event(UI_FRAME_TRACE_EVENT_SLEEP_END, time_till_next, 0);
-#endif
-        }
+        main_loop_pass(&loop, disp, first);
+        first = false;
     }
 
     waveform_shutdown();

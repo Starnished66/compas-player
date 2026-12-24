@@ -309,22 +309,9 @@ void audio_commit_hw_volume_curve(void) {
     pthread_mutex_unlock(&audio_mutex);
 }
 
-/* Reapplies immediately at whatever volume is currently authoritative, so
- * a curve switch is audible right away rather than waiting for the next
- * slider touch -- for the normal "an already-loaded, running plugin
- * changes its curve" case only, see this function's own doc comment in
- * audio.h. Mutates the LIVE pair directly, under one lock alongside the
- * write -- NOT via audio_stage_custom_hw_volume_curve()/
- * audio_commit_hw_volume_curve(), which operate on the separate STAGED
- * pair a plugin (re)load transaction uses; this path runs outside any
- * such transaction; touching STAGED here would leave it holding a value
- * that doesn't belong to (and could leak into) whatever transaction
- * starts next. Deliberately NOT implemented via audio_set_volume():
- * that bumps volume_set_generation as a brand-new synchronous command,
- * which would silently invalidate a newer audio_request_volume() (an
- * in-flight slider-drag sample) already queued on the worker thread by
- * the time it runs -- this only ever touches the hardware register, not
- * that generation counter. */
+/* Live curve update outside plugin reload transactions: mutates live state
+ * (not staged) and reapplies hardware volume under audio_mutex without calling
+ * audio_set_volume(), which would bump generation and cancel queued slider drags. */
 void audio_set_custom_hw_volume_curve(const uint8_t * curve) {
     pthread_mutex_lock(&audio_mutex);
     custom_hw_curve_active = (curve != NULL);

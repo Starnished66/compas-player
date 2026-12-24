@@ -240,16 +240,11 @@ int metadata_db_get_genre_count(void);
  * "now playing" position in this same order. */
 int metadata_db_get_songs_page_by_recency(int offset, int max_rows, song_row_t * out_rows);
 
-/* Offset-paginated page of distinct values, ordered alphabetically
- * (ASCII case-insensitive). ARTIST/ALBUM_ARTIST/ALBUM use tagcache's indexed
- * groups; GENRE streams song ranks and retains only the bounded distinct-name
- * aggregate. Every real album caller wants "all albums" grouped by the *pair*
- * (album, album_artist) instead, which is what metadata_db_get_albums_
- * page_filtered() below does -- ALBUM here would just group by album name
- * alone, merging different artists' same-titled albums, so nothing calls
- * it that way). Returns the number of rows written into out_rows (a
- * caller-owned buffer of at least max_rows entries) -- fewer than max_rows
- * (including 0) means this was the last page. */
+/* Offset-paginated distinct values, ordered ASCII case-insensitively.
+ * ARTIST/ALBUM_ARTIST/ALBUM use tagcache indexes; GENRE streams song ranks.
+ * Use metadata_db_get_albums_page_filtered() for (album, album_artist) pairs
+ * instead of grouping by album name alone. Returns rows written to caller-
+ * owned out_rows (fewer than max_rows, including 0, marks the last page). */
 typedef enum { METADATA_DB_GROUP_ARTIST, METADATA_DB_GROUP_ALBUM_ARTIST, METADATA_DB_GROUP_ALBUM, METADATA_DB_GROUP_GENRE } metadata_db_group_kind_t;
 int metadata_db_get_groups_page(metadata_db_group_kind_t kind, int offset, int max_rows, group_row_t * out_rows);
 
@@ -327,16 +322,10 @@ int64_t metadata_db_get_group_offset(metadata_db_group_kind_t kind, const char *
 /* The album (name, album artist) as the Albums list has it now; false when it is not listed. */
 bool metadata_db_resolve_album_group(const char * name, const char * album_artist, group_row_t * out);
 
-/* 27-entry (A-Z, then '#') table of "display offset of the first entry at
- * or after this letter", matching gui.c's "jump forward to nearest match"
- * semantics. Built by walking the already-sorted in-memory group or title
- * index once -- out_table[i] for i in 0..25 is a letter's offset (-1 if
- * nothing sorts at/after it); out_table[26] is 0 if any row sorts before
- * 'A' (digits/symbols), else -1. kind selects which of the four top-level
- * library screens' own order to match: ARTIST/ALBUM_ARTIST/ALBUM as in
- * metadata_db_get_groups_page()/metadata_db_get_albums_page_filtered()
- * (offsets are into that grouped list), or METADATA_DB_AZ_ALL_SONGS for
- * the ungrouped All Songs screen's title-ordered list. */
+/* 27-entry (A-Z, then '#') jump table mapping each letter to the first display
+ * offset at or after it (-1 if none); out_table[26] is 0 if any row sorts
+ * before 'A', else -1. kind selects the matching top-level grouped list order
+ * (ARTIST/ALBUM_ARTIST/ALBUM) or title-ordered All Songs. */
 typedef enum {
     METADATA_DB_AZ_ARTIST,
     METADATA_DB_AZ_ALBUM_ARTIST,
@@ -360,19 +349,10 @@ typedef struct {
                  * ordinary unfiltered row tap at that offset. */
 } metadata_db_search_hit_t;
 
-/* Case-insensitive substring search (matching gui.c's own former in-memory
- * search_matches() semantics -- plain substring, not a raw LIKE pattern, so
- * the needle's own '%'/'_'/'\' are escaped first) against the column each
- * screen's own paged display leads its ORDER BY with, capped at max_rows
- * results (same bounded-search-cache convention as metadata_db_search_
- * songs()'s own cap) and returned in that same alphabetical order. An empty
- * needle always returns 0 (gui.c's search shows nothing until you've
- * actually typed something, not the unfiltered list). METADATA_DB_AZ_ALL_
- * SONGS matches against the raw title column only, not the basename
- * fallback metadata_db_song_display_title() shows for an untagged file (no
- * embedded title) -- same accepted divergence class as metadata_db_get_az_
- * table()'s own Unicode-ordering caveat, not worth a second query pass for
- * what's normally a small minority of a library. */
+/* Case-insensitive plain substring search (wildcards '%', '_', '\' escaped)
+ * against the primary sort column for kind, capped at max_rows in alphabetical
+ * order. Returns 0 for an empty needle. ALL_SONGS searches the raw title tag
+ * only, not the filename basename fallback used for untagged tracks. */
 int metadata_db_search_names(metadata_db_az_kind_t kind, const char * needle, int max_rows,
                               metadata_db_search_hit_t * out_hits);
 
@@ -510,16 +490,11 @@ void metadata_db_song_play_count_increment(const char * path);
  * *out_count is 0 if there's no play history yet. */
 void metadata_db_load_top_played_songs(int limit, char *** out_paths, int * out_count);
 
-/* Recently Played: library songs with a last-played stamp, newest first
- * (ties by ascending song ID). tagcache keeps only each song's latest play
- * time, not a play log, so a song appears once however often it was played;
- * plays of paths outside the library (remote_state sidecar) are not listed.
- * Both calls see at most the newest METADATA_DB_RECENTLY_PLAYED_MAX songs.
- * The loader follows metadata_db_load_top_played_songs()'s array convention.
- * The page call writes up to max_rows rows from offset into out_rows and,
- * when non-NULL, each row's Unix play time into out_last_played; *out_total
- * receives the capped number of available songs. Returns rows written, or
- * -1 when the database is unavailable or out of memory. */
+/* Recently played library songs, newest first (ties by ascending song ID),
+ * capped at METADATA_DB_RECENTLY_PLAYED_MAX; each song appears once and paths
+ * outside the library are excluded. The page call writes up to max_rows into
+ * out_rows, optional Unix timestamps into out_last_played, and capped total
+ * into *out_total. Returns rows written, or -1 if DB is unavailable or OOM. */
 #define METADATA_DB_RECENTLY_PLAYED_MAX 500
 void metadata_db_load_recently_played_songs(int limit, char *** out_paths, int * out_count);
 int metadata_db_get_recently_played_page(int offset, int max_rows, song_row_t * out_rows,

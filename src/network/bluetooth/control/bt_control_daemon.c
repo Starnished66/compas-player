@@ -4,19 +4,9 @@
 #endif
 #include "bluetooth_control_internal.h"
 
-/* /etc/init.d/S80_bt_init always starts a second, independent dbus-daemon
- * (`--config-file=/usr/share/dbus-1/system.conf`) alongside the one
- * S30dbus already started at boot (`--system`), regardless of anything
- * this app does. Depending on which of the two buses a given client
- * (bluetoothd, bluealsa, bt-agent, or this file's own bluetoothctl calls)
- * lands on, they can lose visibility of each other -- e.g. an incoming
- * AVDTP connect gets rejected ("Authentication attempt without agent")
- * because bt-agent registered its pairing agent on the bus bluetoothd
- * wasn't listening on. A bus-reachability check alone doesn't catch this,
- * since either daemon individually still answers fine even with the
- * split-brain intact; counting dbus-daemon processes directly is what
- * actually detects it, and is cheap enough (a single `ps`) to call
- * unconditionally. */
+/* Init scripts can leave two dbus-daemon instances running, splitting bluetoothd,
+ * bluealsa, and bt-agent across separate buses. Because either bus still responds,
+ * counting dbus-daemon via `ps` is the reliable split-brain check. */
 /* Lines of `ps` output containing needle as a substring or, with
  * exact_basename, any whitespace-separated token whose basename is needle.
  * Each line counts once. */
@@ -185,17 +175,9 @@ static bool bt_control_adapter_present(void) {
     return out[0] != '\0';
 }
 
-/* Once real A2DP audio starts flowing during Bluetooth DAC mode,
- * bluetoothd can end up in a state where `bluetoothctl show` reports "No
- * default controller available" even though hci0 is still genuinely up
- * (bt_control_adapter_present() already true) and bluealsa/bluealsa-aplay
- * may still be actively streaming through it -- bluetoothd itself doesn't
- * crash (same PID, still sleeping), its D-Bus interface just stops
- * answering correctly. The only recovery that works is restarting
- * bluetoothd, mirroring /usr/bin/bt_resume's own remediation: stop
- * bluetoothd, `hciconfig hci0 reset`, start bluetoothd again.
- * Rate-limited via last_recovery_attempt so a wedge that recovery doesn't
- * fix can't trigger a restart on every ~5s status poll indefinitely. */
+/* During A2DP DAC audio, bluetoothd's D-Bus interface can wedge ("No default
+ * controller available") while hci0 stays up. Restarting bluetoothd with an
+ * hci0 reset recovers it; cooldown stops repeated restarts on every 5s poll. */
 #define WEDGED_RECOVERY_COOLDOWN_SECONDS 20
 
 static void bt_control_recover_wedged_daemon(void) {
@@ -244,17 +226,9 @@ static void bt_control_recover_wedged_daemon(void) {
     DBG_LOG("bt_control: recovery attempt done (hci0 reset=%d, bluetoothd spawn=%d)\n", reset_ok, spawn_ok);
 }
 
-/* A single subprocess_run() timeout on `bluetoothctl show` isn't proof of
- * a genuine bluetoothd wedge: bluealsa can legitimately spend ~15s in a
- * normal futex wait for the remote device to send Start after Open (some
- * phones open the transport, never start, then close it), during which
- * bluetoothd can be slow to answer unrelated D-Bus queries. Requiring
- * several CONSECUTIVE timeouts (polled every ~5s, so spanning well over
- * 15s) before triggering recovery filters out that normal window while
- * still catching a real wedge, which by definition doesn't self-resolve.
- * "No default controller available" (a fast, clean response, not a
- * timeout) is a different, unambiguous signal that there's no adapter at
- * all, so that one still recovers immediately without a threshold. */
+/* bluealsa can wait ~15s for a remote Start after Open, delaying bluetoothd
+ * D-Bus replies, so require consecutive ~5s poll timeouts before recovery.
+ * An immediate "No default controller available" reply still recovers at once. */
 #define TIMEOUT_RECOVERY_THRESHOLD 4
 
 /* Grace period after startup to avoid falsely triggering daemon recovery while
@@ -392,17 +366,9 @@ static void ensure_pairing_agent(void) {
     }
 }
 
-/* hci0 can come up already-present at the kernel level (module auto-load,
- * bluetoothd restoring a persisted "Powered" state) without bt_resume ever
- * having run this boot; in that case bluealsa never gets started, so
- * bluetoothd has no local A2DP source SDP record to offer and every
- * connect attempt fails with `a2dp-sink profile connect failed: Protocol
- * not available` regardless of the remote device. Since
- * bt_control_init_chip()'s early return is keyed purely on hci0 presence,
- * it was silently skipping bt_resume's own bluealsa-start step. This
- * ensures the BlueALSA 5 source daemon specifically, every time, decoupled
- * from whether hci0 needed a fresh bring-up; DAC mode and the app's volume
- * synchronization are handled by their own call sites. */
+/* Kernel module autoload or persisted power state can bring hci0 up without
+ * starting bluealsa, breaking A2DP connects with Protocol not available.
+ * Ensures the BlueALSA 5 source daemon runs independently of chip init. */
 bool ensure_bluealsa_running_rate_ex(unsigned int requested_rate, bool * out_deferred) {
     pthread_mutex_lock(&bt_daemon_respawn_mutex);
     if (last_applied_dac_mode_enabled) {
@@ -531,18 +497,8 @@ bool bt_control_reconcile_source_settings(void) {
     return !deferred;
 }
 
-/* /usr/bin/bt_enable -- matches hiby_player's own confirmed strings rather
- * than the bluetoothctl power on this function used before. It's
- * `bt-adapter --set Powered On` + `--set Discoverable On` together --
- * turning Bluetooth on for real also makes this device discoverable/
- * pairable by default, it isn't something that only happens during
- * Bluetooth DAC mode (see bt_control_apply_output_settings()'s own separate
- * discoverable toggle for that -- this and that are just two different call
- * sites setting the same underlying state). Confirmed live: on a device
- * where the chip is already flashed but the radio is administratively down
- * (the state the stock boot sequence itself leaves it in -- see
- * bt_control_init_chip()'s comment), bt_enable brings hci0 fully up in
- * about a second, no re-flash needed. */
+/* /usr/bin/bt_enable powers on the adapter and enables discoverability via
+ * D-Bus, bringing an already-flashed hci0 up in ~1s without re-flashing. */
 void bt_control_enable(void) {
     pthread_mutex_lock(&bt_chip_mutex);
     char out[256];
@@ -551,22 +507,9 @@ void bt_control_enable(void) {
     pthread_mutex_unlock(&bt_chip_mutex);
 }
 
-/* /usr/bin/bt_disable, NOT /usr/bin/bt_suspend, despite bt_suspend being
- * the one actually referenced in hiby_player's strings (bt_disable isn't
- * referenced by the binary or anything else in the squashfs). Tried
- * bt_suspend first to match that evidence exactly, and confirmed live that
- * it's unsafe for a simple in-app toggle: it fully tears down the chip's
- * UART firmware link (kills brcm_patchram_plus/hciattach, rfkill block),
- * and re-flashing it back with bt_resume afterward reliably failed with
- * "Can't get device info: No such device" -- the same unrecoverable-
- * without-a-reboot failure this project already knew about from re-running
- * bt_init, this time confirmed even through the "correct" suspend-then-
- * resume pair. bt_suspend is presumably tied to the whole device's own
- * sleep/wake cycle, not a user-facing Bluetooth on/off switch. bt_disable
- * (`bt-adapter --set Discoverable Off` + `--set Powered Off`) only touches
- * the D-Bus adapter state, the same layer bt_enable operates at, so a
- * later bt_enable can bring it back in ~1s with no re-flash -- this is the
- * safe pairing. */
+/* Uses /usr/bin/bt_disable (D-Bus power/discoverable off) rather than
+ * bt_suspend, which tears down the UART firmware link and leaves subsequent
+ * bt_resume re-flashes failing until reboot. */
 void bt_control_disable(void) {
 #ifndef HOST_BUILD
     bt_media_player_set_phone_control_enabled(false);

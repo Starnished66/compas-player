@@ -56,16 +56,9 @@ unsigned int mp3_seek_deferred_sample_rate = 0;
 unsigned int mp3_seek_retry_count = 0;
 uint64_t mp3_seek_retry_after_ms = 0;
 
-/* Lock-free cancellation hint for the worker thread (see
- * mp3_index_should_cancel()): mirrors playback_generation (updated at the
- * same handful of call sites that bump it, and on audio_stop()) so the
- * single-pass scan loop can check "is my job still relevant" without taking
- * audio_mutex on every MP3 frame -- that would serialize it against the
- * real-time playback thread on every iteration, defeating the point of
- * running this off-thread at all. A stale read here only wastes a little
- * extra worker CPU/SD time before the next check catches up -- the actual
- * adopt-vs-discard decision (audio_thread_func's own generation-match check
- * on mp3_index_result) still happens correctly under the mutex regardless. */
+/* Lock-free cancellation hint mirroring playback_generation so the scan worker
+ * avoids taking audio_mutex on every MP3 frame. Stale reads only do extra
+ * work; final adopt-vs-discard still checks generation under audio_mutex. */
 atomic_uint mp3_index_active_generation = 0;
 atomic_bool mp3_index_stop_flag = false;
 
@@ -106,16 +99,9 @@ void free_mp3_index_job(mp3_index_job_t * job) {
     free(job);
 }
 
-/* ---- Persistent on-disk seek-index cache -----------------------------
- * Keyed by a hash of the absolute path (same FNV-1a 64-bit convention as
- * albumart.c's thumbnail_key()); validated against the source file's size
- * and mtime (same trust level as albumart.c's own cache -- see its
- * source_mtime_of()/stored-vs-src check), not a full reopen+reparse. A
- * modified-but-same-size-and-mtime file is the one theoretical gap this
- * shares with every other mtime-keyed cache in this codebase; not treated
- * differently here. Saved only for a scan that ran to completion (see
- * mp3_index_worker()) -- never a cancelled partial one, which would
- * otherwise get permanently mistaken for the real, full index next load. */
+/* Persistent on-disk seek-index cache keyed by 64-bit FNV-1a path hash and
+ * validated by source file size and mtime. Saved only after a scan runs to
+ * completion so a cancelled partial scan is never mistaken for a full index. */
 #define MP3_SEEK_CACHE_MAGIC 0x33506d68u /* "hmp3" */
 #define MP3_SEEK_CACHE_VERSION 2u
 
@@ -362,17 +348,9 @@ bool request_mp3_seek_index_locked(decoder_t * dec, const char * path,
     }
     if (desired > MP3_SEEK_INDEX_MAX_POINTS) desired = MP3_SEEK_INDEX_MAX_POINTS;
 
-    /* Try the on-disk cache synchronously, right here on the playback
-     * thread, before spawning a worker at all -- a hit is just a bounded
-     * stat()+read (at most ~200 KiB, MP3_SEEK_INDEX_MAX_POINTS'-worth), and
-     * this thread is already about to sit idle waiting on the defer/hold
-     * mechanism regardless, so there is no real-time cost to paying that
-     * bounded read here instead of via a pthread_create()'d worker plus a
-     * full close_device()/reopen cycle. Without this, "replaying a song
-     * should not require another scan" still paid a thread-hop and a
-     * needless device toggle on every replay, sometimes slower in wall
-     * time than the interval-based work it exists to avoid. A miss falls
-     * through to the normal async scan unchanged. */
+    /* Probe the on-disk cache synchronously (bounded <= ~200 KiB read) before
+     * spawning a worker, avoiding a thread hop and device close/reopen on hits.
+     * Misses fall through to the async scan. */
     mp3_index_job_t probe = { .stream = mp3_stream_id_of(dec->as.mp3) };
     drmp3_seek_point * cached_points = NULL;
     drmp3_uint32 cached_count = 0;

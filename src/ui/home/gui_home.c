@@ -119,20 +119,9 @@ static const home_tile_override_t * find_home_tile_override(const char * key) {
     return NULL;
 }
 
-/* Resolves home_layout_config.order[] (or, when unconfigured, today's fixed
- * 6-native-tile order) into `out`, which must have room for
- * HOME_LAYOUT_MAX_TILES entries. Returns how many entries were actually
- * filled -- can be less than the order length when an entry names neither a
- * native key nor a currently-registered plugin tile id (that plugin failed
- * to load, or hasn't loaded yet -- see set_home_layout()'s own comment on
- * why this isn't rejected earlier, at Lua-call time); such an entry is
- * skipped and logged here, not treated as an error. This is also why this
- * resolution must happen here rather than in l_plugin_set_home_layout()
- * itself -- this always runs after plugin_manager_init() has finished
- * loading every plugin (gui_reload.c's own reload sequence runs plugin_
- * manager_init() before rebuilding any screen), so a plugin tile referenced
- * by an earlier-loading theme is reliably resolvable by the time Home is
- * actually built. */
+/* Resolves home_layout_config.order[] (or the default 6 native tiles) into `out` (capacity HOME_LAYOUT_MAX_TILES).
+ * Unknown keys are skipped and logged rather than rejected because plugin tiles register during plugin_manager_init(),
+ * which completes before Home is built. Returns the number of resolved tiles. */
 static int resolve_home_tiles(resolved_home_tile_t * out, const home_native_tile_t * native_tiles) {
     int n = home_layout_config.order_count > 0 ? home_layout_config.order_count : HOME_LAYOUT_DEFAULT_TILE_COUNT;
     int count = 0;

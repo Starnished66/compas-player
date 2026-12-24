@@ -27,22 +27,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern void enable_gesture_bubble_recursive(lv_obj_t *obj);
-
-/* ---- Live search (Artists/Albums/Album Artist/All Songs/Files) --
- *
- * A search icon in the title row opens an inline search bar + the
- * existing T9 keypad at the bottom of the SAME screen (reparented via
- * t9_keypad_attach(), see its own doc comment) -- unlike this app's
- * existing modal show_text_entry() flow, the list stays visible and
- * narrows live between them as each character is typed, rather than
- * being hidden behind a full-screen keyboard. The search bar (bg_search.png)
- * is drawn as a full-title-row-width container created AFTER (so on top
- * of) the screen's own back button and title -- covering both rather than
- * needing direct references to hide them, and doubling as a tap-absorbing
- * surface so the covered back button can't be hit through it. The only
- * way out of search while it's open is the close ("x") button; the
- * screen's own back button becomes reachable again once that's tapped. */
+/* Inline live search attaches the T9 keypad to the list screen so results narrow
+ * in place. The search bar is created above the back button and title to cover
+ * and absorb taps on them until closed via its "x" button. */
 
 #define SEARCH_BAR_Y STATUS_BAR_CLEARANCE
 #if defined(BOARD_TEMPOTEC_V1)
@@ -142,17 +129,8 @@ static bool search_matches(const char * haystack, const char * needle) {
     return false;
 }
 
-/* Real, live results a search box could plausibly need to show at once --
- * matches this app's own bounded-search-cache convention (metadata_db_
- * search_songs()'s own cap, remote_control.c's LIBRARY_JSON_MAX_LIMIT).
- * Without this, typing a common single letter against a 30k+-song library
- * linearly scans the whole array and mallocs/copies a match-sized buffer on
- * every keystroke. compact_list_set_items() itself stays cheap at any
- * item_count (only ~20 real row widgets ever exist regardless, unlike
- * populate_indexed_list()'s one-widget-per-row cost), so this isn't a
- * crash risk -- but scrolling through thousands of results nobody will
- * ever reach the end of is a wasted allocation and a bad live-search feel
- * on every single character typed. */
+/* Caps live-search results so typing a common letter on large (30k+) libraries
+ * stops scanning early instead of allocating thousands of unreachable matches. */
 #define SEARCH_RESULTS_MAX 200
 
 /* ---- Live search: async DB query for db_backed bindings -------------

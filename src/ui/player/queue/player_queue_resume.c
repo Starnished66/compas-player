@@ -335,18 +335,9 @@ void gui_player_handle_sd_unmount(void) {
     checkpoint_revision_sd = 0;
     checkpoint_position_sd = -1;
 
-    /* Deliberately do NOT join the queue-storage worker here, even if one is
-     * still running: this runs on the UI thread (via poll_sd_card_hotplug()'s
-     * 500ms timer), and the worker may be blocked inside a write()/fsync()
-     * to the very card that's being pulled out from under it -- joining
-     * unconditionally here would risk freezing the whole UI on a stalled/
-     * hung SD write. This is safe to skip: the worker only ever touches its
-     * own deep-copied queue_resume_t snapshot (built synchronously before
-     * pthread_create()), never the live playlist[] this function is
-     * about to free, so there's no actual data race to guard against by
-     * waiting for it here. It will finish (or fail harmlessly, retried on
-     * the next checkpoint) on its own; the service's nonblocking worker
-     * status is rechecked by the next call to gui_player_queue_checkpoint(). */
+    /* Do not join the queue-storage worker on the UI thread: it may be blocked in write()/fsync() on the removed SD card.
+     * Safe to skip because the worker operates on a deep-copied snapshot, never the live playlist freed below;
+     * its status is rechecked non-blockingly on the next gui_player_queue_checkpoint(). */
 
     /* Lazy song queues belong to the SD database even when no path has been
      * resolved yet. Never resolve every entry of a 300K queue on the UI
@@ -425,22 +416,9 @@ bool gui_player_restore_sd_queue(bool is_boot) {
 
     if (is_boot && resume_crash_guard_skip_restore()) return false;
     if (is_boot) {
-        /* This can be called a second time shortly after boot -- once from
-         * gui_init() directly, and again from poll_sd_card_hotplug()'s
-         * boot-time-mount-race recheck (which covers the case where the
-         * card wasn't mounted yet when gui_init() ran) -- both with
-         * is_boot=true. Block on ANY already-loaded track, not just an
-         * SD-based one: an SD-based track means the first call (or the
-         * pre-existing car-mode/resume_mode fallback) already handled it,
-         * so re-running here would free_playlist() and restart playback
-         * moments after it had already started correctly -- but a NON-SD
-         * track is just as much a reason to skip (e.g. the user started a
-         * Subsonic stream while the card was out, reinserted it -- the
-         * confirmed-reinsertion path already correctly preserved that
-         * session, is_boot=true must not then clobber it on the very next
-         * poll just because it doesn't recognize the path as "already SD").
-         * Only actually restore here if nothing is loaded at all -- that's
-         * the genuine late-mount case this second call exists for. */
+        /* May run twice at boot (gui_init and late-mount hotplug recheck). Skip if ANY track is already loaded:
+         * an SD track was already restored, and a non-SD track (e.g. a stream started while the card was out)
+         * must not be clobbered by a late SD mount. */
         if (gui_player_has_active_track()) return false;
     } else {
         /* Preserve any loaded non-SD session, not just an actively-playing

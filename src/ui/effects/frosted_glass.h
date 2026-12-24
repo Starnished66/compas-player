@@ -14,17 +14,10 @@ extern "C" {
 
 void box_blur_1d(const uint8_t * src, uint8_t * dst, int length, int stride, int radius);
 
-/* Full pipeline: snapshot source_screen, downsample into a work_width x
- * work_height buffer, run a separable box blur (blur_radius, blur_passes)
- * per RGB channel, then bilinear-upscale to out_width x out_height,
- * darkening by darken_num/darken_den and spatially dithering into RGB565 at
- * each destination pixel. Used for live "whatever's behind this popup"
- * backdrops (power action overlay, quick drawer) as opposed to the player/
- * lyrics screens' own album-art blur, which have their own orchestration
- * (different source, different configurability needs -- see their own
- * comments). Synchronous and one-shot; caller owns the returned
- * out_width * out_height * 2 byte buffer (free() it), NULL on a failed
- * snapshot or allocation. */
+/* Synchronous one-shot screen blur for live popup backdrops: snapshots `source_screen`, downsamples to
+ * work_width x work_height, runs separable RGB box blur (blur_radius, blur_passes), bilinear-upscales to
+ * out_width x out_height with darken_num/darken_den darkening, and dithers into RGB565.
+ * Caller must free() the returned out_width * out_height * 2 byte buffer; returns NULL on snapshot/alloc failure. */
 uint8_t * frosted_glass_blur_screen_rgb565(lv_obj_t * source_screen,
                                            int work_width, int work_height,
                                            int blur_radius, int blur_passes,

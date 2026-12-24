@@ -346,17 +346,8 @@ static void compact_list_trailing_click_cb(lv_event_t * e) {
  * corrupted-card case rather than ever blocking scrolling on it. */
 #define COMPACT_LIST_FETCH_TIMEOUT_MS 5000L
 
-/* One in-flight background page fetch -- heap-allocated separately from
- * compact_list_virtual_data_t (not embedded in it) so it can safely outlive
- * the list/data if the read is still running when the list is deleted, or
- * handed a new provider, before this one finishes (see compact_list_set_
- * paged_provider()'s/compact_list_set_items()'s own handling, and compact_
- * list_delete_event_cb()'s). The worker thread below touches only its own
- * fields here via fetch_page()'s own metadata_db.c call (thread-safe on its
- * own METADATA_DB_GUARD) -- never any LVGL object or compact_list_virtual_
- * data_t field -- so there is no cross-thread UI-safety concern; the poll
- * timer is the only place a finished job's result is ever applied, and it
- * always runs on the UI thread like every other LVGL timer callback. */
+/* Heap-allocated separately from compact_list_virtual_data_t so an in-flight fetch can safely outlive list deletion or provider replacement.
+ * The worker touches only its own fields via fetch_page() and never LVGL or list state; the UI poll timer applies finished results. */
 typedef struct compact_list_fetch_job_s {
     pthread_t thread;
     compact_list_fetch_page_cb_t fetch_page;
@@ -437,23 +428,9 @@ static int compact_list_page_range(const compact_list_virtual_data_t * data, int
     return want;
 }
 
-/* Paged mode only -- kicks off a background refetch of cache_rows[] via
- * fetch_page() if the completed request doesn't already cover the real-item
- * window starting at `first` AND no fetch is currently in flight for this list.
- * Centers the new cache page around `first` with generous overscan on both
- * sides so a scroll continuing in the same direction doesn't immediately
- * fall back out of the cached range and re-fetch again next frame. One
- * fetch_page() call, not one per row -- COMPACT_LIST_PAGE_CACHE_SIZE rows at
- * once.
- *
-     * Initial fills use this same worker path as scroll misses: even a bounded
-     * first page can fault slow SD-backed mmap pages and must never block LVGL.
-     * At most one fetch is ever in flight
- * per list (the `pending_job` check below) -- a second cache miss arriving
- * while one's already running just waits for it, rather than piling up
- * concurrent reads against the same list; the next scroll tick (or
- * compact_list_poll_fetch_cb() once it lands) tries again if the window
- * has moved further since. */
+/* Paged mode: starts a single async fetch_page() of COMPACT_LIST_PAGE_CACHE_SIZE rows centered around `first`
+ * when the completed cache does not cover the visible window. Initial fills use the same worker path so SD mmap faults never block LVGL.
+ * At most one pending_job runs per list; concurrent misses wait for it and recheck once it lands. */
 static void compact_list_ensure_cache(lv_obj_t * list, compact_list_virtual_data_t * data, int first) {
     (void) list;
     /* The pool may extend past the final item. Missing nonexistent rows
@@ -576,18 +553,8 @@ static void compact_list_align_row_decoration(compact_list_virtual_data_t * data
                   pad_right - BOARD_SCALE_PX(14), (pad_top - pad_bottom) / -2);
 }
 
-/* Repositions/relabels the row pool so it covers the range of items
- * actually scrolled into (or near) view -- called once up front to
- * populate the initial view, then again on every LV_EVENT_SCROLL. Cheap
- * even though it touches every pool row on each call: COMPACT_LIST_POOL_SIZE
- * label-text-and-position updates is nothing like the cost of the
- * thousands of real LVGL objects this replaces, and the early return when
- * the window hasn't actually moved (the overwhelmingly common case between
- * scroll events on this device's touch sampling rate) skips even that --
- * except in paged mode, where a stale cache (e.g. right after compact_
- * list_set_paged_provider() refreshes the data with window_start reset to
- * -1) must still be checked even if the visible window itself hasn't
- * moved, so the cache check runs before that early return. */
+/* Helpers and pool update for visible rows: only the pool widgets are repositioned and relabeled on scroll.
+ * In paged mode, check cache coverage before early-returning on an unchanged window_start. */
 /* Rows rebind while scrolling, so the Breeze lookup for their trailing
  * action (title-bar art such as the menu glyph) is cached; the text color
  * picks the pre-tinted variant. */
@@ -905,18 +872,8 @@ static void compact_list_update_window(lv_obj_t * list, compact_list_virtual_dat
  * creation comment (build_compact_list_widget()) for why it's per-list and
  * starts paused rather than a single always-on global timer. */
 static void compact_list_poll_fetch_cb(lv_timer_t * timer) {
-    /* Real perf finding: this timer's own memcpy/repaint work (below) is
-     * exactly the kind of variable-cost work that, landing in the same
-     * lv_timer_handler() tick as a live gesture's own frame-present call,
-     * pushes that tick over the 16.67ms vsync budget and produces visibly
-     * uneven frame pacing mid-animation -- LVGL has no timer priority
-     * scheduling in this version, and its timer list is LIFO (newest-
-     * created runs first), so which one wins a given tick isn't something
-     * this app otherwise controls. Deferring is free: a landed job just
-     * sits ready a tick or two longer, picked up the instant the
-     * transition ends, since this timer keeps rescheduling itself
-     * regardless (nothing below ever runs to pause it while this guard is
-     * what's returning early). */
+    /* Defer memcpy/repaint while a navigation transition is active so LVGL's LIFO timer order does not blow the 16.67 ms frame budget.
+     * The timer stays active and picks up the landed job as soon as the transition ends. */
     if (gui_navigation_transition_in_progress()) return;
     lv_obj_t * list = (lv_obj_t *) lv_timer_get_user_data(timer);
     compact_list_virtual_data_t * data = (compact_list_virtual_data_t *) lv_obj_get_user_data(list);

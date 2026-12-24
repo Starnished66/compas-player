@@ -9,20 +9,9 @@ static bool wifi_toggle_active = false;
  * from bouncing on -> off -> on during the transition. */
 static bool wifi_toggle_target_enabled = false;
 
-/* True only while the in-flight wifi_toggle_thread was kicked off by
- * gui_shell_suspend_connections() (the automatic idle-screen-off radio
- * power-save cycle) rather than the user's own quick_drawer_wifi_event_cb()
- * tap. Each of the three call sites that can start this thread (that one,
- * gui_shell_suspend_connections(), and gui_shell_resume_connections()) sets
- * this immediately before its own pthread_create(), so it always reflects
- * whichever attempt is actually in flight -- a failed launch never leaves a
- * stale value behind for a later, unrelated toggle to misread, since
- * wifi_toggle_active reverting to false means poll_wifi_toggle() never
- * consumes it for that failed attempt anyway.
- *
- * Consumed once by poll_wifi_toggle() to skip permanent cleanup of
- * DLNA and Remote Control during transient power-save radio suspend,
- * preserving their settings across screen-off sleep cycles. */
+/* Set before each toggle pthread launch to distinguish automatic idle radio
+ * suspend from a user toggle. Consumed once in poll_wifi_toggle() to skip
+ * permanent DLNA and Remote Control teardown across sleep cycles. */
 static bool wifi_toggle_is_radio_suspend = false;
 
 /* A tap that arrives while a toggle is still in flight. wifi_on.sh/wifi_off.sh
@@ -34,16 +23,9 @@ static bool wifi_toggle_is_radio_suspend = false;
 static bool wifi_toggle_queued = false;
 static bool wifi_toggle_queued_target = false;
 
-/* Read-only effective-Wi-Fi-state accessor for callers outside this file
- * (gui_network.c's Wi-Fi dependency guard for AirPlay/DLNA/Remote Control
- * and remote file import) that need the same "in-flight toggle counts as its
- * target state" logic refresh_wifi_icon() below already uses -- plain
- * wifi_control_is_enabled() can briefly still report the OLD hardware state
- * while wifi_toggle_active is true (see wifi_toggle_thread_func()'s own
- * comment), which would let a tap through for a moment right as Wi-Fi is
- * being turned off. Deliberately exposes only this bool, not wifi_toggle_
- * active/wifi_toggle_target_enabled themselves -- callers have no business
- * reading or driving this file's own toggle machinery directly. */
+/* Effective Wi-Fi state for external callers: counts an in-flight or queued
+ * toggle as its target state, since wifi_control_is_enabled() lags behind
+ * while the toggle thread is still running. */
 bool gui_shell_wifi_effective_enabled(void) {
     /* A queued request outranks the one in flight: it is the newer intent, it
      * is already what the icons show, and it is what the radio will be left
@@ -320,24 +302,9 @@ void poll_wifi_toggle(void) {
         show_error_toast(TR("Wi-Fi failed to change state"));
     }
 
-    /* Only shut AirPlay/DLNA/Remote Control/Import down once the disable is
-     * AUTHORITATIVELY confirmed via the real wifi_control_is_enabled() read
-     * above, not merely because wifi_toggle_target_enabled asked for OFF --
-     * a failed disable (enabled != wifi_toggle_target_enabled, toast just
-     * above) must leave those features running exactly as they were.
-     *
-     * Also excludes the automatic idle radio-suspend disable (wifi_toggle_
-     * is_radio_suspend, set by gui_shell_suspend_connections()) -- that one
-     * shares this exact same toggle-thread/poll mechanism as the user's own
-     * tap, but is a transient, self-reversing power-save blip (gui_shell_
-     * resume_connections() brings the radio back the moment the screen
-     * wakes), not a deliberate "turn Wi-Fi off" the user asked for. Running
-     * the permanent cleanup for it would stop DLNA/Remote Control (AirPlay/
-     * BT DAC are already excluded from ever reaching radio suspend at all,
-     * via gui.c's own radios_suspended gate) and permanently clear their
-     * persisted settings every time the screen idles, with no way for the
-     * plain radio-restore afterward to ever turn them back on. See wifi_
-     * toggle_is_radio_suspend's own comment above for the full reasoning. */
+    /* Tear down Wi-Fi-dependent features only after hardware confirms OFF and
+     * only for user disables: failed disables leave features running, and idle
+     * radio suspend must preserve DLNA and Remote Control settings across wake. */
     bool was_radio_suspend = wifi_toggle_is_radio_suspend;
     wifi_toggle_is_radio_suspend = false;
 

@@ -21,21 +21,12 @@
 #define ALBUMART_SIDECAR_MAX_BYTES (4U * 1024U * 1024U)
 #define ALBUMART_SIBLING_FALLBACK_MAX 5
 
-/* POSIX port of Rockbox apps/recorder/albumart.c (GPLv2+), extended with a
- * multi-disc fallback (own repo addition, not present in upstream Rockbox).
- * Folder art takes priority over track sidecars. Search order:
- *   ./<album><size>.{jpeg,jpg,png,bmp}
- *   ./cover<size>.{jpeg,jpg,png,bmp}
- *   ./{front,album,albumart}.{jpeg,jpg,png,bmp}  (unsized pass only)
- *   ./folder.{jpg,jpeg,png}  (unsized pass only)
- *   ./<track><size>.{jpeg,jpg,png,bmp}
- *   <musicroot>/.compas/albumart/v4-<album-key><size>.{jpeg,jpg,png,bmp}
- *   same album/cover/folder names in the parent directory
- *   (unsized only) if this directory's name looks like a disc marker
- *   ("CD1", "Disc 2", "disk_03", ...), the same album/cover/folder names
- *   in the lexicographically-first sibling directory (under the same
- *   parent) whose name also looks like a disc marker and that has art
- * <size> is ".WxH" or empty for a generic file. */
+/* POSIX port of Rockbox apps/recorder/albumart.c (GPLv2+) with multi-disc
+ * fallback. Folder art precedes track sidecars (<size> is ".WxH" or empty):
+ * ./<album><size>, ./cover<size>, ./{front,album,albumart} (unsized),
+ * ./folder.{jpg,jpeg,png} (unsized), ./<track><size>, .compas/albumart/v4-
+ * <album-key><size>, parent dir album/cover/folder, then (unsized) first
+ * sibling disc-marker dir ("CD1", "Disc 2", ...); formats jpeg/jpg/png/bmp. */
 
 typedef struct {
     char path[600];
