@@ -28,6 +28,14 @@
  * a fresh loop-top tick instead of charging snapshot time to the animation. */
 static lv_timer_t * fixed_transition_start_timer;
 
+/* Where a finished slide ends. A screen that opened over it, such as the lock
+ * screen, stays. */
+static lv_obj_t * slide_final_screen(const slide_transition_ctx_t * ctx) {
+    lv_obj_t * active = lv_screen_active();
+    if (active != ctx->from_scr) return active;
+    return ctx->commit ? ctx->to_scr : ctx->from_scr;
+}
+
 void slide_transition_anim_x_cb(void * var, int32_t v) {
     slide_transition_ctx_t * ctx = (slide_transition_ctx_t *) var;
     /* local/notes/performance/TRANSITION_PERFORMANCE_PLAN.md Phase 3 -- when begin_slide_transition()
@@ -50,7 +58,7 @@ void slide_transition_anim_x_cb(void * var, int32_t v) {
              * The deferred invalidation avoids a re-entrant lv_refr_now()
              * from inside an animation/timer callback. */
             lv_anim_delete(ctx, slide_transition_anim_x_cb); /* safe no-op if ctx isn't driven by a real lv_anim_t (the raw per-tick interactive-drag path isn't) */
-            lv_obj_t * recovery_scr = ctx->commit ? ctx->to_scr : ctx->from_scr;
+            lv_obj_t * recovery_scr = slide_final_screen(ctx);
             lv_screen_load(recovery_scr);
             sync_player_topbar_visibility(recovery_scr);
             nav_sync_home_indicator(recovery_scr);
@@ -82,10 +90,8 @@ void slide_transition_anim_x_cb(void * var, int32_t v) {
 
 void slide_transition_done_cb(lv_anim_t * a) {
     slide_transition_ctx_t * ctx = (slide_transition_ctx_t *) lv_anim_get_user_data(a);
-    lv_obj_t * final_scr = ctx->commit ? ctx->to_scr : ctx->from_scr;
-    if (ctx->commit) {
-        lv_screen_load(ctx->to_scr);
-    }
+    lv_obj_t * final_scr = slide_final_screen(ctx);
+    lv_screen_load(final_scr);
     /* The fallback owns flattened full-screen images, including both
      * persistent bands, so their live layer objects stay hidden throughout
      * the slide. Restore the status bar for the screen actually selected

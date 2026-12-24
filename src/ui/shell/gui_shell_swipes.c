@@ -42,8 +42,10 @@ static void swipe_track_update(swipe_state_t * s, int32_t v) {
 
 /* Release decision: any registered direction at release wins, however slow;
  * a perfectly still release falls back to which side of halfway it is on.
- * sign is +1 when committing means a positive offset, -1 for negative. */
+ * sign is +1 when committing means a positive offset, -1 for negative. Never
+ * commits over a screen that opened during the drag, such as the lock screen. */
 static bool swipe_release_commit(const swipe_state_t * s, int32_t sign, int32_t extent) {
+    if (lv_screen_active() != s->ctx->from_scr) return false;
     if (sign * s->last_velocity > 0) return true;
     if (sign * s->last_velocity < 0) return false;
     return sign * s->last_v > extent / 2;
