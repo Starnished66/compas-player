@@ -1,6 +1,7 @@
 #ifndef BT_MEDIA_PLAYER_H
 #define BT_MEDIA_PLAYER_H
 
+#include "../../../core/system/runtime/play_mode.h"
 #include <stdbool.h>
 
 /* AVRCP transport-button and playback status support.
@@ -31,6 +32,10 @@ void bt_media_player_dispatch_avrcp_key(unsigned short code, int value);
  * as the active player. */
 void bt_media_player_notify_playback_state(bool playing);
 
+/* The play mode shown to accessories as shuffle and repeat; call like the
+ * playback state above. */
+void bt_media_player_notify_play_mode(play_mode_t mode);
+
 /* Copies the current track metadata and timing into a fixed-size snapshot
  * for the D-Bus dispatch thread. NULL strings are treated as empty. */
 void bt_media_player_notify_track(const char * title, const char * artist,
@@ -49,5 +54,7 @@ void bt_media_player_notify_track(const char * title, const char * artist,
 bool bt_media_player_consume_play_pause(void);
 bool bt_media_player_consume_next(void);
 bool bt_media_player_consume_prev(void);
+/* Same, for the play mode after the accessory changed shuffle or repeat. */
+bool bt_media_player_consume_play_mode(play_mode_t * mode);
 
 #endif /* BT_MEDIA_PLAYER_H */

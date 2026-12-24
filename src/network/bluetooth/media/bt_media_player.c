@@ -1,4 +1,5 @@
 #include "bt_media_player.h"
+#include "bt_play_mode.h"
 #include "../control/bt_dbus_util.h"
 #include "../../../core/system/logging/db_log.h"
 #include "../../../core/system/logging/debug_log.h"
@@ -48,6 +49,10 @@ static pthread_mutex_t state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool play_pause_requested = false;
 static bool next_requested = false;
 static bool prev_requested = false;
+/* Mirrors the player's play mode; an accessory's change is applied here at
+ * once and stays requested until the GUI takes it. */
+static play_mode_t play_mode_state = PLAY_MODE_SEQUENTIAL;
+static bool play_mode_requested = false;
 
 /* Current AVRCP track data, copied by the GUI thread and read by dispatch. */
 typedef struct {
@@ -227,6 +232,22 @@ static const char * playback_status_string(void) {
     return p ? "Playing" : "Paused";
 }
 
+static play_mode_t play_mode_copy(void) {
+    pthread_mutex_lock(&state_mutex);
+    play_mode_t mode = play_mode_state;
+    pthread_mutex_unlock(&state_mutex);
+    return mode;
+}
+
+/* What BlueZ was last told; dispatch thread only. */
+static play_mode_t sent_play_mode;
+
+static bool append_play_mode_entries(DBusMessageIter * dict) {
+    sent_play_mode = play_mode_copy();
+    return append_dict_bool(dict, "Shuffle", bt_play_mode_shuffle(sent_play_mode)) &&
+           append_dict_string(dict, "LoopStatus", bt_play_mode_loop_status(sent_play_mode));
+}
+
 /* Appends this property's value as a variant into iter (already
  * positioned correctly by the caller -- either directly for Get, or as a
  * dict-entry value for GetAll). Returns false if `property` isn't
@@ -246,6 +267,10 @@ static bool append_property_value(DBusMessageIter * iter, const char * interface
             track_snapshot_t s = snapshot_copy();
             return append_variant_int64(iter, seconds_to_microseconds(s.position_seconds));
         }
+        if (strcmp(property, "Shuffle") == 0)
+            return append_variant_bool(iter, bt_play_mode_shuffle(play_mode_copy()));
+        if (strcmp(property, "LoopStatus") == 0)
+            return append_variant_string(iter, bt_play_mode_loop_status(play_mode_copy()));
         if (strcmp(property, "CanControl") == 0) return append_variant_bool(iter, TRUE);
         if (strcmp(property, "CanPlay") == 0) return append_variant_bool(iter, TRUE);
         if (strcmp(property, "CanPause") == 0) return append_variant_bool(iter, TRUE);
@@ -266,7 +291,8 @@ static bool append_property_value(DBusMessageIter * iter, const char * interface
 /* Every property name this app exposes for `interface`, in the same order
  * append_property_value() recognizes them -- used by GetAll. NULL-terminated. */
 static const char * const player_properties[] = {
-    "PlaybackStatus", "Metadata", "Position", "CanControl", "CanPlay", "CanPause", "CanGoNext", "CanGoPrevious", NULL
+    "PlaybackStatus", "Metadata", "Position", "Shuffle", "LoopStatus", "CanControl", "CanPlay", "CanPause",
+    "CanGoNext", "CanGoPrevious", NULL
 };
 static const char * const root_properties[] = {
     "Identity", "CanQuit", "CanRaise", "HasTrackList", NULL
@@ -333,13 +359,45 @@ static DBusHandlerResult handle_properties_get_all(DBusConnection * c, DBusMessa
     return DBUS_HANDLER_RESULT_HANDLED;
 }
 
-/* MPRIS's Volume/LoopStatus/Rate are writable in the spec, but this app
- * doesn't use MPRIS for volume (see bt_control_source_volume_sync_start()
- * in bt_source_volume.c) and has no remotely-controllable loop-status/rate
- * concept. Accept and ignore rather than erroring, so a conformant MPRIS
- * client doesn't get an unexpected failure for a property it expects to be
- * settable. */
+/* Takes an accessory's Shuffle or LoopStatus change from a Set(interface,
+ * property, variant) call. */
+static void request_play_mode(DBusMessage * msg) {
+    DBusMessageIter iter, variant;
+    const char * interface = "";
+    const char * property = "";
+    if (!dbus_message_has_signature(msg, "ssv") || !dbus_message_iter_init(msg, &iter)) return;
+    dbus_message_iter_get_basic(&iter, &interface);
+    dbus_message_iter_next(&iter);
+    dbus_message_iter_get_basic(&iter, &property);
+    dbus_message_iter_next(&iter);
+    dbus_message_iter_recurse(&iter, &variant);
+    if (strcmp(interface, "org.mpris.MediaPlayer2.Player") != 0) return;
+    int type = dbus_message_iter_get_arg_type(&variant);
+
+    pthread_mutex_lock(&state_mutex);
+    play_mode_t mode = play_mode_state;
+    if (strcmp(property, "Shuffle") == 0 && type == DBUS_TYPE_BOOLEAN) {
+        dbus_bool_t shuffle;
+        dbus_message_iter_get_basic(&variant, &shuffle);
+        mode = bt_play_mode_with_shuffle(mode, shuffle);
+    } else if (strcmp(property, "LoopStatus") == 0 && type == DBUS_TYPE_STRING) {
+        const char * loop_status;
+        dbus_message_iter_get_basic(&variant, &loop_status);
+        mode = bt_play_mode_with_loop_status(mode, loop_status);
+    }
+    if (mode != play_mode_state) {
+        play_mode_state = mode;
+        play_mode_requested = true;
+    }
+    pthread_mutex_unlock(&state_mutex);
+}
+
+/* Volume and Rate are writable in the spec too, but volume does not go through
+ * MPRIS (see bt_control_source_volume_sync_start() in bt_source_volume.c) and
+ * there is no remote rate. They are accepted and ignored, so a conformant
+ * client does not get an unexpected failure. */
 static DBusHandlerResult handle_properties_set(DBusConnection * c, DBusMessage * msg) {
+    request_play_mode(msg);
     bt_dbus_reply_empty(c, msg);
     return DBUS_HANDLER_RESULT_HANDLED;
 }
@@ -378,6 +436,8 @@ static DBusHandlerResult message_handler(DBusConnection * c, DBusMessage * msg, 
             "    <property name=\"PlaybackStatus\" type=\"s\" access=\"read\"/>\n"
             "    <property name=\"Metadata\" type=\"a{sv}\" access=\"read\"/>\n"
             "    <property name=\"Position\" type=\"x\" access=\"read\"/>\n"
+            "    <property name=\"Shuffle\" type=\"b\" access=\"readwrite\"/>\n"
+            "    <property name=\"LoopStatus\" type=\"s\" access=\"readwrite\"/>\n"
             "    <property name=\"CanControl\" type=\"b\" access=\"read\"/>\n"
             "    <property name=\"CanPlay\" type=\"b\" access=\"read\"/>\n"
             "    <property name=\"CanPause\" type=\"b\" access=\"read\"/>\n"
@@ -520,6 +580,10 @@ static void call_register_player(bool register_it) {
             dbus_message_unref(msg);
             return;
         }
+        if (!append_play_mode_entries(&dict_iter)) {
+            dbus_message_unref(msg);
+            return;
+        }
         if (!append_metadata_entry(&dict_iter, &s)) {
             dbus_message_unref(msg);
             return;
@@ -541,41 +605,13 @@ static void call_register_player(bool register_it) {
     dbus_message_unref(msg);
 }
 
-/* Emits PropertiesChanged for PlaybackStatus whenever playback state
- * actually changes. A physical play/pause button on a headset tracks its
- * own idea of "currently playing" and sends the opposite action next time
- * -- without this signal that idea never syncs with reality, so the first
- * button press after a state mismatch is a silent no-op (message_handler()
- * already ignores a request that doesn't match actual state) and only the
- * second press takes effect. */
-static void send_playback_status_changed(void) {
-    DBusMessage * signal = dbus_message_new_signal(BT_MEDIA_PLAYER_OBJECT_PATH,
-                                                     "org.freedesktop.DBus.Properties", "PropertiesChanged");
-    if (!signal) return;
+typedef struct {
+    bool status, play_mode, metadata, position;
+} changed_properties_t;
 
-    DBusMessageIter iter, dict_iter, entry_iter, invalid_iter;
-    dbus_message_iter_init_append(signal, &iter);
-    const char * interface_name = "org.mpris.MediaPlayer2.Player";
-    dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &interface_name);
-
-    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &dict_iter);
-    dbus_message_iter_open_container(&dict_iter, DBUS_TYPE_DICT_ENTRY, NULL, &entry_iter);
-    const char * prop_name = "PlaybackStatus";
-    dbus_message_iter_append_basic(&entry_iter, DBUS_TYPE_STRING, &prop_name);
-    append_variant_string(&entry_iter, playback_status_string());
-    dbus_message_iter_close_container(&dict_iter, &entry_iter);
-    dbus_message_iter_close_container(&iter, &dict_iter);
-
-    /* Third PropertiesChanged argument: invalidated property names (none) -- still required by the signature. */
-    dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "s", &invalid_iter);
-    dbus_message_iter_close_container(&iter, &invalid_iter);
-
-    dbus_connection_send(conn, signal, NULL);
-    dbus_message_unref(signal);
-}
-
-static bool send_track_changed(bool metadata_changed, bool position_changed,
-                               const track_snapshot_t * s) {
+/* Emits PropertiesChanged with the current value of each property in `what`;
+ * the track's come from `s` (NULL when none is included). */
+static bool send_properties_changed(changed_properties_t what, const track_snapshot_t * s) {
     DBusMessage * signal = dbus_message_new_signal(BT_MEDIA_PLAYER_OBJECT_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged");
     if (!signal) return false;
     DBusMessageIter iter, dict, invalid;
@@ -583,9 +619,12 @@ static bool send_track_changed(bool metadata_changed, bool position_changed,
     const char * interface_name = "org.mpris.MediaPlayer2.Player";
     bool ok = dbus_message_iter_append_basic(&iter, DBUS_TYPE_STRING, &interface_name);
     if (ok) ok = dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sv}", &dict);
-    if (ok && metadata_changed) ok = append_metadata_entry(&dict, s);
-    if (ok && position_changed) ok = append_position_entry(&dict, s->position_seconds);
+    if (ok && what.status) ok = append_dict_string(&dict, "PlaybackStatus", playback_status_string());
+    if (ok && what.play_mode) ok = append_play_mode_entries(&dict);
+    if (ok && what.metadata) ok = append_metadata_entry(&dict, s);
+    if (ok && what.position) ok = append_position_entry(&dict, s->position_seconds);
     if (ok) ok = dbus_message_iter_close_container(&iter, &dict);
+    /* The invalidated property names: none, but the signature requires them. */
     if (ok) ok = dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "s", &invalid);
     if (ok) ok = dbus_message_iter_close_container(&iter, &invalid);
     if (ok) ok = dbus_connection_send(conn, signal, NULL);
@@ -646,12 +685,16 @@ static void * dispatch_thread_func(void * arg) {
         pthread_mutex_unlock(&state_mutex);
 
         if (current_playing != last_notified_playing) {
-            send_playback_status_changed();
+            /* A headset's play/pause button follows this: without it the first press after a
+             * mismatch asks for the state already playing and does nothing. */
+            send_properties_changed((changed_properties_t) { .status = true }, NULL);
             track_snapshot_t status_track = snapshot_copy();
-            send_track_changed(false, true, &status_track);
+            send_properties_changed((changed_properties_t) { .position = true }, &status_track);
             hiby_sys_server_report_playback_status(current_playing);
             last_notified_playing = current_playing;
         }
+        if (play_mode_copy() != sent_play_mode)
+            send_properties_changed((changed_properties_t) { .play_mode = true }, NULL);
         track_snapshot_t current = snapshot_copy();
         if (current.generation != last_seen_generation) {
             last_seen_generation = current.generation;
@@ -668,7 +711,8 @@ static void * dispatch_thread_func(void * arg) {
                              (elapsed_position - current.position_seconds > BT_MEDIA_PLAYER_SEEK_SECONDS);
         bool position_changed = emit_metadata || (!metadata_pending && seek_detected);
         if (emit_metadata || (!metadata_pending && seek_detected)) {
-            bool sent = send_track_changed(emit_metadata, position_changed, &current);
+            bool sent = send_properties_changed((changed_properties_t) { .metadata = emit_metadata, .position = position_changed },
+                                                &current);
             if (emit_metadata) {
                 report_settled_track(&current);
                 if (sent) {
@@ -797,6 +841,15 @@ void bt_media_player_notify_playback_state(bool playing) {
     if (changed) bt_media_player_wake();
 }
 
+void bt_media_player_notify_play_mode(play_mode_t mode) {
+    pthread_mutex_lock(&state_mutex);
+    /* A request the GUI has not taken yet is newer than its mode. */
+    bool changed = !play_mode_requested && play_mode_state != mode;
+    if (changed) play_mode_state = mode;
+    pthread_mutex_unlock(&state_mutex);
+    if (changed) bt_media_player_wake();
+}
+
 void bt_media_player_notify_track(const char * title, const char * artist, const char * album,
                                   const char * genre, int track_number, double position_seconds,
                                   double duration_seconds, const char * art_url) {
@@ -866,6 +919,15 @@ bool bt_media_player_consume_prev(void) {
     pthread_mutex_lock(&state_mutex);
     bool result = prev_requested;
     prev_requested = false;
+    pthread_mutex_unlock(&state_mutex);
+    return result;
+}
+
+bool bt_media_player_consume_play_mode(play_mode_t * mode) {
+    pthread_mutex_lock(&state_mutex);
+    bool result = play_mode_requested;
+    play_mode_requested = false;
+    *mode = play_mode_state;
     pthread_mutex_unlock(&state_mutex);
     return result;
 }

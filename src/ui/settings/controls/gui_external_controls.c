@@ -34,6 +34,9 @@ static void poll_bluetooth_controls(void) {
     if (bt_media_player_consume_prev()) {
         gui_player_step_manual(-1);
     }
+    play_mode_t bt_play_mode;
+    if (bt_media_player_consume_play_mode(&bt_play_mode)) gui_player_set_play_mode(bt_play_mode);
+    bt_media_player_notify_play_mode((play_mode_t) current_settings.play_mode);
     /* Keeps PlaybackStatus accurate for whenever BlueZ/the accessory next
      * queries it -- cheap (no subprocess, just a mutex-protected bool),
      * safe to do unconditionally every tick rather than hunting down every

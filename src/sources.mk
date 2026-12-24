@@ -482,4 +482,5 @@ TARGET_ONLY_APP_SRCS = \
     src/network/bluetooth/control/bt_pairing_prompt.c \
     src/network/bluetooth/media/bt_dac_transport.c \
     src/network/bluetooth/media/bt_media_player.c \
+    src/network/bluetooth/media/bt_play_mode.c \
     src/network/bluetooth/media/bt_remote_control.c
