@@ -89,9 +89,16 @@ static bool set_next_track(const char * path, bool has_replaygain, double replay
         pthread_mutex_unlock(&audio_mutex);
         return false;
     }
+    float gain = (float) replaygain_to_linear(has_replaygain, replaygain_gain_db, has_replaygain_peak, replaygain_peak);
+    /* Queueing the same track again must not cut a blend with it short. */
+    if (path && next_path && strcmp(path, next_path) == 0 && gain == next_replaygain_linear &&
+        has_replaygain == next_replaygain_applied) {
+        pthread_mutex_unlock(&audio_mutex);
+        return true;
+    }
     free(next_path);
     next_path = path ? strdup(path) : NULL;
-    next_replaygain_linear = (float) replaygain_to_linear(has_replaygain, replaygain_gain_db, has_replaygain_peak, replaygain_peak);
+    next_replaygain_linear = gain;
     next_replaygain_applied = has_replaygain;
     /* Increment generation so any in-flight snapshot the playback thread
      * already took (for a crossfade prefetch) is detected as stale and

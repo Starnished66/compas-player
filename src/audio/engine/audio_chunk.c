@@ -11,7 +11,7 @@
 #define CROSSFADE_SECONDS 3.0
 
 /* Lets go of the decoder opened for the next track. */
-static void close_next(playback_session_t * s) {
+void close_next(playback_session_t * s) {
     close_decoder_if_open(&s->nxt_dec, &s->nxt_open);
     s->nxt_format_matches = false;
 }
@@ -19,6 +19,7 @@ static void close_next(playback_session_t * s) {
 static bool open_next(playback_session_t * s, const chunk_cmd_t * c) {
     if (!decoder_open_next(&s->nxt_dec, chunk_staged_path(c), s->cur_generation)) return false;
     s->nxt_open = true;
+    s->nxt_generation = c->staged_next.generation;
     s->nxt_frames_consumed = 0;
     s->nxt_replaygain_linear_local = c->staged_next.replaygain_linear;
     s->nxt_replaygain_applied_local = c->staged_next.replaygain_applied;

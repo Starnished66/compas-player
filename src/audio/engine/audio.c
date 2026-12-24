@@ -1101,6 +1101,8 @@ static void session_play_track(playback_session_t * s) {
         ab_switch_housekeeping(s);
         chunk_cmd_t c;
         chunk_read_commands(s, &c);
+        /* The next track was replaced after this one was opened for the blend. */
+        if (s->nxt_open && s->nxt_generation != c.staged_next.generation) close_next(s);
 
 #ifndef HOST_BUILD
         if (chunk_check_output_route(s, &c) == PB_END_TRACK) break;

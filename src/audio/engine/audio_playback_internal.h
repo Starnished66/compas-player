@@ -116,6 +116,7 @@ typedef struct {
     bool cur_replaygain_applied;
     decoder_t nxt_dec;
     bool nxt_open;
+    uint64_t nxt_generation; /* staged-next generation nxt_dec was opened for */
     /* Staged-next generation whose prefetch was refused as too demanding;
      * not retried. 0 means none (staged generations start at 1). */
     uint64_t nxt_refused_generation;
@@ -191,6 +192,7 @@ void diag_track_end(const playback_session_t * s);
 const char * speed_normalize_path(const char * path);
 
 /* --- audio_chunk.c --- */
+void close_next(playback_session_t * s);
 void blend_prepare(playback_session_t * s, const chunk_cmd_t * c, blend_window_t * b);
 pb_step_t crossfade_chunk_wide(playback_session_t * s, const chunk_cmd_t * c, blend_window_t * b);
 pb_step_t crossfade_chunk_s16(playback_session_t * s, const chunk_cmd_t * c, blend_window_t * b);
