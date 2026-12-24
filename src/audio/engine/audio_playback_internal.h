@@ -50,7 +50,9 @@ extern double seek_pending_percent;
 /* Speed, and repeating a part of the track. */
 extern char speed_directory[1024];
 extern double requested_playback_speed;
+extern double requested_playback_pitch;
 extern double applied_playback_speed;
+extern double applied_playback_pitch;
 extern unsigned speed_setting_serial;
 extern bool ab_loop_enabled;
 extern double ab_loop_start_seconds;
@@ -100,6 +102,7 @@ typedef struct {
     /* Thread lifetime. */
     audio_tempo_t * tempo;
     double tempo_rate;
+    double tempo_pitch;
     uint64_t tempo_generation;
     size_t tempo_pending_frames;
     unsigned tempo_eof_retries;
@@ -152,6 +155,7 @@ typedef struct {
     bool do_seek;
     uint64_t seek_frame;
     double wanted_speed;
+    double wanted_pitch;
     mp3_index_job_t * completed_index;
     bool hold_for_mp3_seek;
     bool xfade_on;
@@ -179,7 +183,8 @@ typedef struct {
 typedef enum { PB_PROCEED, PB_NEXT_CHUNK, PB_END_TRACK } pb_step_t;
 
 /* --- audio.c --- */
-double speed_for_path_locked(const char * path);
+bool stretch_active(double speed, double pitch);
+bool path_stretched_locked(const char * path);
 void close_decoder_if_open(decoder_t * dec, bool * is_open);
 void abort_playback_locked(audio_error_t err, uint64_t generation);
 void abort_playback(audio_error_t err, uint64_t generation);

@@ -232,12 +232,18 @@ static int l_plugin_set_playback_speed(lua_State * L) {
     const char * directory = lua_isnil(L, 1) ? NULL :
         plugin_lua_check_external_path(L, 1, "plugin.set_playback_speed");
     double speed = luaL_checknumber(L, 2);
-    lua_pushboolean(L, audio_set_playback_speed(directory, speed));
+    double pitch = luaL_optnumber(L, 3, 1.0);
+    lua_pushboolean(L, audio_set_playback_speed(directory, speed, pitch));
     return 1;
 }
 
 static int l_plugin_get_playback_speed(lua_State * L) {
     lua_pushnumber(L, audio_get_playback_speed());
+    return 1;
+}
+
+static int l_plugin_get_playback_pitch(lua_State * L) {
+    lua_pushnumber(L, audio_get_playback_pitch());
     return 1;
 }
 
@@ -328,6 +334,7 @@ static int l_plugin_get_playback_format(lua_State * L) {
     lua_pushnumber(L, f.replaygain_applied_db); lua_setfield(L, -2, "replaygain_applied_db");
     lua_pushnumber(L, f.software_volume_gain); lua_setfield(L, -2, "software_volume_gain");
     lua_pushnumber(L, f.playback_speed); lua_setfield(L, -2, "playback_speed");
+    lua_pushnumber(L, f.playback_pitch); lua_setfield(L, -2, "playback_pitch");
     lua_pushboolean(L, f.crossfade_enabled); lua_setfield(L, -2, "crossfade_enabled");
     FMT_NUM("generation", f.generation);
 #undef FMT_NUM
@@ -683,6 +690,7 @@ const luaL_Reg plugin_playback_funcs[] = {
     { "seek",                      l_plugin_seek },
     { "set_playback_speed",        l_plugin_set_playback_speed },
     { "get_playback_speed",        l_plugin_get_playback_speed },
+    { "get_playback_pitch",        l_plugin_get_playback_pitch },
     { "set_transport_skip",        l_plugin_set_transport_skip },
     { "set_volume",                l_plugin_set_volume },
     { "set_ab_loop",               l_plugin_set_ab_loop },

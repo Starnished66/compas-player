@@ -12,15 +12,17 @@ struct audio_tempo {
     double fraction;
     bool flushed;
 };
-audio_tempo_t * audio_tempo_create(unsigned rate, unsigned channels, double speed, uint64_t position) {
+audio_tempo_t * audio_tempo_create(unsigned rate, unsigned channels, double speed, double pitch, uint64_t position) {
     if (rate < 8000 || rate > 96000 || channels < 1 || channels > 2 ||
-        !isfinite(speed) || speed < 0.5 || speed > 2.0) return NULL;
+        !isfinite(speed) || speed < 0.5 || speed > 2.0 ||
+        !isfinite(pitch) || pitch < 0.5 || pitch > 2.0) return NULL;
     audio_tempo_t * t = calloc(1, sizeof(*t));
     if (!t) return NULL;
     t->stream = sonicCreateStream((int) rate, (int) channels);
     if (!t->stream) { free(t); return NULL; }
     t->speed = (float) speed;
     sonicSetSpeed(t->stream, t->speed);
+    sonicSetPitch(t->stream, (float) pitch);
     t->source_fed = t->source_delivered = position;
     return t;
 }

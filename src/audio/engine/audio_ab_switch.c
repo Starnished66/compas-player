@@ -118,8 +118,8 @@ bool audio_prepare_ab_switch(const char * path) {
          (current_format_info.codec == AUDIO_CODEC_MP3 &&
           current_format_info.source_bit_depth == 0)) &&
         current_total_frames && current_sample_rate && !crossfade_enabled &&
-        !ab_loop_enabled && !paused && applied_playback_speed == 1.0 &&
-        speed_for_path_locked(active_path) == 1.0 && !ab_switch_worker_active &&
+        !ab_loop_enabled && !paused && !stretch_active(applied_playback_speed, applied_playback_pitch) &&
+        !path_stretched_locked(active_path) && !ab_switch_worker_active &&
         !ab_switch_result;
     if (!allowed) {
         pthread_mutex_unlock(&audio_mutex);
@@ -164,8 +164,8 @@ bool audio_prepare_ab_switch(const char * path) {
  * neither crossfade nor tempo changes the output. */
 bool playback_plain_1x_locked(void) {
     return !stop_requested && !restart_requested && !seek_pending && !paused &&
-           !crossfade_enabled && applied_playback_speed == 1.0 &&
-           speed_for_path_locked(active_path) == 1.0;
+           !crossfade_enabled && !stretch_active(applied_playback_speed, applied_playback_pitch) &&
+           !path_stretched_locked(active_path);
 }
 
 bool audio_select_ab_source(bool source_b) {
@@ -211,7 +211,7 @@ void ab_switch_adopt(ab_switch_job_t ** active, decoder_t * primary,
     bool eligible = ab_switch_requested && ab_switch_generation == generation &&
                     !paused && !stop_requested && !restart_requested &&
                     !seek_pending && !crossfade_enabled && !ab_loop_enabled &&
-                    applied_playback_speed == 1.0 &&
+                    !stretch_active(applied_playback_speed, applied_playback_pitch) &&
                     ab_switch_decoder_supported(primary);
     uint64_t epoch = ab_switch_epoch;
     pthread_mutex_unlock(&audio_mutex);

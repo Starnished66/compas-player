@@ -117,10 +117,11 @@ bool audio_set_next_track_for_generation(const char * path, bool has_replaygain,
     return set_next_track(path, has_replaygain, gain, has_peak, peak, true, generation);
 }
 
-bool audio_set_playback_speed(const char * directory, double speed) {
-    if (!isfinite(speed) || speed < 0.5 || speed > 2.0) return false;
+bool audio_set_playback_speed(const char * directory, double speed, double pitch) {
+    if (!isfinite(speed) || speed < 0.5 || speed > 2.0 ||
+        !isfinite(pitch) || pitch < 0.5 || pitch > 2.0) return false;
     directory = speed_normalize_path(directory);
-    if ((!directory && speed != 1.0) || (directory && (directory[0] != '/' || strlen(directory) >= sizeof(speed_directory)))) return false;
+    if ((!directory && stretch_active(speed, pitch)) || (directory && (directory[0] != '/' || strlen(directory) >= sizeof(speed_directory)))) return false;
     char normalized[sizeof(speed_directory)];
     snprintf(normalized, sizeof(normalized), "%s", directory ? directory : "");
     size_t length = strlen(normalized);
@@ -131,7 +132,7 @@ bool audio_set_playback_speed(const char * directory, double speed) {
     pthread_mutex_lock(&audio_mutex);
     /* Unsupported active formats reject a changed tempo, rather than claiming
      * to apply it. The persisted preference can still apply to the next book. */
-    if (speed != 1.0 && have_current && current_format_info.valid && directory) {
+    if (stretch_active(speed, pitch) && have_current && current_format_info.valid && directory) {
         size_t n = strlen(directory);
         const char * active = speed_normalize_path(active_path);
         if (active && strncmp(active, directory, n) == 0 && active[n] == '/' &&
@@ -144,8 +145,9 @@ bool audio_set_playback_speed(const char * directory, double speed) {
     snprintf(speed_directory, sizeof(speed_directory), "%s", directory ? directory : "");
     ab_switch_clear_locked();
     requested_playback_speed = speed;
+    requested_playback_pitch = pitch;
     speed_setting_serial++;
-    if (speed != 1.0)
+    if (stretch_active(speed, pitch))
         ab_loop_enabled = false;
     pthread_cond_broadcast(&audio_cond);
     pthread_mutex_unlock(&audio_mutex);
@@ -156,6 +158,13 @@ double audio_get_playback_speed(void) {
     double speed = have_current ? applied_playback_speed : 1.0;
     pthread_mutex_unlock(&audio_mutex);
     return speed;
+}
+
+double audio_get_playback_pitch(void) {
+    pthread_mutex_lock(&audio_mutex);
+    double pitch = have_current ? applied_playback_pitch : 1.0;
+    pthread_mutex_unlock(&audio_mutex);
+    return pitch;
 }
 
 void audio_set_crossfade_enabled(bool enabled) {
@@ -457,6 +466,7 @@ bool audio_get_current_format_info(audio_current_format_info_t * out) {
         *out = current_format_info;
         out->software_volume_gain = (double) volume_gain;
         out->playback_speed = applied_playback_speed;
+        out->playback_pitch = applied_playback_pitch;
         out->crossfade_enabled = crossfade_enabled;
     }
     else memset(out, 0, sizeof(*out));

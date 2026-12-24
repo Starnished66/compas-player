@@ -557,7 +557,7 @@ static ab_loop_chunk_t ab_loop_prepare(playback_session_t * s, const chunk_cmd_t
     pthread_mutex_lock(&audio_mutex);
     bool loop_requested = ab_loop_enabled && !ab_switch_requested &&
                           ab_loop_generation == s->cur_generation &&
-                          !crossfade_enabled && s->tempo_rate == 1.0 &&
+                          !crossfade_enabled && !stretch_active(s->tempo_rate, s->tempo_pitch) &&
                           decoder_supports_sample_accurate_loop(&s->cur_dec);
     double loop_start_seconds = ab_loop_start_seconds;
     double loop_end_seconds = ab_loop_end_seconds;

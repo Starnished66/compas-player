@@ -65,7 +65,9 @@ double ab_loop_end_seconds = 0.0;
 uint64_t ab_loop_generation = 0;
 char speed_directory[1024] = "";
 double requested_playback_speed = 1.0;
+double requested_playback_pitch = 1.0;
 double applied_playback_speed = 1.0;
+double applied_playback_pitch = 1.0;
 unsigned speed_setting_serial = 0;
 
 const char * speed_normalize_path(const char * path) {
@@ -74,18 +76,40 @@ const char * speed_normalize_path(const char * path) {
     return path;
 }
 
-/* Caller owns audio_mutex. Match a directory boundary, never a raw prefix. */
-double speed_for_path_locked(const char * path) {
-    path = speed_normalize_path(path);
-    size_t n = strlen(speed_directory);
-    return path && n && strncmp(path, speed_directory, n) == 0 && path[n] == '/'
-        ? requested_playback_speed : 1.0;
+/* The one "sonic is in the path" test; speed-only checks stay speed-only. */
+bool stretch_active(double speed, double pitch) {
+    return speed != 1.0 || pitch != 1.0;
 }
 
-static double speed_for_decoder_locked(const char * path, const decoder_t * dec) {
-    if (dec->type == DECODER_DSD || dec->net_stream || dec->channels > 2 ||
-        dec->sample_rate < 8000 || dec->sample_rate > 96000) return 1.0;
-    return speed_for_path_locked(path);
+/* Caller owns audio_mutex. Match a directory boundary, never a raw prefix. */
+static bool path_in_speed_scope_locked(const char * path) {
+    path = speed_normalize_path(path);
+    size_t n = strlen(speed_directory);
+    return path && n && strncmp(path, speed_directory, n) == 0 && path[n] == '/';
+}
+
+static double speed_for_path_locked(const char * path) {
+    return path_in_speed_scope_locked(path) ? requested_playback_speed : 1.0;
+}
+
+static double pitch_for_path_locked(const char * path) {
+    return path_in_speed_scope_locked(path) ? requested_playback_pitch : 1.0;
+}
+
+bool path_stretched_locked(const char * path) {
+    return stretch_active(speed_for_path_locked(path), pitch_for_path_locked(path));
+}
+
+static bool decoder_can_stretch(const decoder_t * dec) {
+    return dec->type != DECODER_DSD && !dec->net_stream && dec->channels <= 2 &&
+           dec->sample_rate >= 8000 && dec->sample_rate <= 96000;
+}
+
+static void stretch_for_decoder_locked(const char * path, const decoder_t * dec,
+                                       double * speed, double * pitch) {
+    bool ok = decoder_can_stretch(dec);
+    *speed = ok ? speed_for_path_locked(path) : 1.0;
+    *pitch = ok ? pitch_for_path_locked(path) : 1.0;
 }
 
 bool low_power_mode = false;
@@ -278,9 +302,10 @@ static void tempo_sync_generation(playback_session_t * s) {
         s->tempo_recovery_pending = false;
         s->tempo_error = AUDIO_ERROR_DECODER_FAILED;
         pthread_mutex_lock(&audio_mutex);
-        s->tempo_rate = speed_for_decoder_locked(s->cur_path_local, &s->cur_dec);
+        stretch_for_decoder_locked(s->cur_path_local, &s->cur_dec, &s->tempo_rate, &s->tempo_pitch);
         s->tempo_setting_seen = speed_setting_serial;
         applied_playback_speed = 1.0;
+        applied_playback_pitch = 1.0;
         pthread_mutex_unlock(&audio_mutex);
     }
 }
@@ -292,7 +317,7 @@ static void ab_switch_housekeeping(playback_session_t * s) {
     if (ab_switch_requested &&
         (ab_switch_generation != s->cur_generation || paused || stop_requested ||
          restart_requested || seek_pending || crossfade_enabled ||
-         speed_for_path_locked(s->cur_path_local) != 1.0))
+         path_stretched_locked(s->cur_path_local)))
         ab_switch_clear_locked();
     bool ab_keep = ab_switch_requested && s->ab_active &&
                    s->ab_active->epoch == ab_switch_epoch;
@@ -582,6 +607,7 @@ static void session_after_track_loop(playback_session_t * s) {
     s->tempo_finished = false;
     pthread_mutex_lock(&audio_mutex);
     applied_playback_speed = 1.0;
+    applied_playback_pitch = 1.0;
     pthread_mutex_unlock(&audio_mutex);
 }
 
@@ -630,7 +656,7 @@ static void chunk_pause_fade_and_wait_locked(playback_session_t * s) {
     if (paused && !stop_requested && !restart_requested) {
         float vol = volume_gain;
         pthread_mutex_unlock(&audio_mutex);
-        if (!s->startup_pause_no_fade && s->tempo_rate == 1.0 && !s->mp3_seek_output_held && s->cur_open && s->cur_dec.sample_rate > 0) {
+        if (!s->startup_pause_no_fade && !stretch_active(s->tempo_rate, s->tempo_pitch) && !s->mp3_seek_output_held && s->cur_open && s->cur_dec.sample_rate > 0) {
             uint64_t rf = calculate_ramp_frames(s->cur_dec.sample_rate);
             s->cur_frames_played_local += write_transition_fade(&s->cur_dec, rf, s->buf_cur,
                                                               buf_cur_s32, s->cur_replaygain_linear,
@@ -709,7 +735,7 @@ static void chunk_take_seek_request_locked(playback_session_t *s, chunk_cmd_t *c
     /* A speed change uses the normal seek machinery. Explicit or
      * deferred user seeks retain priority over this rewind-to-audible
      * position, including MP3 seeks waiting for the index. */
-    if (c->wanted_speed != s->tempo_rate && !seek_pending && !mp3_seek_deferred && !c->do_seek) {
+    if ((c->wanted_speed != s->tempo_rate || c->wanted_pitch != s->tempo_pitch) && !seek_pending && !mp3_seek_deferred && !c->do_seek) {
         c->do_seek = true;
         c->seek_frame = s->cur_frames_played_local;
     }
@@ -777,8 +803,8 @@ static void chunk_snapshot_next_locked(playback_session_t * s, chunk_cmd_t * c) 
     c->hold_for_mp3_seek = mp3_seek_deferred &&
                              mp3_seek_deferred_generation == s->cur_generation &&
                              !c->do_seek;
-    c->xfade_on = crossfade_enabled && s->tempo_rate == 1.0 && c->wanted_speed == 1.0 &&
-                    speed_for_path_locked(next_path) == 1.0;
+    c->xfade_on = crossfade_enabled && !stretch_active(s->tempo_rate, s->tempo_pitch) &&
+                    !stretch_active(c->wanted_speed, c->wanted_pitch) && !path_stretched_locked(next_path);
     c->vol = volume_gain;
     c->remain_paused = paused;
     c->chunk_frames = low_power_mode ? LOW_POWER_CHUNK_FRAMES : NORMAL_CHUNK_FRAMES;
@@ -813,7 +839,7 @@ static void chunk_read_commands(playback_session_t * s, chunk_cmd_t * c) {
     c->do_restart = restart_requested;
     c->do_seek = false;
     c->seek_frame = 0;
-    c->wanted_speed = speed_for_decoder_locked(s->cur_path_local, &s->cur_dec);
+    stretch_for_decoder_locked(s->cur_path_local, &s->cur_dec, &c->wanted_speed, &c->wanted_pitch);
     s->tempo_setting_seen = speed_setting_serial;
     chunk_adopt_mp3_index_locked(s, c);
     chunk_resolve_seek_locked(s, c);
@@ -833,7 +859,7 @@ static pb_step_t chunk_check_output_route(playback_session_t * s, chunk_cmd_t * 
         /* Request S24_LE if both sides of a crossfade are S24_LE-eligible,
          * avoiding unnecessary close+reopen cycles. */
         bool blend_can_be_wide = is_blending && can_use_wide_crossfade(&s->cur_dec, &s->nxt_dec);
-        bool use_wide = s->tempo_rate == 1.0 && (blend_can_be_wide || (!is_blending && can_use_wide_path(&s->cur_dec)));
+        bool use_wide = !stretch_active(s->tempo_rate, s->tempo_pitch) && (blend_can_be_wide || (!is_blending && can_use_wide_path(&s->cur_dec)));
         if (decoder_is_dop(&s->cur_dec) && !ensure_device_dop(s->cur_dec.channels, s->cur_dec.sample_rate)) {
             /* The route left the local DAC, or it refused DoP: carry on
              * converted, from the last frame actually delivered. */
@@ -915,7 +941,7 @@ static pb_step_t chunk_apply_seek(playback_session_t * s, chunk_cmd_t * c) {
 
     /* Smooth seek on the playback-owned decoder. Indexed MP3s
      * reach this point only after their bounded table is ready. */
-    if (!c->remain_paused && s->tempo_rate == 1.0 && !s->mp3_seek_output_held && s->cur_open && s->cur_dec.sample_rate > 0) {
+    if (!c->remain_paused && !stretch_active(s->tempo_rate, s->tempo_pitch) && !s->mp3_seek_output_held && s->cur_open && s->cur_dec.sample_rate > 0) {
         fade_out_for_transition(&s->cur_dec, s->buf_cur, s->cur_replaygain_linear, c->vol, s->cur_path_local);
     }
 
@@ -933,14 +959,16 @@ static pb_step_t chunk_apply_seek(playback_session_t * s, chunk_cmd_t * c) {
         tempo_drop(&s->tempo, &s->tempo_pending_frames);
         s->tempo_finished = false;
         s->tempo_rate = c->wanted_speed;
+        s->tempo_pitch = c->wanted_pitch;
         s->tempo_eof_retries = 0;
         s->tempo_recovery_pending = false;
         pthread_mutex_lock(&audio_mutex);
         frames_played = s->cur_frames_played_local;
         applied_playback_speed = s->tempo_rate;
+        applied_playback_pitch = s->tempo_pitch;
         publish_current_format_locked(&s->cur_dec, s->cur_path_local,
             s->cur_replaygain_linear, s->cur_replaygain_applied);
-        if (s->tempo_rate != 1.0) current_format_info.output_bit_depth = 16;
+        if (stretch_active(s->tempo_rate, s->tempo_pitch)) current_format_info.output_bit_depth = 16;
         if (mp3_seek_deferred_generation == s->cur_generation)
             finish_mp3_deferred_seek_locked();
         pthread_mutex_unlock(&audio_mutex);
@@ -976,13 +1004,15 @@ static pb_step_t chunk_apply_seek(playback_session_t * s, chunk_cmd_t * c) {
          * so it can commit this tempo without retrying a failed
          * seek or overwriting a newer scoped preference. */
         s->tempo_rate = c->wanted_speed;
+        s->tempo_pitch = c->wanted_pitch;
         s->tempo_eof_retries = 0;
         s->tempo_recovery_pending = false;
         pthread_mutex_lock(&audio_mutex);
         applied_playback_speed = s->tempo_rate;
+        applied_playback_pitch = s->tempo_pitch;
         publish_current_format_locked(&s->cur_dec, s->cur_path_local,
             s->cur_replaygain_linear, s->cur_replaygain_applied);
-        if (s->tempo_rate != 1.0) current_format_info.output_bit_depth = 16;
+        if (stretch_active(s->tempo_rate, s->tempo_pitch)) current_format_info.output_bit_depth = 16;
         pthread_mutex_unlock(&audio_mutex);
         s->mp3_seek_output_held = c->remain_paused;
         s->need_fade_in = true;
@@ -1004,13 +1034,14 @@ static pb_step_t tempo_fail(playback_session_t * s) {
  * handled by the normal path), PB_NEXT_CHUNK after a chunk or a retry, and
  * PB_END_TRACK on failure. */
 static pb_step_t chunk_tempo(playback_session_t * s, chunk_cmd_t * c) {
-    if (s->tempo_rate == 1.0 || s->tempo_finished) return PB_PROCEED;
+    if (!stretch_active(s->tempo_rate, s->tempo_pitch) || s->tempo_finished) return PB_PROCEED;
     if (!s->tempo) {
         s->tempo = audio_tempo_create(s->cur_dec.sample_rate, s->cur_dec.channels,
-                                   s->tempo_rate, s->cur_frames_played_local);
+                                   s->tempo_rate, s->tempo_pitch, s->cur_frames_played_local);
         if (!s->tempo) return tempo_fail(s);
         pthread_mutex_lock(&audio_mutex);
         applied_playback_speed = (float) s->tempo_rate;
+        applied_playback_pitch = s->tempo_pitch;
         current_format_info.output_bit_depth = 16;
         pthread_mutex_unlock(&audio_mutex);
     }
@@ -1110,7 +1141,7 @@ static void session_play_track(playback_session_t * s) {
 
         if (c.do_restart || c.do_stop) {
             /* Phase 4: Controlled transition ramp-down on manual stop/restart */
-            if (s->tempo_rate == 1.0 && !s->mp3_seek_output_held && s->cur_open && s->cur_dec.sample_rate > 0) {
+            if (!stretch_active(s->tempo_rate, s->tempo_pitch) && !s->mp3_seek_output_held && s->cur_open && s->cur_dec.sample_rate > 0) {
                 fade_out_for_transition(&s->cur_dec, s->buf_cur, s->cur_replaygain_linear, c.vol, s->cur_path_local);
             }
             if (c.do_restart) s->should_restart = true;
@@ -1214,6 +1245,7 @@ static void * audio_thread_func(void * arg) {
 
     playback_session_t session = {
         .tempo_rate = 1.0,
+        .tempo_pitch = 1.0,
         .tempo_error = AUDIO_ERROR_DECODER_FAILED,
         .cur_replaygain_linear = 1.0f,
         .nxt_replaygain_linear_local = 1.0f,

@@ -70,6 +70,7 @@ typedef struct {
      * is the linear PCM multiplier actually used by the audio worker. */
     double software_volume_gain;
     double playback_speed;
+    double playback_pitch;
     bool crossfade_enabled;
     uint64_t generation;
 } audio_current_format_info_t;
@@ -163,12 +164,13 @@ bool audio_set_next_track_for_generation(const char * path, bool has_replaygain,
 void audio_set_next_track(const char * path, bool has_replaygain, double replaygain_gain_db,
                            bool has_replaygain_peak, double replaygain_peak);
 
-/* Pitch-preserving speech tempo for files inside directory (component boundary).
- * 0.5..2; NULL/1 resets. Other files stay at 1x. Local mono/stereo PCM at
- * 8..96 kHz supported, non-1x uses S16 output and suspends crossfade.
+/* Speech tempo and pitch for files inside directory (component boundary).
+ * Speed and pitch each 0.5..2 (1 = unchanged); NULL only with 1/1 resets.
+ * Other files stay unchanged. Local mono/stereo PCM at 8..96 kHz supported, a changed speed or pitch uses S16 output and suspends crossfade.
  * Changes commit on the audio thread after a source-position-preserving seek. */
-bool audio_set_playback_speed(const char * directory, double speed);
+bool audio_set_playback_speed(const char * directory, double speed, double pitch);
 double audio_get_playback_speed(void);
+double audio_get_playback_pitch(void);
 
 /* Enables crossfading into the queued next track during the last few
  * seconds of the current one (only when both tracks share the same

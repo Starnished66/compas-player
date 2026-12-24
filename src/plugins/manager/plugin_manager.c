@@ -583,7 +583,7 @@ static void release_plugin_controls(void) {
     gui_plugin_reset_player_layout();
     player_layouts_session_reset(); /* a plugin's XML layout must not outlive the plugin */
     gui_player_set_transport_skip(NULL, 0);
-    audio_set_playback_speed(NULL, 1.0);
+    audio_set_playback_speed(NULL, 1.0, 1.0);
     audio_clear_ab_loop();
     audio_clear_ab_switch();
     audio_loop_stop();
