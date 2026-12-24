@@ -198,6 +198,7 @@ static void icon_grid_tile_content(lv_obj_t * tile, const icon_grid_item_t * ite
 #endif
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
 
+    lv_obj_update_layout(tile); /* the caption is measured against the tile's width */
     icon_tile_place_caption(img_wrap, label, target_icon_h, available_h);
 
     if (item->icon_asset_selected) {
