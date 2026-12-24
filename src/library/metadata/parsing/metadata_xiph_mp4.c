@@ -1,5 +1,6 @@
 #define _FILE_OFFSET_BITS 64
 #include "metadata.h"
+#include "../../../core/math/byte_order.h"
 #include "metadata_parser_internal.h"
 #include "../../artwork/support/library_endian.h"
 
@@ -59,11 +60,11 @@ static bool flac_read_comment_block(FILE * f, uint32_t block_size, track_metadat
     uint32_t remaining = block_size;
     uint8_t field[4];
     if (flac_block_read(f, &remaining, field, 4) &&
-        flac_block_skip(f, &remaining, library_read_u32le(field)) && /* vendor string */
+        flac_block_skip(f, &remaining, load_le32(field)) && /* vendor string */
         flac_block_read(f, &remaining, field, 4)) {
-        uint32_t count = library_read_u32le(field);
+        uint32_t count = load_le32(field);
         for (uint32_t i = 0; i < count && flac_block_read(f, &remaining, field, 4); i++) {
-            uint32_t len = library_read_u32le(field);
+            uint32_t len = load_le32(field);
             if (len > remaining) break;
             if (len > METADATA_BLOB_MAX_BYTES) {
                 if (!flac_block_skip(f, &remaining, len)) break;
@@ -214,7 +215,7 @@ static bool m4a_read_box_header(FILE * f, m4a_box_t * out) {
     if (size32 == 1) {
         uint8_t ext[8];
         if (fread(ext, 1, sizeof(ext), f) != sizeof(ext)) return false;
-        out->size = read_u64be(ext);
+        out->size = load_be64(ext);
         out->header_size = 16;
     } else if (size32 == 0) {
         off_t cur = ftello(f);

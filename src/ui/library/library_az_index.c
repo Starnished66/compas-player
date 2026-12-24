@@ -246,7 +246,8 @@ void library_az_index_unregister(lv_obj_t * screen) {
     drop_bindings(screen);
 }
 
-lv_obj_t * library_az_index_bubble_create(lv_obj_t * parent, lv_obj_t ** label) {
+/* The letter bubble of an A-Z strip: hidden, centred in `parent`; `*label` is its text. */
+static lv_obj_t * library_az_index_bubble_create(lv_obj_t * parent, lv_obj_t ** label) {
     lv_obj_t * bubble = lv_image_create(parent);
     lv_image_set_src(bubble, asset_path("touch_list/a_z_result_bg.png"));
     lv_obj_center(bubble);

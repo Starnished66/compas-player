@@ -1,4 +1,5 @@
 #include "idle_shutdown.h"
+#include "../../time/monotonic.h"
 #include "../../../hardware/power/charge_boot.h"
 #include "../../../hardware/power/charge_limiter.h"
 #include "../../updates/firmware_update.h"
@@ -13,6 +14,7 @@
 #include "../../../ui/player/queue/resume_crash_guard.h"
 #include "../../../ui/player/layout/layout_crash_guard.h"
 #include "../../../network/bluetooth/control/bluetooth_control.h"
+#include "../../../ui/shell/gui_notifications.h"
 #include <stdio.h>
 #ifndef HOST_BUILD
 #include "../../../bootloader/selector/ui/controller/selector_request.h"
@@ -81,7 +83,6 @@ bool idle_shutdown_reboot_handoff(void) {
 #include <stdatomic.h>
 #include <time.h>
 
-extern void show_error_toast(const char *message);
 static struct {
     pthread_t thread;
     atomic_bool done, cancelled, committed;
@@ -94,14 +95,8 @@ static struct {
 static lv_timer_t *shutdown_timer;
 static atomic_bool recovery_reboot_pending;
 
-static uint64_t shutdown_milliseconds(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
 static bool shutdown_expired(void) {
-    return shutdown_milliseconds() - shutdown_work.started >= 5000;
+    return monotonic_ms() - shutdown_work.started >= 5000;
 }
 
 static void shutdown_terminal(int action) {
@@ -203,7 +198,7 @@ static bool shutdown_request(int action) {
     shutdown_work.running = shutdown_work.notified = shutdown_work.settings_started = false;
     shutdown_work.action = action;
     shutdown_work.error[0] = 0;
-    shutdown_work.started = shutdown_milliseconds();
+    shutdown_work.started = monotonic_ms();
     atomic_store(&shutdown_work.done, false);
     atomic_store(&shutdown_work.committed, false);
     atomic_store(&shutdown_work.cancelled, false);

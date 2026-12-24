@@ -834,7 +834,8 @@ bool fallback_font_apply_lyrics_size_tier(int tier) {
     return true;
 }
 
-bool fallback_font_validate_file(const char * path) {
+/* Validates whether a file is a supported TrueType outline font with printable Latin ASCII across all required sizes */
+static bool fallback_font_validate_file(const char * path) {
     if (!path || !path[0]) return false;
     struct stat st;
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return false;
@@ -912,66 +913,30 @@ bool fallback_font_validate_file(const char * path) {
     return valid;
 }
 
-static bool stage_custom_font_from_sd(const char * custom_filename, bool * out_content_changed) {
-    if (out_content_changed) *out_content_changed = false;
-    if (!custom_filename || !custom_filename[0] || strcmp(custom_filename, "Default") == 0) {
-        return true;
-    }
+static bool find_custom_font(const char * filename, char * path, size_t path_size, struct stat * st) {
+    snprintf(path, path_size, "%s/%s", CUSTOM_FONT_SD_DIR, filename);
+    if (stat(path, st) == 0) return true;
+    snprintf(path, path_size, "%s/%s", CUSTOM_FONT_ALT_SD_DIR, filename);
+    return stat(path, st) == 0;
+}
 
-    if (strchr(custom_filename, '/') || strchr(custom_filename, '\\') || strstr(custom_filename, "..")) {
-        DBG_LOG("fallback_font: rejected unsafe custom font filename: %s\n", custom_filename);
-        return false;
-    }
-
-    char src_path[PATH_MAX];
-    snprintf(src_path, sizeof(src_path), "%s/%s", CUSTOM_FONT_SD_DIR, custom_filename);
-    struct stat st;
-    if (stat(src_path, &st) != 0) {
-        snprintf(src_path, sizeof(src_path), "%s/%s", CUSTOM_FONT_ALT_SD_DIR, custom_filename);
-        if (stat(src_path, &st) != 0) {
-            DBG_LOG("fallback_font: custom font source not found: %s\n", custom_filename);
-            return false;
-        }
-    }
-
-    if (!S_ISREG(st.st_mode) || st.st_size < 4096 || st.st_size > MAX_CUSTOM_FONT_FILE_SIZE) {
-        DBG_LOG("fallback_font: invalid custom font size %lld for %s\n", (long long)st.st_size, src_path);
-        return false;
-    }
-
-#ifdef HOST_BUILD
-    mkdir("build_host", 0755);
-#else
-    mkdir("/data", 0755);
-    mkdir("/data/app_data", 0755);
-#endif
-    mkdir(STAGING_DIR, 0755);
-
-    struct stat st_staged;
-    if (s_custom_staged_valid &&
-        strcmp(s_active_custom_name, custom_filename) == 0 &&
-        stat(STAGING_CUSTOM_FILE, &st_staged) == 0 &&
-        st_staged.st_size == st.st_size &&
-        st_staged.st_mtime == st.st_mtime &&
-        fallback_font_validate_file(STAGING_CUSTOM_FILE)) {
-        if (out_content_changed) *out_content_changed = false;
-        return true;
-    }
-
+static bool staging_has_room(off_t font_size) {
     struct statvfs sv;
     if (statvfs(STAGING_DIR, &sv) == 0) {
         uint64_t free_bytes = (uint64_t)sv.f_bavail * (uint64_t)sv.f_bsize;
-        if (free_bytes < (uint64_t)st.st_size * 2 + 65536) {
+        if (free_bytes < (uint64_t)font_size * 2 + 65536) {
             DBG_LOG("fallback_font: insufficient disk space for font staging (%llu free)\n", (unsigned long long)free_bytes);
             return false;
         }
     }
+    return true;
+}
 
+static bool copy_font_file(const char * src_path, const char * dst_path) {
     int fd_src = open(src_path, O_RDONLY);
     if (fd_src < 0) return false;
 
-    unlink(STAGING_TMP_FILE);
-    int fd_dst = open(STAGING_TMP_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int fd_dst = open(dst_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd_dst < 0) {
         close(fd_src);
         return false;
@@ -996,8 +961,54 @@ static bool stage_custom_font_from_sd(const char * custom_filename, bool * out_c
     }
     close(fd_src);
     if (close(fd_dst) != 0) ok = false;
+    return ok;
+}
 
-    if (!ok) {
+static bool stage_custom_font_from_sd(const char * custom_filename, bool * out_content_changed) {
+    if (out_content_changed) *out_content_changed = false;
+    if (!custom_filename || !custom_filename[0] || strcmp(custom_filename, "Default") == 0) {
+        return true;
+    }
+
+    if (strchr(custom_filename, '/') || strchr(custom_filename, '\\') || strstr(custom_filename, "..")) {
+        DBG_LOG("fallback_font: rejected unsafe custom font filename: %s\n", custom_filename);
+        return false;
+    }
+
+    char src_path[PATH_MAX];
+    struct stat st;
+    if (!find_custom_font(custom_filename, src_path, sizeof(src_path), &st)) {
+        DBG_LOG("fallback_font: custom font source not found: %s\n", custom_filename);
+        return false;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size < 4096 || st.st_size > MAX_CUSTOM_FONT_FILE_SIZE) {
+        DBG_LOG("fallback_font: invalid custom font size %lld for %s\n", (long long)st.st_size, src_path);
+        return false;
+    }
+
+#ifdef HOST_BUILD
+    mkdir("build_host", 0755);
+#else
+    mkdir("/data", 0755);
+    mkdir("/data/app_data", 0755);
+#endif
+    mkdir(STAGING_DIR, 0755);
+
+    struct stat st_staged;
+    if (s_custom_staged_valid &&
+        strcmp(s_active_custom_name, custom_filename) == 0 &&
+        stat(STAGING_CUSTOM_FILE, &st_staged) == 0 &&
+        st_staged.st_size == st.st_size &&
+        st_staged.st_mtime == st.st_mtime &&
+        fallback_font_validate_file(STAGING_CUSTOM_FILE)) {
+        if (out_content_changed) *out_content_changed = false;
+        return true;
+    }
+
+    if (!staging_has_room(st.st_size)) return false;
+
+    unlink(STAGING_TMP_FILE);
+    if (!copy_font_file(src_path, STAGING_TMP_FILE)) {
         unlink(STAGING_TMP_FILE);
         DBG_LOG("fallback_font: copy/sync error while staging %s\n", custom_filename);
         return false;

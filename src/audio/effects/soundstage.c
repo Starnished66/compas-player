@@ -69,13 +69,6 @@ void soundstage_get_config(soundstage_config_t * config) {
     pthread_mutex_unlock(&config_mutex);
 }
 
-void soundstage_reset(void) {
-    soundstage_config_t neutral;
-    soundstage_defaults(&neutral);
-    (void)soundstage_set_config(&neutral);
-    soundstage_note_pcm_discontinuity();
-}
-
 void soundstage_note_pcm_discontinuity(void) {
     atomic_store_explicit(&discontinuity, true, memory_order_relaxed);
 }

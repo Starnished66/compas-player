@@ -208,7 +208,7 @@ void gui_plugin_order_editor_teardown(void) {
     gui_list_reorder_finish(&plugin_order_editor_drag_state, false);
     for (int id = 0; id < PLUGIN_ORDER_EDITOR_MAX_ITEMS; ++id)
         if (plugin_order_editor_handles[id]) unregister_swipe_dead_zone(plugin_order_editor_handles[id]);
-    if (plugin_order_editor_screen) { lv_obj_delete(plugin_order_editor_screen); plugin_order_editor_screen = NULL; }
+    ui_delete(&plugin_order_editor_screen);
     plugin_order_editor_title = plugin_order_editor_list = NULL;
     memset(plugin_order_editor_rows, 0, sizeof(plugin_order_editor_rows));
     memset(plugin_order_editor_handles, 0, sizeof(plugin_order_editor_handles));

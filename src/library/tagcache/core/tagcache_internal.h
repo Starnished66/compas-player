@@ -8,6 +8,7 @@
  * readers use committed_reader; selected_reader is thread-local, update_failed
  * is atomic, numeric_mutex guards the numeric queue, numeric_epoch detects flushes. */
 #include "tagcache.h"
+#include "../../../core/storage/fd_write.h"
 #include "../../../core/system/lifecycle/dir_fd_path.h"
 #include "../../../core/persistence/storage_paths.h"
 #include "tagcache_generation_refs.h"
@@ -99,8 +100,6 @@ struct master_header {
     int32_t dirty;
 };
 
-
-
 #define TAGCACHE_SORT_TEXT_PREFIX 40
 #define TAGCACHE_SORT_PATH_PREFIX 64
 
@@ -172,7 +171,6 @@ struct tc_index_meta {
     uint64_t size[18];
 };
 
-
 static inline bool checked_add_size(size_t a, size_t b, size_t * out) {
     if (SIZE_MAX - a < b) return false;
     *out = a + b;
@@ -184,7 +182,6 @@ static inline bool checked_mul_size(size_t a, size_t b, size_t * out) {
     *out = a * b;
     return true;
 }
-
 
 extern char db_dir[512];
 extern char db_logical_dir[512];
@@ -231,7 +228,6 @@ static inline void scan_scope_leave(scan_scope_t *scope) {
 }
 #define SCAN_SCOPE scan_scope_t scan_scope __attribute__((cleanup(scan_scope_leave))) = { selected_reader }; scan_select(true)
 
-
 /* tagcache_storage.c */
 uint32_t fnv1a(const char * s, size_t n);
 unsigned char ascii_fold(unsigned char c);
@@ -246,7 +242,6 @@ bool db_identity_current(void);
 bool db_pin_directory(const char * dir);
 bool tc_read_full(int fd, void *buf, size_t size, off_t offset);
 bool write_at(int fd, const void *data, size_t size, off_t offset);
-bool write_fully(int fd, const void * buf, size_t n);
 bool close_synced(int fd);
 int persisted_tag_index(int tag);
 bool resolve_tag_generation(int32_t gen, int tag, int32_t *out_source);
@@ -263,7 +258,6 @@ bool validate_tag_header(const struct tagcache_header * hdr, size_t file_size);
 bool collect_load_generations(int32_t ** out, size_t * count, int32_t pointed, bool * saved_files, bool * pointer_file);
 
 /* tagcache_numeric.c */
-bool tagcache_flush_numeric(void);
 void numeric_worker_start(void);
 void numeric_worker_stop(void);
 bool queue_numeric_update(int32_t slot, const struct index_entry *idx, int *waiter);

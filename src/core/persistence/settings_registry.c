@@ -6,10 +6,6 @@
 #include <time.h>
 #include <unistd.h>
 
-extern const setting_desc_t settings_reg_audio[];
-extern const size_t settings_reg_audio_count;
-extern const setting_desc_t settings_reg_device[];
-extern const size_t settings_reg_device_count;
 
 #define REGISTRY_MAX 96
 
@@ -50,7 +46,7 @@ const setting_desc_t * settings_registry_find(const char * key) {
     return NULL;
 }
 
-int settings_registry_index(const setting_desc_t * desc) {
+static int settings_registry_index(const setting_desc_t * desc) {
     for (size_t i = 0; desc && i < settings_registry_count(); i++)
         if (settings_registry_at(i) == desc) return (int) i;
     return -1;

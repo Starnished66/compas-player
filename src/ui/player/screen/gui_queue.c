@@ -72,6 +72,8 @@ static void queue_finish_drag(void) {
     if (queue_reorder_state.active) gui_list_reorder_finish(&queue_reorder_state, false);
 }
 
+static void populate_queue_screen(void);
+
 static void queue_repopulate_keep_scroll(void) {
     int32_t scroll = lv_obj_get_scroll_y(queue_list);
     populate_queue_screen();
@@ -368,7 +370,7 @@ static void queue_reorder_attach(void) {
     queue_reorder_state.restore = queue_reorder_restore;
 }
 
-void populate_queue_screen(void) {
+static void populate_queue_screen(void) {
     if (!queue_list) return;
     int * order = NULL, count, current;
     uint64_t revision;
@@ -722,12 +724,12 @@ void gui_queue_teardown(void) {
     queue_unregister_handles();
     gui_popup_teardown(&queue_clear_popup);
     if (queue_actions_backdrop) gui_popup_backdrop_hide(queue_actions_backdrop);
-    if (queue_actions) { lv_obj_delete(queue_actions); queue_actions = NULL; }
-    if (queue_actions_backdrop) { lv_obj_delete(queue_actions_backdrop); queue_actions_backdrop = NULL; }
+    ui_delete(&queue_actions);
+    ui_delete(&queue_actions_backdrop);
     if (song_context_menu_popup_backdrop) gui_popup_backdrop_hide(song_context_menu_popup_backdrop);
-    if (song_context_menu_popup) { lv_obj_delete(song_context_menu_popup); song_context_menu_popup = NULL; }
-    if (song_context_menu_popup_backdrop) { lv_obj_delete(song_context_menu_popup_backdrop); song_context_menu_popup_backdrop = NULL; }
-    if (queue_screen) { lv_obj_delete(queue_screen); queue_screen = NULL; }
+    ui_delete(&song_context_menu_popup);
+    ui_delete(&song_context_menu_popup_backdrop);
+    ui_delete(&queue_screen);
     song_context_built_capabilities = 0;
     song_context_built_extras = false;
     queue_list = NULL;

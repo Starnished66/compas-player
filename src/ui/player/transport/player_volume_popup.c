@@ -14,7 +14,6 @@
 #include <string.h>
 
 lv_obj_t * volume_popup = NULL;
-lv_obj_t * volume_popup_backdrop = NULL;
 
 static lv_obj_t * volume_popup_track = NULL;
 static lv_obj_t * volume_popup_output_button = NULL;
@@ -24,12 +23,6 @@ static lv_obj_t * volume_popup_value_label = NULL;
 static lv_timer_t * volume_popup_hide_timer = NULL;
 static asset_decoded_image_t volume_popup_speaker_image;
 static const char * volume_popup_output_src = NULL;
-
-void poll_volume_popup_timeout(void) {
-    if (volume_popup && !lv_obj_has_flag(volume_popup, LV_OBJ_FLAG_HIDDEN)) {
-        /* handled by timer */
-    }
-}
 
 /* Transient volume popup (Task #28 / closes Task #17): built once, hidden,
  * on the top layer -- same reasoning as the status bar, but shown only for
@@ -242,7 +235,7 @@ void player_volume_popup_teardown(void) {
         gui_player_remember_volume_percent(volume_teardown_pending);
         settings_save(&current_settings); /* Final teardown checkpoint must reach storage. */
     }
-    if (volume_popup) { lv_obj_delete(volume_popup); volume_popup = NULL; }
+    ui_delete(&volume_popup);
     volume_popup_output_button = NULL;
     volume_popup_output_icon = NULL;
     volume_popup_output_src = NULL;

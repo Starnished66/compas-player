@@ -1,4 +1,5 @@
 #include "emulator_registry.h"
+#include "app_registry.h"
 #include "../../network/store/plugins/store_common.h"
 
 #include "cJSON.h"
@@ -12,31 +13,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define MANIFEST_LIMIT (16u << 10)
-
-static void set_error(char * error, size_t size, const char * text) {
-    if (error && size) snprintf(error, size, "%s", text);
-}
-
 bool emulator_id_valid(const char * id) {
-    if (!id || !*id || strlen(id) > 32 || (!store_ascii_lower(*id) && !store_ascii_digit(*id))) return false;
-    for (const char * p = id; *p; p++) {
-        if (!store_ascii_lower(*p) && !store_ascii_digit(*p) && *p != '_' && *p != '-') return false;
-    }
-    return true;
+    return app_id_valid(id);
 }
 
 /* A plain file or folder name: no separators, not "." or "..". */
 static bool plain_name(const char * s, size_t max) {
     return store_safe_text(s, max, false) && !strchr(s, '/') && strcmp(s, ".") != 0 && strcmp(s, "..") != 0;
-}
-
-static bool extension_valid(const char * s) {
-    if (!s || !*s || strlen(s) > 7) return false;
-    for (; *s; s++) {
-        if (!store_ascii_lower(*s) && !store_ascii_digit(*s)) return false;
-    }
-    return true;
 }
 
 static bool parse_system(const cJSON * item, emulator_system_t * out) {
@@ -56,16 +39,18 @@ static bool parse_system(const cJSON * item, emulator_system_t * out) {
     snprintf(out->games_dir, sizeof(out->games_dir), "%s", dir);
     for (int i = 0; i < n; i++) {
         const cJSON * e = cJSON_GetArrayItem(extensions, i);
-        if (!cJSON_IsString(e) || !extension_valid(e->valuestring)) return false;
+        if (!cJSON_IsString(e) || !app_extension_valid(e->valuestring)) return false;
         snprintf(out->extensions[i], sizeof(out->extensions[i]), "%s", e->valuestring);
     }
     out->extension_count = n;
     return true;
 }
 
-bool emulator_manifest_parse(const char * json, size_t length, emulator_manifest_t * out,
-                             char * error, size_t error_size) {
-    set_error(error, error_size, "invalid manifest");
+/* Parses and validates a manifest. The error is a short English reason for
+ * the log, not for the UI. */
+static bool emulator_manifest_parse(const char * json, size_t length, emulator_manifest_t * out,
+                                    char * error, size_t error_size) {
+    store_error_text(error, error_size, "invalid manifest");
     if (!json || !out || length > MANIFEST_LIMIT) return false;
     cJSON * root = cJSON_ParseWithLength(json, length);
     bool ok = false;
@@ -83,22 +68,22 @@ bool emulator_manifest_parse(const char * json, size_t length, emulator_manifest
     uint32_t protocol;
 
     if (!cJSON_IsObject(root)) {
-        set_error(error, error_size, "not a JSON object");
+        store_error_text(error, error_size, "not a JSON object");
     } else if (!store_json_uint(root, "protocol", 0, UINT32_MAX, &protocol) || protocol != EMULATOR_PROTOCOL) {
-        set_error(error, error_size, "unsupported protocol");
+        store_error_text(error, error_size, "unsupported protocol");
     } else if (!emulator_id_valid(id)) {
-        set_error(error, error_size, "bad id");
+        store_error_text(error, error_size, "bad id");
     } else if (!store_safe_text(name, 64, false) || !store_safe_text(version, 31, false)) {
-        set_error(error, error_size, "bad name or version");
+        store_error_text(error, error_size, "bad name or version");
     } else if (!plain_name(exec, 63)) {
-        set_error(error, error_size, "bad exec");
+        store_error_text(error, error_size, "bad exec");
     } else if ((store_json_field(root, "author") && !store_safe_text(author, 64, true)) ||
                (store_json_field(root, "license") && !store_safe_text(license, 64, true)) ||
                (store_json_field(root, "description") && !store_safe_text(description, 400, true))) {
-        set_error(error, error_size, "bad author, license or description");
+        store_error_text(error, error_size, "bad author, license or description");
     } else if (!cJSON_IsArray(systems) || cJSON_GetArraySize(systems) < 1 ||
                cJSON_GetArraySize(systems) > EMULATOR_MAX_SYSTEMS) {
-        set_error(error, error_size, "bad systems");
+        store_error_text(error, error_size, "bad systems");
     } else {
         snprintf(m.id, sizeof(m.id), "%s", id);
         snprintf(m.name, sizeof(m.name), "%s", name);
@@ -115,42 +100,26 @@ bool emulator_manifest_parse(const char * json, size_t length, emulator_manifest
         }
         if (ok) {
             *out = m;
-            set_error(error, error_size, "");
+            store_error_text(error, error_size, "");
         } else {
-            set_error(error, error_size, "bad system entry");
+            store_error_text(error, error_size, "bad system entry");
         }
     }
     cJSON_Delete(root);
     return ok;
 }
 
-static bool read_small_file(const char * path, char ** data, size_t * length) {
-    FILE * f = fopen(path, "rb");
-    if (!f) return false;
-    char * buffer = malloc(MANIFEST_LIMIT + 1);
-    size_t n = buffer ? fread(buffer, 1, MANIFEST_LIMIT + 1, f) : 0;
-    bool ok = buffer && !ferror(f) && n <= MANIFEST_LIMIT;
-    fclose(f);
-    if (!ok) {
-        free(buffer);
-        return false;
-    }
-    *data = buffer;
-    *length = n;
-    return true;
-}
-
 bool emulator_manifest_load_dir(const char * dir, const char * expected_id, emulator_manifest_t * out,
                                 char * error, size_t error_size) {
     char path[512];
     if (snprintf(path, sizeof(path), "%s/emulator.json", dir) >= (int) sizeof(path)) {
-        set_error(error, error_size, "path too long");
+        store_error_text(error, error_size, "path too long");
         return false;
     }
     char * json;
     size_t length;
-    if (!read_small_file(path, &json, &length)) {
-        set_error(error, error_size, "no readable emulator.json");
+    if (!app_manifest_read(path, &json, &length)) {
+        store_error_text(error, error_size, "no readable emulator.json");
         return false;
     }
     emulator_manifest_t m;
@@ -158,24 +127,26 @@ bool emulator_manifest_load_dir(const char * dir, const char * expected_id, emul
     free(json);
     if (!ok) return false;
     if (strcmp(m.id, expected_id) != 0) {
-        set_error(error, error_size, "id does not match folder");
+        store_error_text(error, error_size, "id does not match folder");
         return false;
     }
     struct stat st;
     if (snprintf(path, sizeof(path), "%s/%s", dir, m.exec) >= (int) sizeof(path) ||
         stat(path, &st) != 0 || !S_ISREG(st.st_mode) || access(path, X_OK) != 0) {
-        set_error(error, error_size, "exec missing or not executable");
+        store_error_text(error, error_size, "exec missing or not executable");
         return false;
     }
     *out = m;
     return true;
 }
 
-bool emulator_manifest_load(const char * root, const char * folder, emulator_manifest_t * out,
-                            char * error, size_t error_size) {
+/* Loads root/<folder>/emulator.json and also requires the manifest id to
+ * equal the folder name and the exec file to be an executable regular file. */
+static bool emulator_manifest_load(const char * root, const char * folder, emulator_manifest_t * out,
+                                   char * error, size_t error_size) {
     char dir[512];
     if (snprintf(dir, sizeof(dir), "%s/%s", root, folder) >= (int) sizeof(dir)) {
-        set_error(error, error_size, "path too long");
+        store_error_text(error, error_size, "path too long");
         return false;
     }
     return emulator_manifest_load_dir(dir, folder, out, error, error_size);
@@ -210,7 +181,8 @@ emulator_manifest_t * emulator_registry_scan(const char * root, int * count) {
     return list;
 }
 
-bool emulator_games_dir(char * out, size_t size, const char * sd_root, const emulator_system_t * system) {
+/* "<sd_root>/Games/<games_dir>" for a system. */
+static bool emulator_games_dir(char * out, size_t size, const char * sd_root, const emulator_system_t * system) {
     int n = snprintf(out, size, "%s/Games/%s", sd_root, system->games_dir);
     return n > 0 && (size_t) n < size;
 }

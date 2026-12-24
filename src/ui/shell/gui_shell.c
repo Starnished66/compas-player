@@ -18,14 +18,15 @@ lv_color_t shell_drawer_off_color;
  * Breeze's. Shared styles, so a theme change reaches the live widgets
  * without a rebuild. The native palette's white status glyph art is used
  * as drawn; any other palette recolors it. */
-lv_style_t shell_drawer_bg_style, shell_drawer_panel_style, shell_drawer_row_style,
-    shell_drawer_card_style, shell_drawer_handle_style, shell_topbar_glyph_style, shell_drawer_slider_glyph_style;
+lv_style_t shell_drawer_bg_style, shell_drawer_panel_style, shell_drawer_card_style, shell_drawer_handle_style;
+static lv_style_t shell_drawer_row_style, shell_topbar_glyph_style, shell_drawer_slider_glyph_style;
 static lv_style_t * const bg_styles[] = {
     &shell_drawer_bg_style, &shell_drawer_panel_style, &shell_drawer_row_style,
     &shell_drawer_card_style, &shell_drawer_handle_style };
 static bool shell_theme_styles_ready;
 bool shell_theme_native = true;
-lv_color_t shell_bar_color, shell_bar_glyph_color, shell_drawer_surface;
+lv_color_t shell_bar_color, shell_bar_glyph_color;
+static lv_color_t shell_drawer_surface;
 static lv_color_t shell_theme_slot(lv_style_t * style, lv_style_prop_t prop, uint32_t fallback) {
     lv_style_value_t value;
     return lv_style_get_prop(style, prop, &value) == LV_STYLE_RES_FOUND ? value.color : lv_color_hex(fallback);
@@ -138,7 +139,7 @@ static void build_home_indicator_bar(void) {
     home_indicator_band = lv_obj_create(top);
     lv_obj_remove_style_all(home_indicator_band);
     /* Match the clickable object to the complete raw-coordinate press-down
-     * surface accepted by gesture_home_state_poll(): the normal 24px band
+     * surface accepted by gesture_home_state_is_eligible(): the normal 24px band
      * plus HOME_SWIPE_HIT_EXTRA_PX.  The band remains visually transparent;
      * only the centered pill below is drawn. */
     lv_obj_set_size(home_indicator_band, lv_pct(100),
@@ -198,18 +199,9 @@ void gui_shell_teardown(void) {
     quick_drawer_volume_teardown_flush();
     quick_drawer_teardown_widgets();
     topbar_teardown();
-    if (home_indicator_band) {
-        lv_obj_delete(home_indicator_band);
-        home_indicator_band = NULL;
-    }
-    if (dac_home_screen) {
-        lv_obj_delete(dac_home_screen);
-        dac_home_screen = NULL;
-    }
-    if (home_screen) {
-        lv_obj_delete(home_screen);
-        home_screen = NULL;
-    }
+    ui_delete(&home_indicator_band);
+    ui_delete(&dac_home_screen);
+    ui_delete(&home_screen);
 }
 void gui_shell_refresh_home(void) {
     lv_obj_t * old = home_screen;

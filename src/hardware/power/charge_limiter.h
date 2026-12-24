@@ -41,13 +41,6 @@ bool charge_limiter_vbus_present(bool *present);
  * power-on starts the SoC; the driver resets it each boot. No-op elsewhere. */
 bool charge_limiter_extend_poweron_delay(void);
 
-/* True while the limiter intends the 4.2V voltage cap to be in effect,
- * regardless of whether the last register write actually succeeded.
- * Note this is NOT tied to any specific battery percentage -- it becomes
- * true as soon as the cap is applied, however far into charging that is.
- * Suitable for callers tracking software intent (e.g. idle-shutdown checks). */
-bool charge_limiter_is_holding(void);
-
 /* True while charging is off at a percent limit, and once the voltage cap is in effect AND charging has actually tapered
  * off/completed under it (AXP2101 REG01 charge-done status on R1; on R3
  * Pro II, battery_is_full() instead, since the MP2731 -- not the AXP2101 --

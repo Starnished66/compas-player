@@ -1,4 +1,5 @@
 #include "app_session.h"
+#include "environ.h"
 #include "subprocess.h"
 #include "../system/runtime/board_config.h"
 
@@ -20,8 +21,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
-
-extern char ** environ;
 
 static bool own_variable(const char * entry) {
     if (audio_route_env_is_var(entry)) return true;

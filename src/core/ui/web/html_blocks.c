@@ -468,6 +468,93 @@ static size_t decode_entity(const unsigned char * ptr, size_t rem,
     return 0;
 }
 
+static bool is_html_space(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
+
+static void skip_spaces(const unsigned char ** pptr, size_t * prem) {
+    while (*prem > 0 && is_html_space(**pptr)) {
+        (*pptr)++; (*prem)--;
+    }
+}
+
+/* Keeps the first 16 characters, in lower case. */
+static void read_attr_name(const unsigned char ** pptr, size_t * prem, char attr_name[17]) {
+    const unsigned char * ptr = *pptr;
+    size_t rem = *prem;
+    size_t attr_len = 0;
+    while (rem > 0) {
+        unsigned char c = *ptr;
+        if (c == '=' || c == '>' || c == '/' || is_html_space(c)) {
+            break;
+        }
+        if (attr_len < 16) {
+            attr_name[attr_len++] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
+        }
+        ptr++; rem--;
+    }
+    attr_name[attr_len] = '\0';
+    *pptr = ptr;
+    *prem = rem;
+}
+
+/* Reads a value, quoted or not, into scratch and returns its length.
+ * Without `truncated` the value is only skipped. */
+static size_t read_attr_value(const unsigned char ** pptr, size_t * prem, size_t total_text_bytes,
+                              char * scratch, bool * truncated) {
+    const unsigned char * ptr = *pptr;
+    size_t rem = *prem;
+    size_t val_len = 0;
+    char quote = 0;
+    if (rem > 0 && (*ptr == '"' || *ptr == '\'')) {
+        quote = (char)*ptr;
+        ptr++; rem--;
+    }
+    while (rem > 0) {
+        if (quote != 0) {
+            if ((char)*ptr == quote) {
+                ptr++; rem--;
+                break;
+            }
+        } else {
+            if (*ptr == '>' || is_html_space(*ptr)) {
+                break;
+            }
+        }
+
+        if (truncated) {
+            if (*ptr == '&') {
+                uint8_t ebuf[4];
+                size_t elen = 0;
+                bool is_sp = false;
+                size_t cons = decode_entity(ptr, rem, ebuf, &elen, &is_sp);
+                if (cons > 0) {
+                    if (check_attr_cap(val_len, elen) && check_text_cap(total_text_bytes, val_len, elen)) {
+                        memcpy(scratch + val_len, ebuf, elen);
+                        val_len += elen;
+                    } else {
+                        *truncated = true;
+                    }
+                    ptr += cons; rem -= cons;
+                    continue;
+                }
+            }
+            unsigned char rc = *ptr++; rem--;
+            if (rc == 0) rc = '?';
+            if (check_attr_cap(val_len, 1) && check_text_cap(total_text_bytes, val_len, 1)) {
+                scratch[val_len++] = (char)rc;
+            } else {
+                *truncated = true;
+            }
+        } else {
+            ptr++; rem--;
+        }
+    }
+    *pptr = ptr;
+    *prem = rem;
+    return val_len;
+}
+
 static bool parse_img_tag(const unsigned char ** pptr, size_t * prem,
                           html_blocks * out, size_t * capacity, size_t * total_text_bytes,
                           char * scratch) {
@@ -480,9 +567,7 @@ static bool parse_img_tag(const unsigned char ** pptr, size_t * prem,
     bool alt_truncated = false;
 
     while (rem > 0) {
-        while (rem > 0 && (*ptr == ' ' || *ptr == '\t' || *ptr == '\n' || *ptr == '\r' || *ptr == '\f')) {
-            ptr++; rem--;
-        }
+        skip_spaces(&ptr, &rem);
         if (rem == 0) break;
         if (*ptr == '>') {
             ptr++; rem--;
@@ -494,35 +579,14 @@ static bool parse_img_tag(const unsigned char ** pptr, size_t * prem,
         }
 
         char attr_name[17];
-        size_t attr_len = 0;
-        while (rem > 0) {
-            unsigned char c = *ptr;
-            if (c == '=' || c == '>' || c == '/' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f') {
-                break;
-            }
-            if (attr_len < 16) {
-                attr_name[attr_len++] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
-            }
-            ptr++; rem--;
-        }
-        attr_name[attr_len] = '\0';
-
-        while (rem > 0 && (*ptr == ' ' || *ptr == '\t' || *ptr == '\n' || *ptr == '\r' || *ptr == '\f')) {
-            ptr++; rem--;
-        }
+        read_attr_name(&ptr, &rem, attr_name);
+        skip_spaces(&ptr, &rem);
 
         bool has_val = false;
-        char quote = 0;
         if (rem > 0 && *ptr == '=') {
             ptr++; rem--;
             has_val = true;
-            while (rem > 0 && (*ptr == ' ' || *ptr == '\t' || *ptr == '\n' || *ptr == '\r' || *ptr == '\f')) {
-                ptr++; rem--;
-            }
-            if (rem > 0 && (*ptr == '"' || *ptr == '\'')) {
-                quote = (char)*ptr;
-                ptr++; rem--;
-            }
+            skip_spaces(&ptr, &rem);
         }
 
         /* SVG <image> (EPUB cover pages) names its picture with href or xlink:href. */
@@ -531,64 +595,18 @@ static bool parse_img_tag(const unsigned char ** pptr, size_t * prem,
         bool store_alt = (strcmp(attr_name, "alt") == 0 && img_alt == NULL);
 
         if (has_val) {
-            size_t val_len = 0;
-            bool * tr_flag = store_src ? &src_truncated : &alt_truncated;
+            bool * truncated = !(store_src || store_alt) ? NULL : store_src ? &src_truncated : &alt_truncated;
+            size_t val_len = read_attr_value(&ptr, &rem, *total_text_bytes, scratch, truncated);
 
-            while (rem > 0) {
-                if (quote != 0) {
-                    if ((char)*ptr == quote) {
-                        ptr++; rem--;
-                        break;
-                    }
-                } else {
-                    if (*ptr == '>' || *ptr == ' ' || *ptr == '\t' || *ptr == '\n' || *ptr == '\r' || *ptr == '\f') {
-                        break;
-                    }
-                }
-
-                if (store_src || store_alt) {
-                    if (*ptr == '&') {
-                        uint8_t ebuf[4];
-                        size_t elen = 0;
-                        bool is_sp = false;
-                        size_t cons = decode_entity(ptr, rem, ebuf, &elen, &is_sp);
-                        if (cons > 0) {
-                            if (check_attr_cap(val_len, elen) && check_text_cap(*total_text_bytes, val_len, elen)) {
-                                memcpy(scratch + val_len, ebuf, elen);
-                                val_len += elen;
-                            } else {
-                                *tr_flag = true;
-                            }
-                            ptr += cons; rem -= cons;
-                            continue;
-                        }
-                    }
-                    unsigned char rc = *ptr++; rem--;
-                    if (rc == 0) rc = '?';
-                    if (check_attr_cap(val_len, 1) && check_text_cap(*total_text_bytes, val_len, 1)) {
-                        scratch[val_len++] = (char)rc;
-                    } else {
-                        *tr_flag = true;
-                    }
-                } else {
-                    ptr++; rem--;
-                }
-            }
-
-            if (store_src) {
-                img_src = (char *) malloc(val_len + 1);
-                if (!img_src) goto nomem;
-                memcpy(img_src, scratch, val_len);
-                img_src[val_len] = '\0';
-                utf8_sanitize(img_src);
+            if (store_src || store_alt) {
+                char * value = (char *) malloc(val_len + 1);
+                if (!value) goto nomem;
+                memcpy(value, scratch, val_len);
+                value[val_len] = '\0';
+                utf8_sanitize(value);
                 *total_text_bytes += val_len;
-            } else if (store_alt) {
-                img_alt = (char *) malloc(val_len + 1);
-                if (!img_alt) goto nomem;
-                memcpy(img_alt, scratch, val_len);
-                img_alt[val_len] = '\0';
-                utf8_sanitize(img_alt);
-                *total_text_bytes += val_len;
+                if (store_src) img_src = value;
+                else img_alt = value;
             }
         }
     }

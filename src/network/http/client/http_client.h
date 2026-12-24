@@ -124,34 +124,4 @@ bool http_get_to_open_file(const http_file_request_t *request, FILE *file,
                            http_cancel_token_t *cancel, http_progress_cb_t progress,
                            void *user, http_file_result_t *result);
 
-/* Streams the response body directly to a local file at dest_path. */
-bool http_get_to_file(const char * url, bool verify_tls, const char * dest_path,
-                      http_progress_cb_t progress_cb, void * progress_user_data);
-
-/* Like http_get_to_file(), but also populates out_content_type with the
- * response Content-Type (empty string if omitted). */
-bool http_get_to_file_ex(const char * url, bool verify_tls, const char * dest_path,
-                          http_progress_cb_t progress_cb, void * progress_user_data,
-                          char * out_content_type, size_t out_content_type_size);
-
-/* Like http_get_to_file(), with an explicit maximum body size limit. */
-bool http_get_to_file_bounded(const char * url, bool verify_tls, const char * dest_path, size_t max_body_size,
-                               http_progress_cb_t progress_cb, void * progress_user_data);
-
-/* Cancellable download with explicit connection and read timeouts. */
-bool http_get_to_file_cancelable(const char * url, bool verify_tls, const char * dest_path,
-                                  http_progress_cb_t progress_cb, void * progress_user_data,
-                                  uint32_t connect_timeout_ms, uint32_t read_timeout_ms,
-                                  http_cancel_token_t * cancel);
-
-/* Like http_get_to_file_cancelable(), but follows up to max_redirects
- * absolute http(s) redirects (Location values up to 2047 bytes, as signed
- * storage URLs need), refuses every https -> http downgrade, and writes only the final response body, bounded by
- * max_body_size (0 for the default 2 GiB cap). *out_status, when non-NULL,
- * receives the final HTTP status. The file is removed on any failure. */
-bool http_get_to_file_redirects(const char * url, bool verify_tls, const char * dest_path, size_t max_body_size,
-                                http_progress_cb_t progress_cb, void * progress_user_data,
-                                uint32_t connect_timeout_ms, uint32_t read_timeout_ms,
-                                http_cancel_token_t * cancel, int max_redirects, int * out_status);
-
 #endif /* HTTP_CLIENT_H */

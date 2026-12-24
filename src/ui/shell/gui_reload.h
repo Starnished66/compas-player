@@ -6,14 +6,6 @@
  * image cache, and plugin Lua states so theme/icon changes take full effect
  * without restarting. Leaves audio playback and network/BT/D-Bus state intact. */
 
-/* Synchronous -- runs the full teardown/rebuild sequence inline. Must ONLY
- * be called from the main loop (gui.c's while(1), via lv_timer_handler()),
- * never from inside a plugin_call(): it lua_close()s every plugin's
- * lua_State, and closing the state a currently-executing Lua call lives on
- * is undefined behavior. plugin.reload_ui() does NOT call this directly --
- * see gui_reload_request() below. */
-void gui_soft_reload(void);
-
 /* Safe to call from anywhere, including from inside a plugin's own Lua
  * callback -- this is what plugin.reload_ui() calls. Schedules
  * gui_soft_reload() to run from a one-shot LVGL timer on the next main-loop

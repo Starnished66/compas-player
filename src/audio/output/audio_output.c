@@ -458,157 +458,184 @@ static struct pcm * open_local_pcm(struct pcm_config * config) {
     return pcm;
 }
 
+static bool open_usb_device(unsigned int channels, unsigned int sample_rate, bool want_s24, bool dop,
+                            const char * usb_device, int usb_mode) {
+    enum pcm_format format = want_s24 ? PCM_FORMAT_S24_LE : PCM_FORMAT_S16_LE;
+    usb_dsd_output_t *direct = NULL;
+    if (dop) {
+        unsigned card, device; char extra;
+        if (!usb_mode || sscanf(usb_device, "plughw:%u,%u%c", &card, &device, &extra) != 2)
+            return false;
+        direct = open_usb_passthrough(card, device, channels, sample_rate, usb_device, usb_mode);
+        if (!direct) return false;
+    } else {
+        DBG_LOG("usb_dsd: USB PCM requested device=%s channels=%u rate=%u bits=%u\n",
+                usb_device, channels, sample_rate, want_s24 ? 24u : 16u);
+        if (!spawn_aplay(usb_device, channels, sample_rate, format, false,
+                         &usb_aplay_pid, &usb_aplay_fd)) return false;
+    }
+    pthread_mutex_lock(&state_mutex);
+    usb_dsd = direct;
+    active_usb_dsd_mode = usb_mode;
+    snprintf(active_usb_device, sizeof(active_usb_device), "%s", usb_device);
+    active_dop = dop;
+    active_target = OUTPUT_TARGET_USB;
+    active_format = format;
+    pthread_mutex_unlock(&state_mutex);
+    return true;
+}
+
+static bool open_bluetooth_device(unsigned int channels, unsigned int sample_rate) {
+    if (!bt_control_prepare_source_volume()) return false;
+    /* Prefer the rate-pinned PCM so ALSA converts this track to whatever
+     * the transport negotiated. Opening BlueALSA at the track's own rate
+     * makes it recreate the A2DP transport, dropping the accessory. */
+    char bt_pcm[64];
+    const char * bt_device = bt_control_prepare_playback_pcm(sample_rate, bt_pcm, sizeof(bt_pcm))
+        ? bt_pcm : bt_control_get_playback_pcm();
+    /* A stable wide pipe avoids reopening BlueALSA at mixed-depth track
+     * boundaries; narrow writes are widened below before reaching it. */
+    enum pcm_format format = PCM_FORMAT_S24_LE;
+    if (!spawn_aplay(bt_device, channels, sample_rate, format, true, &bt_aplay_pid, &bt_aplay_fd)) return false;
+    pthread_mutex_lock(&state_mutex);
+    active_target = OUTPUT_TARGET_BT;
+    active_format = format;
+    pthread_mutex_unlock(&state_mutex);
+    return true;
+}
+
+static void set_local_buffer(struct pcm_config * config, bool low_latency) {
+    if (low_latency) {
+        /* Low-latency buffer tuning for live sources (USB DAC, AirPlay):
+         * 4 periods of 512 frames up to 48 kHz and 1024 above, about
+         * 46 ms at 44.1 kHz and 21 ms at 192 kHz. 512 passed the
+         * hardware sweep. */
+        config->period_size = config->rate <= 48000 ? 512 : 1024;
+        config->period_count = 4;
+    } else {
+        /* Standard buffer targets ~170 to 190 ms across sample rates by scaling period_size (fixed frame counts starve high rates).
+         * period_count must stay 4: hw_params rejects 2 and 3 with EINVAL on R1 across all tested rates and formats.
+         * Above 192 kHz, 16384x4 works on R1; other boards fall back to 8192 if open fails. */
+        if (config->rate <= 48000) {
+            config->period_size = 2048;  /* ~186ms @ 44.1kHz, ~171ms @ 48kHz */
+        } else if (config->rate <= 96000) {
+            config->period_size = 4096;  /* ~171ms @ 88.2/96kHz */
+        } else if (config->rate <= 192000) {
+            config->period_size = 8192;  /* ~186ms @ 176.4kHz, ~171ms @ 192kHz */
+        } else {
+            config->period_size = 16384; /* ~186ms @ 352.8kHz, ~171ms @ 384kHz */
+        }
+        config->period_count = 4;
+    }
+    /* Explicit rather than left at the zeroed default -- matches
+     * tinyalsa's own usual convention (full buffer size) rather than
+     * relying on whatever the driver does with 0. */
+    config->start_threshold = config->period_size * config->period_count;
+    config->stop_threshold = config->period_size * config->period_count;
+}
+
+/* The card refused 24 bits: remember that and open it with 16. */
+static bool open_local_pcm_16bit(struct pcm_config * config) {
+    /* Fall back to S16_LE if S24_LE hw_params negotiation fails, and record
+     * the unsupported format so subsequent chunks do not re-probe. */
+    DBG_LOG("audio_output: S24_LE open failed, falling back to S16_LE\n");
+    pthread_mutex_lock(&state_mutex);
+    s24_unsupported_known = true;
+    s24_unsupported_channels = config->channels;
+    s24_unsupported_rate = config->rate;
+    pthread_mutex_unlock(&state_mutex);
+    config->format = PCM_FORMAT_S16_LE;
+    pthread_mutex_lock(&state_mutex);
+    active_format = config->format;
+    pthread_mutex_unlock(&state_mutex);
+    alsa_pcm = open_local_pcm(config);
+    if (!alsa_pcm || !pcm_is_ready(alsa_pcm)) {
+        DBG_LOG("audio_output: S16_LE fallback also failed: %s\n",
+                alsa_pcm ? pcm_get_error(alsa_pcm) : "unknown");
+        if (alsa_pcm) pcm_close(alsa_pcm);
+        alsa_pcm = NULL;
+        return false;
+    }
+    return true;
+}
+
+static bool open_local_device(unsigned int channels, unsigned int sample_rate, bool low_latency, bool want_s24,
+                              bool dop) {
+    if (dop && sample_rate > 384000) return false;
+    apply_dac_preferences(dop);
+    /* A PCM stream must never start with the DAC still in DoP mode; a
+     * failed clear is retried by the caller's next open. */
+    if (!dop && !set_dop_switch(false)) return false;
+    /* A restore that failed earlier is retried before PCM starts. */
+    if (!dop && !refresh_hw_volume()) return false;
+    struct pcm_config config;
+    memset(&config, 0, sizeof(config));
+    config.channels = channels;
+    config.rate = sample_rate;
+    config.format = (want_s24 || dop) ? PCM_FORMAT_S24_LE : PCM_FORMAT_S16_LE;
+    pthread_mutex_lock(&state_mutex);
+    active_format = config.format;
+    pthread_mutex_unlock(&state_mutex);
+    active_low_latency = low_latency;
+    set_local_buffer(&config, low_latency);
+
+    /* The stock R3 II 2025 card consumes DOP_EN during hw_params, so
+     * arm DoP before pcm_open() negotiates the stream. Other boards keep
+     * the existing post-open path. */
+#if defined(BOARD_R3II_2025) && !defined(HOST_BUILD)
+    if (dop && !set_dop_switch(true)) {
+        dop_refused_rate = sample_rate;
+        return false;
+    }
+#endif
+    alsa_pcm = open_local_pcm(&config);
+    if (!alsa_pcm || !pcm_is_ready(alsa_pcm)) {
+        DBG_LOG("audio_output: pcm_open failed (format=%d): %s\n", (int) config.format,
+                alsa_pcm ? pcm_get_error(alsa_pcm) : "unknown");
+        if (alsa_pcm) pcm_close(alsa_pcm);
+        alsa_pcm = NULL;
+        /* DoP has no narrower fallback: 16 bits cannot hold a marker
+         * and 16 DSD bits. The caller falls back to PCM conversion. */
+        if (dop) {
+            dop_refused_rate = sample_rate;
+#if defined(BOARD_R3II_2025) && !defined(HOST_BUILD)
+            /* Clear the mode flag for the next PCM hw_params. A failed
+             * clear is retried before the next PCM open. */
+            (void) set_dop_switch(false);
+#endif
+        }
+        if (!want_s24 || dop) return false;
+        if (!open_local_pcm_16bit(&config)) return false;
+    }
+    /* On other boards the stream is open but not yet prepared (that
+     * happens on the first write), so the codec picks up the switch here.
+     * The R3 II 2025 write above already armed it before hw_params. */
+    if (dop && !set_dop_switch(true)) {
+        dop_refused_rate = sample_rate;
+        pcm_close(alsa_pcm);
+        alsa_pcm = NULL;
+        pthread_mutex_lock(&state_mutex);
+        active_format = PCM_FORMAT_S16_LE;
+        pthread_mutex_unlock(&state_mutex);
+        return false;
+    }
+    pthread_mutex_lock(&state_mutex);
+    active_target = OUTPUT_TARGET_LOCAL;
+    active_dop = dop;
+    pthread_mutex_unlock(&state_mutex);
+    return true;
+}
+
 static bool open_device(unsigned int channels, unsigned int sample_rate, bool low_latency, bool want_s24,
                         bool dop, output_target_t target, const char * usb_device, int usb_mode) {
-    if (target == OUTPUT_TARGET_USB) {
-        enum pcm_format format = want_s24 ? PCM_FORMAT_S24_LE : PCM_FORMAT_S16_LE;
-        usb_dsd_output_t *direct = NULL;
-        if (dop) {
-            unsigned card, device; char extra;
-            if (!usb_mode || sscanf(usb_device, "plughw:%u,%u%c", &card, &device, &extra) != 2)
-                return false;
-            direct = open_usb_passthrough(card, device, channels, sample_rate, usb_device, usb_mode);
-            if (!direct) return false;
-        } else {
-            DBG_LOG("usb_dsd: USB PCM requested device=%s channels=%u rate=%u bits=%u\n",
-                    usb_device, channels, sample_rate, want_s24 ? 24u : 16u);
-            if (!spawn_aplay(usb_device, channels, sample_rate, format, false,
-                             &usb_aplay_pid, &usb_aplay_fd)) return false;
-        }
-        pthread_mutex_lock(&state_mutex);
-        usb_dsd = direct;
-        active_usb_dsd_mode = usb_mode;
-        snprintf(active_usb_device, sizeof(active_usb_device), "%s", usb_device);
-        active_dop = dop;
-        active_target = OUTPUT_TARGET_USB;
-        active_format = format;
-        pthread_mutex_unlock(&state_mutex);
-    } else if (target == OUTPUT_TARGET_BT) {
-        if (dop) return false;
-        if (!bt_control_prepare_source_volume()) return false;
-        /* Prefer the rate-pinned PCM so ALSA converts this track to whatever
-         * the transport negotiated. Opening BlueALSA at the track's own rate
-         * makes it recreate the A2DP transport, dropping the accessory. */
-        char bt_pcm[64];
-        const char * bt_device = bt_control_prepare_playback_pcm(sample_rate, bt_pcm, sizeof(bt_pcm))
-            ? bt_pcm : bt_control_get_playback_pcm();
-        /* A stable wide pipe avoids reopening BlueALSA at mixed-depth track
-         * boundaries; narrow writes are widened below before reaching it. */
-        enum pcm_format format = PCM_FORMAT_S24_LE;
-        if (!spawn_aplay(bt_device, channels, sample_rate, format, true, &bt_aplay_pid, &bt_aplay_fd)) return false;
-        pthread_mutex_lock(&state_mutex);
-        active_target = OUTPUT_TARGET_BT;
-        active_format = format;
-        pthread_mutex_unlock(&state_mutex);
-    } else {
-        if (dop && sample_rate > 384000) return false;
-        apply_dac_preferences(dop);
-        /* A PCM stream must never start with the DAC still in DoP mode; a
-         * failed clear is retried by the caller's next open. */
-        if (!dop && !set_dop_switch(false)) return false;
-        /* A restore that failed earlier is retried before PCM starts. */
-        if (!dop && !refresh_hw_volume()) return false;
-        struct pcm_config config;
-        memset(&config, 0, sizeof(config));
-        config.channels = channels;
-        config.rate = sample_rate;
-        config.format = (want_s24 || dop) ? PCM_FORMAT_S24_LE : PCM_FORMAT_S16_LE;
-        pthread_mutex_lock(&state_mutex);
-        active_format = config.format;
-        pthread_mutex_unlock(&state_mutex);
-        active_low_latency = low_latency;
-        if (low_latency) {
-            /* Low-latency buffer tuning for live sources (USB DAC, AirPlay):
-             * 4 periods of 512 frames up to 48 kHz and 1024 above, about
-             * 46 ms at 44.1 kHz and 21 ms at 192 kHz. 512 passed the
-             * hardware sweep. */
-            config.period_size = sample_rate <= 48000 ? 512 : 1024;
-            config.period_count = 4;
-        } else {
-            /* Standard buffer targets ~170 to 190 ms across sample rates by scaling period_size (fixed frame counts starve high rates).
-             * period_count must stay 4: hw_params rejects 2 and 3 with EINVAL on R1 across all tested rates and formats.
-             * Above 192 kHz, 16384x4 works on R1; other boards fall back to 8192 if open fails. */
-            if (sample_rate <= 48000) {
-                config.period_size = 2048;  /* ~186ms @ 44.1kHz, ~171ms @ 48kHz */
-            } else if (sample_rate <= 96000) {
-                config.period_size = 4096;  /* ~171ms @ 88.2/96kHz */
-            } else if (sample_rate <= 192000) {
-                config.period_size = 8192;  /* ~186ms @ 176.4kHz, ~171ms @ 192kHz */
-            } else {
-                config.period_size = 16384; /* ~186ms @ 352.8kHz, ~171ms @ 384kHz */
-            }
-            config.period_count = 4;
-        }
-        /* Explicit rather than left at the zeroed default -- matches
-         * tinyalsa's own usual convention (full buffer size) rather than
-         * relying on whatever the driver does with 0. */
-        config.start_threshold = config.period_size * config.period_count;
-        config.stop_threshold = config.period_size * config.period_count;
-
-        /* The stock R3 II 2025 card consumes DOP_EN during hw_params, so
-         * arm DoP before pcm_open() negotiates the stream. Other boards keep
-         * the existing post-open path. */
-#if defined(BOARD_R3II_2025) && !defined(HOST_BUILD)
-        if (dop && !set_dop_switch(true)) {
-            dop_refused_rate = sample_rate;
-            return false;
-        }
-#endif
-        alsa_pcm = open_local_pcm(&config);
-        if (!alsa_pcm || !pcm_is_ready(alsa_pcm)) {
-            DBG_LOG("audio_output: pcm_open failed (format=%d): %s\n", (int) config.format,
-                    alsa_pcm ? pcm_get_error(alsa_pcm) : "unknown");
-            if (alsa_pcm) pcm_close(alsa_pcm);
-            alsa_pcm = NULL;
-            /* DoP has no narrower fallback: 16 bits cannot hold a marker
-             * and 16 DSD bits. The caller falls back to PCM conversion. */
-            if (dop) {
-                dop_refused_rate = sample_rate;
-#if defined(BOARD_R3II_2025) && !defined(HOST_BUILD)
-                /* Clear the mode flag for the next PCM hw_params. A failed
-                 * clear is retried before the next PCM open. */
-                (void) set_dop_switch(false);
-#endif
-            }
-            if (!want_s24 || dop) return false;
-            /* Fall back to S16_LE if S24_LE hw_params negotiation fails, and record
-             * the unsupported format so subsequent chunks do not re-probe. */
-            DBG_LOG("audio_output: S24_LE open failed, falling back to S16_LE\n");
-            pthread_mutex_lock(&state_mutex);
-            s24_unsupported_known = true;
-            s24_unsupported_channels = channels;
-            s24_unsupported_rate = sample_rate;
-            pthread_mutex_unlock(&state_mutex);
-            config.format = PCM_FORMAT_S16_LE;
-            pthread_mutex_lock(&state_mutex);
-            active_format = config.format;
-            pthread_mutex_unlock(&state_mutex);
-            alsa_pcm = open_local_pcm(&config);
-            if (!alsa_pcm || !pcm_is_ready(alsa_pcm)) {
-                DBG_LOG("audio_output: S16_LE fallback also failed: %s\n",
-                        alsa_pcm ? pcm_get_error(alsa_pcm) : "unknown");
-                if (alsa_pcm) pcm_close(alsa_pcm);
-                alsa_pcm = NULL;
-                return false;
-            }
-        }
-        /* On other boards the stream is open but not yet prepared (that
-         * happens on the first write), so the codec picks up the switch here.
-         * The R3 II 2025 write above already armed it before hw_params. */
-        if (dop && !set_dop_switch(true)) {
-            dop_refused_rate = sample_rate;
-            pcm_close(alsa_pcm);
-            alsa_pcm = NULL;
-            pthread_mutex_lock(&state_mutex);
-            active_format = PCM_FORMAT_S16_LE;
-            pthread_mutex_unlock(&state_mutex);
-            return false;
-        }
-        pthread_mutex_lock(&state_mutex);
-        active_target = OUTPUT_TARGET_LOCAL;
-        active_dop = dop;
-        pthread_mutex_unlock(&state_mutex);
-    }
+    bool opened;
+    if (target == OUTPUT_TARGET_USB)
+        opened = open_usb_device(channels, sample_rate, want_s24, dop, usb_device, usb_mode);
+    else if (target == OUTPUT_TARGET_BT)
+        opened = !dop && open_bluetooth_device(channels, sample_rate);
+    else
+        opened = open_local_device(channels, sample_rate, low_latency, want_s24, dop);
+    if (!opened) return false;
     pthread_mutex_lock(&state_mutex);
     device_channels = channels;
     device_sample_rate = sample_rate;
@@ -747,7 +774,9 @@ bool audio_output_is_dop_active(void) {
     return active;
 }
 
-bool audio_output_dop_rate_refused(unsigned int sample_rate) {
+/* True when the DAC already refused a DoP stream at this rate this session.
+ * Call from the output owner thread. */
+static bool audio_output_dop_rate_refused(unsigned int sample_rate) {
     return sample_rate == dop_refused_rate;
 }
 

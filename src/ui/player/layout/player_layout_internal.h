@@ -43,6 +43,4 @@ static inline lv_obj_t * player_create_hidden_background_img(lv_obj_t * panel) {
     return img;
 }
 
-void gui_player_prepare_play_btn_images(void);
-
 #endif /* PLAYER_LAYOUT_INTERNAL_H */

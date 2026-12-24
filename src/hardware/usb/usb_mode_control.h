@@ -11,11 +11,6 @@ typedef enum {
     USB_MODE_ADB,
 } usb_mode_t;
 
-/* Switches the USB gadget to `mode`. Tears down existing gadget configuration
- * before setting up the target mode. Blocking operation; call off the UI thread.
- *
- * Returns true only if the mode was applied and verified bound to the UDC. */
-bool usb_mode_control_apply(usb_mode_t mode);
 /* Reports lease rejection separately so automatic Storage binding can retry. */
 bool usb_mode_control_apply_with_status(usb_mode_t mode, bool * storage_busy);
 
@@ -57,11 +52,6 @@ bool usb_mode_control_storage_host_configured(void);
 bool usb_mode_control_storage_can_rebind(void);
 /* Conservative write guard: suspended or unknown bound Storage is also busy. */
 bool usb_mode_control_storage_write_blocked(void);
-
-/* Best-effort physical USB-power/cable presence. Used only to detect a new
- * connection and (re)bind the default Storage gadget; it does not claim to
- * distinguish a PC host from a charge-only adapter. */
-bool usb_mode_control_cable_connected(void);
 
 /* A bound controller has enumerated with a data host, not merely VBUS. */
 bool usb_mode_control_host_connected(void);

@@ -43,8 +43,15 @@ typedef struct {
 /* The board this build runs on: "r1", "r3proii", "r3ii_2025" or "tempotec_v1". */
 const char * app_board_id(void);
 
-/* The id rule shared with the emulators: ^[a-z0-9][a-z0-9_-]{0,31}$ */
+/* An app.json or emulator.json larger than this is refused. */
+#define MANIFEST_LIMIT (16u << 10)
+
+/* These rules are shared with the emulators. An id is ^[a-z0-9][a-z0-9_-]{0,31}$ */
 bool app_id_valid(const char * id);
+/* An "opens" entry: up to 7 lower-case letters and digits. */
+bool app_extension_valid(const char * extension);
+/* The whole manifest file, up to MANIFEST_LIMIT, in memory the caller frees. */
+bool app_manifest_read(const char * path, char ** data, size_t * length);
 
 /* Parses and validates a manifest. The error is a short English reason for
  * the log, not for the UI. */

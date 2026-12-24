@@ -117,11 +117,8 @@ void peq_process(int16_t * buf, size_t frame_count, int channels, unsigned int s
  * Uses scaled limiter ceiling (~8386560) and 24-bit clamp bounds. */
 void peq_process_s32(int32_t * buf, size_t frame_count, int channels, unsigned int sample_rate);
 
-/* Persistence, same temp-file-then-rename pattern as settings.c -- this
- * pair always targets the one fixed, always-current PEQ_FILE_PATH (loaded
- * at startup, saved on every change), distinct from the named-profile
- * pair below. */
-void peq_load(void);
+/* Saves the current EQ to PEQ_FILE_PATH, which is loaded at startup. Same
+ * temp-file-then-rename pattern as settings.c; named profiles are below. */
 void peq_save(void);
 
 /* Named profiles: save/load the exact same file format to/from an

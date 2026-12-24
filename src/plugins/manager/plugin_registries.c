@@ -91,7 +91,7 @@ static void plugin_icon_pair(const char * icon, char * icon_dst, char * selected
 static void plugin_resolve_icon_path(char * icon, size_t n) {
     if (icon[0] == '\0' || icon[0] == '/') return;
     char abs_path[sizeof(plugin_quick_toggles[0].icon)];
-    int len = snprintf(abs_path, sizeof(abs_path), MUSIC_ROOT_DIR "/.plugins/%s", icon);
+    int len = snprintf(abs_path, sizeof(abs_path), PLUGINS_DIR "/%s", icon);
     if (len < 0 || (size_t) len >= sizeof(abs_path) || (size_t) len >= n) return;
     if (access(abs_path, R_OK) != 0) return;
     memcpy(icon, abs_path, (size_t) len + 1);

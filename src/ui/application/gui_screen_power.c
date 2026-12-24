@@ -1,4 +1,6 @@
 #include "gui.h"
+#include "../player/transport/player_volume_popup.h"
+#include "../../core/time/monotonic.h"
 #include "../text/i18n/i18n.h"
 #include "gui_screen_off_memory.h"
 #include "../../core/ui/display/ui_wake.h"
@@ -541,12 +543,6 @@ void gui_sleep_timer_expired(void) {
         request_screen_power(false);
 }
 
-static uint32_t physical_button_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t)((uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
-
 static button_mapping_action_t physical_button_default_action(
         button_mapping_button_t button, button_mapping_gesture_t gesture) {
     bool tap = gesture == BUTTON_MAPPING_GESTURE_TAP;
@@ -802,7 +798,7 @@ static void process_physical_button_events(void) {
     }
     /* Drain source events before expiring singles: a busy GUI must still
      * recognize two rapid hardware presses using their original times. */
-    button_mapping_poll(&physical_button_mapping, physical_button_now_ms(),
+    button_mapping_poll(&physical_button_mapping, (uint32_t) monotonic_ms(),
                         physical_button_action, NULL);
 }
 

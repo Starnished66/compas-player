@@ -274,6 +274,80 @@ static bool bluealsa_set_soft_volume(const char * path, bool on) {
     return subprocess_run_checked(argv, NULL, 0, 5000, &exit_code) && exit_code == 0;
 }
 
+/* Gives a transport that just appeared a moment to offer hardware volume.
+ * False if cancelled or superseded meanwhile. */
+static bool wait_for_hardware_volume(const char * path, const atomic_bool * cancel, uint32_t readiness_deadline,
+                                     unsigned int readiness_generation, bool * want) {
+    bt_source_transport_result_t capability = BT_SOURCE_TRANSPORT_ERROR;
+    do {
+        if ((cancel && atomic_load(cancel)) ||
+            readiness_generation != atomic_load_explicit(&bt_source_readiness_generation,
+                                                         memory_order_acquire)) {
+            return false;
+        }
+        char transport[256];
+        capability = bluealsa_find_source_transport_until(path, transport, sizeof(transport), NULL,
+                                                           readiness_deadline);
+        if (capability == BT_SOURCE_TRANSPORT_READY) {
+            bool running = true;
+            if (bluealsa_source_running_state_until(path, &running, readiness_deadline) && !running) {
+                *want = false;
+                DBG_LOG("bt_control: source volume readiness: hardware ready before open on %s\n", path);
+            } else {
+                *want = true;
+                DBG_LOG("bt_control: source volume readiness: transport appeared while live or state unknown on %s; keeping software gain\n", path);
+            }
+            break;
+        }
+        uint32_t remaining = bt_source_probe_remaining_ms(readiness_deadline);
+        if (!remaining) break;
+        uint32_t sleep_ms = remaining < BT_SOURCE_VOLUME_READINESS_POLL_MS ?
+                            remaining : BT_SOURCE_VOLUME_READINESS_POLL_MS;
+        usleep(sleep_ms * 1000);
+    } while (true);
+    if (capability != BT_SOURCE_TRANSPORT_READY)
+        DBG_LOG("bt_control: source volume readiness: no hardware Volume within %ums on %s; keeping software gain\n",
+                BT_SOURCE_VOLUME_READINESS_MS, path);
+    return true;
+}
+
+/* Decides whether a source needs software gain (*want) or can use its own
+ * volume. False if cancelled or superseded meanwhile. */
+static bool choose_source_gain(const char * path, const atomic_bool * cancel, bool force_source_probe,
+                               bool prior_source_soft_volume, uint32_t now, unsigned int readiness_generation,
+                               bool * want, bool * probe_failed) {
+    bt_source_volume_probe_ms = now;
+    bool may_wait = force_source_probe && prior_source_soft_volume &&
+                    (strcmp(bt_source_readiness_attempted_path, path) != 0 ||
+                     bt_source_readiness_attempted_generation != readiness_generation);
+    uint32_t readiness_deadline = now + BT_SOURCE_VOLUME_READINESS_MS;
+    bt_source_transport_result_t capability = BT_SOURCE_TRANSPORT_ERROR;
+    if (may_wait) {
+        *want = true;
+        snprintf(bt_source_readiness_attempted_path, sizeof(bt_source_readiness_attempted_path), "%s", path);
+        bt_source_readiness_attempted_generation = readiness_generation;
+        if (!wait_for_hardware_volume(path, cancel, readiness_deadline, readiness_generation, want))
+            return false;
+    } else {
+        char transport[256];
+        uint32_t probe_deadline = force_source_probe ? now + 300 : now + 6500;
+        capability = bluealsa_find_source_transport_until(path, transport, sizeof(transport), NULL,
+                                                           probe_deadline);
+        *want = capability != BT_SOURCE_TRANSPORT_READY;
+        if (force_source_probe && !*want)
+            DBG_LOG("bt_control: source volume readiness: immediate hardware recheck found Volume on %s\n", path);
+    }
+    *probe_failed = *want;
+    if (!*want && prior_source_soft_volume && !may_wait) {
+        /* Unknown running state is treated as live. */
+        bool running = true;
+        uint32_t state_deadline = force_source_probe ? now + 300 : bt_control_monotonic_ms() + 1500;
+        if (!bluealsa_source_running_state_until(path, &running, state_deadline) || running)
+            *want = true;
+    }
+    return true;
+}
+
 void bluealsa_apply_soft_volume_cancellable_ex(const char * path, const atomic_bool * cancel,
                                                        bool force_source_probe) {
     if (!bluealsa_is_audio_pcm_path(path)) return;
@@ -308,63 +382,8 @@ void bluealsa_apply_soft_volume_cancellable_ex(const char * path, const atomic_b
         bool readiness_cancelled = false;
         bool source_probe_failed = false;
         if (source && !want) {
-            bt_source_volume_probe_ms = now;
-            bool may_wait = force_source_probe && prior_source_soft_volume &&
-                            (strcmp(bt_source_readiness_attempted_path, path) != 0 ||
-                             bt_source_readiness_attempted_generation != readiness_generation);
-            uint32_t readiness_deadline = now + BT_SOURCE_VOLUME_READINESS_MS;
-            bt_source_transport_result_t capability = BT_SOURCE_TRANSPORT_ERROR;
-            if (may_wait) {
-                want = true;
-                snprintf(bt_source_readiness_attempted_path, sizeof(bt_source_readiness_attempted_path), "%s", path);
-                bt_source_readiness_attempted_generation = readiness_generation;
-                do {
-                    if ((cancel && atomic_load(cancel)) ||
-                        readiness_generation != atomic_load_explicit(&bt_source_readiness_generation,
-                                                                     memory_order_acquire)) {
-                        readiness_cancelled = true;
-                        break;
-                    }
-                    char transport[256];
-                    capability = bluealsa_find_source_transport_until(path, transport, sizeof(transport), NULL,
-                                                                       readiness_deadline);
-                    if (capability == BT_SOURCE_TRANSPORT_READY) {
-                        bool running = true;
-                        if (bluealsa_source_running_state_until(path, &running, readiness_deadline) && !running) {
-                            want = false;
-                            DBG_LOG("bt_control: source volume readiness: hardware ready before open on %s\n", path);
-                        } else {
-                            want = true;
-                            DBG_LOG("bt_control: source volume readiness: transport appeared while live or state unknown on %s; keeping software gain\n", path);
-                        }
-                        break;
-                    }
-                    uint32_t remaining = bt_source_probe_remaining_ms(readiness_deadline);
-                    if (!remaining) break;
-                    uint32_t sleep_ms = remaining < BT_SOURCE_VOLUME_READINESS_POLL_MS ?
-                                        remaining : BT_SOURCE_VOLUME_READINESS_POLL_MS;
-                    usleep(sleep_ms * 1000);
-                } while (true);
-                if (capability != BT_SOURCE_TRANSPORT_READY)
-                    DBG_LOG("bt_control: source volume readiness: no hardware Volume within %ums on %s; keeping software gain\n",
-                            BT_SOURCE_VOLUME_READINESS_MS, path);
-            } else {
-                char transport[256];
-                uint32_t probe_deadline = force_source_probe ? now + 300 : now + 6500;
-                capability = bluealsa_find_source_transport_until(path, transport, sizeof(transport), NULL,
-                                                                   probe_deadline);
-                want = capability != BT_SOURCE_TRANSPORT_READY;
-                if (force_source_probe && !want)
-                    DBG_LOG("bt_control: source volume readiness: immediate hardware recheck found Volume on %s\n", path);
-            }
-            source_probe_failed = want;
-            if (!want && prior_source_soft_volume && !may_wait) {
-                /* Unknown running state is treated as live. */
-                bool running = true;
-                uint32_t state_deadline = force_source_probe ? now + 300 : bt_control_monotonic_ms() + 1500;
-                if (!bluealsa_source_running_state_until(path, &running, state_deadline) || running)
-                    want = true;
-            }
+            readiness_cancelled = !choose_source_gain(path, cancel, force_source_probe, prior_source_soft_volume,
+                                                      now, readiness_generation, &want, &source_probe_failed);
         }
         if (readiness_cancelled || (cancel && atomic_load(cancel)) ||
             (source && readiness_generation != atomic_load_explicit(&bt_source_readiness_generation,
@@ -622,6 +641,87 @@ done:
     pthread_mutex_unlock(&bt_soft_volume_serial);
 }
 
+/* The accessory reports a new level: make it the player's, unless the user moved the volume here first. */
+static void adopt_accessory_volume(const char * path, int raw, float * last_synced_app_percent) {
+    /* Capture both cancellation domains before the slow
+     * live-property read. A local volume move while D-Bus
+     * is in flight must win over this queued remote event. */
+    unsigned int audio_generation = audio_get_applied_volume_generation();
+    pthread_mutex_lock(&bt_soft_volume_mutex);
+    unsigned int generation = atomic_load_explicit(&bt_soft_volume_clears,
+                                                   memory_order_acquire);
+    bool ready = strcmp(bt_soft_volume_applied_path, path) == 0;
+    bool hardware_volume = !atomic_load(&bt_source_soft_volume) &&
+                           !atomic_load(&modern_soft_volume_requested);
+    pthread_mutex_unlock(&bt_soft_volume_mutex);
+    int live_raw = -1;
+    bool live_match = ready && hardware_volume &&
+                      bluealsa_read_source_volume(path, &live_raw) &&
+                      live_raw == raw;
+    pthread_mutex_lock(&bt_soft_volume_mutex);
+    bool still_ready = generation == atomic_load_explicit(&bt_soft_volume_clears,
+                                                           memory_order_acquire) &&
+                       strcmp(bt_soft_volume_applied_path, path) == 0 &&
+                       !atomic_load(&bt_source_soft_volume) &&
+                       !atomic_load(&modern_soft_volume_requested);
+    bool adopted = live_match && still_ready && raw != bt_source_vol_last_synced_raw;
+    float accessory_percent = (float) raw / (float) BT_SOURCE_VOLUME_MAX;
+    pthread_mutex_unlock(&bt_soft_volume_mutex);
+    if (!adopted) return;
+
+    unsigned int committed_generation = 0;
+    bool accepted = audio_try_set_external_volume(
+        accessory_percent, audio_generation, &bt_soft_volume_clears,
+        generation, &committed_generation);
+    if (!accepted) return;
+    int percent = (int) (audio_get_volume() * 100.0f + 0.5f);
+    pthread_mutex_lock(&bt_soft_volume_mutex);
+    /* Publish the accepted audio generation even
+     * if disconnect cleared the PCM during apply;
+     * the UI drops it only if a newer local change
+     * has already superseded it. */
+    bt_source_vol_pending_audio_generation = committed_generation;
+    atomic_store_explicit(&bt_source_vol_pending_percent, percent,
+                          memory_order_release);
+    bool cache_current = generation == atomic_load_explicit(
+                             &bt_soft_volume_clears, memory_order_acquire) &&
+                         strcmp(bt_soft_volume_applied_path, path) == 0 &&
+                         audio_get_volume_generation() == committed_generation;
+    if (cache_current) {
+        bt_source_vol_last_synced_raw = raw;
+        *last_synced_app_percent = accessory_percent;
+    }
+    pthread_mutex_unlock(&bt_soft_volume_mutex);
+}
+
+/* One line of the BlueALSA monitor. reset_path remembers a PCM whose next
+ * level report is BlueALSA's own reset. */
+static void handle_monitor_line(const char * line, char * reset_path, size_t reset_path_size,
+                                float * last_synced_app_percent) {
+    char path[256];
+    int raw;
+    char volume_text[64];
+    char soft_text[16];
+    if (sscanf(line, "PropertyChanged %255s SoftVolume %15s", path, soft_text) == 2 &&
+        strcmp(path, bt_source_vol_pcm_path) == 0) {
+        /* BlueALSA resets the level on every SoftVolume write and
+         * reports it right after (max, or the transport's value,
+         * 127 on a fresh one). That is not a user change: skip it
+         * and push the player's own volume again instead. */
+        snprintf(reset_path, reset_path_size, "%s", path);
+        *last_synced_app_percent = -1.0f;
+        bt_source_vol_last_synced_raw = -1;
+    } else if (sscanf(line, "PropertyChanged %255s Volume %63s", path, volume_text) == 2 &&
+        strcmp(path, bt_source_vol_pcm_path) == 0 &&
+        parse_monitor_volume(volume_text, &raw)) {
+        if (reset_path[0] && strcmp(reset_path, path) == 0) {
+            reset_path[0] = '\0';
+        } else {
+            adopt_accessory_volume(path, raw, last_synced_app_percent);
+        }
+    }
+}
+
 static void * bt_source_vol_sync_thread_func(void * arg) {
     (void) prctl(PR_SET_NAME, "bt_srcvol");
     (void) arg;
@@ -684,77 +784,7 @@ static void * bt_source_vol_sync_thread_func(void * arg) {
             char * newline;
             while ((newline = memchr(line_start, '\n', buf_len - (size_t) (line_start - buf))) != NULL) {
                 *newline = '\0';
-                char path[256];
-                int raw;
-                char volume_text[64];
-                char soft_text[16];
-                if (sscanf(line_start, "PropertyChanged %255s SoftVolume %15s", path, soft_text) == 2 &&
-                    strcmp(path, bt_source_vol_pcm_path) == 0) {
-                    /* BlueALSA resets the level on every SoftVolume write and
-                     * reports it right after (max, or the transport's value,
-                     * 127 on a fresh one). That is not a user change: skip it
-                     * and push the player's own volume again instead. */
-                    snprintf(reset_path, sizeof(reset_path), "%s", path);
-                    last_synced_app_percent = -1.0f;
-                    bt_source_vol_last_synced_raw = -1;
-                } else if (sscanf(line_start, "PropertyChanged %255s Volume %63s", path, volume_text) == 2 &&
-                    strcmp(path, bt_source_vol_pcm_path) == 0 &&
-                    parse_monitor_volume(volume_text, &raw)) {
-                    if (reset_path[0] && strcmp(reset_path, path) == 0) {
-                        reset_path[0] = '\0';
-                    } else {
-                        /* Capture both cancellation domains before the slow
-                         * live-property read. A local volume move while D-Bus
-                         * is in flight must win over this queued remote event. */
-                        unsigned int audio_generation = audio_get_applied_volume_generation();
-                        pthread_mutex_lock(&bt_soft_volume_mutex);
-                        unsigned int generation = atomic_load_explicit(&bt_soft_volume_clears,
-                                                                       memory_order_acquire);
-                        bool ready = strcmp(bt_soft_volume_applied_path, path) == 0;
-                        bool hardware_volume = !atomic_load(&bt_source_soft_volume) &&
-                                               !atomic_load(&modern_soft_volume_requested);
-                        pthread_mutex_unlock(&bt_soft_volume_mutex);
-                        int live_raw = -1;
-                        bool live_match = ready && hardware_volume &&
-                                          bluealsa_read_source_volume(path, &live_raw) &&
-                                          live_raw == raw;
-                        pthread_mutex_lock(&bt_soft_volume_mutex);
-                        bool still_ready = generation == atomic_load_explicit(&bt_soft_volume_clears,
-                                                                               memory_order_acquire) &&
-                                           strcmp(bt_soft_volume_applied_path, path) == 0 &&
-                                           !atomic_load(&bt_source_soft_volume) &&
-                                           !atomic_load(&modern_soft_volume_requested);
-                        bool adopted = live_match && still_ready && raw != bt_source_vol_last_synced_raw;
-                        float accessory_percent = (float) raw / (float) BT_SOURCE_VOLUME_MAX;
-                        pthread_mutex_unlock(&bt_soft_volume_mutex);
-                        if (adopted) {
-                            unsigned int committed_generation = 0;
-                            bool accepted = audio_try_set_external_volume(
-                                accessory_percent, audio_generation, &bt_soft_volume_clears,
-                                generation, &committed_generation);
-                            if (accepted) {
-                                int percent = (int) (audio_get_volume() * 100.0f + 0.5f);
-                                pthread_mutex_lock(&bt_soft_volume_mutex);
-                                /* Publish the accepted audio generation even
-                                 * if disconnect cleared the PCM during apply;
-                                 * the UI drops it only if a newer local change
-                                 * has already superseded it. */
-                                bt_source_vol_pending_audio_generation = committed_generation;
-                                atomic_store_explicit(&bt_source_vol_pending_percent, percent,
-                                                      memory_order_release);
-                                bool cache_current = generation == atomic_load_explicit(
-                                                         &bt_soft_volume_clears, memory_order_acquire) &&
-                                                     strcmp(bt_soft_volume_applied_path, path) == 0 &&
-                                                     audio_get_volume_generation() == committed_generation;
-                                if (cache_current) {
-                                    bt_source_vol_last_synced_raw = raw;
-                                    last_synced_app_percent = accessory_percent;
-                                }
-                                pthread_mutex_unlock(&bt_soft_volume_mutex);
-                            }
-                        }
-                    }
-                }
+                handle_monitor_line(line_start, reset_path, sizeof(reset_path), &last_synced_app_percent);
                 line_start = newline + 1;
             }
             size_t remaining = buf_len - (size_t) (line_start - buf);

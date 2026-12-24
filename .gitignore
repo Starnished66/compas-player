@@ -49,6 +49,7 @@ __pycache__/
 
 # Build variant stamps (Makefile BUILD_VARIANT)
 .compas_player_*.variant
+.code_check
 
 # Tests are local only.
 /scripts/tests/

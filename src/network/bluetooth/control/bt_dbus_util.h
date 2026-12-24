@@ -26,4 +26,8 @@ void bt_dbus_wake_attach(DBusConnection * c, int wake_fd);
  * waits on wake_fd. Must be the only reader of c apart from blocking calls. */
 bool bt_dbus_wait_dispatch(DBusConnection * c, int wake_fd, int timeout_ms);
 
+/* Answer a method call, with no values or with an error. */
+void bt_dbus_reply_empty(DBusConnection * c, DBusMessage * msg);
+void bt_dbus_reply_error(DBusConnection * c, DBusMessage * msg, const char * error_name, const char * error_msg);
+
 #endif

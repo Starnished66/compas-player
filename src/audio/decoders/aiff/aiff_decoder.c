@@ -1,4 +1,5 @@
 #include "aiff_decoder.h"
+#include "../../../core/math/byte_order.h"
 #include "../../engine/audio_helpers.h"
 
 #include <limits.h>
@@ -44,167 +45,141 @@ static double read_ieee80_extended(const uint8_t bytes[10]) {
     return sign * value;
 }
 
-aiff_decoder_t * aiff_open_stream(FILE * f) {
-    if (!f) return NULL;
-
-    uint8_t header[12];
-    if (fread(header, 1, sizeof(header), f) != sizeof(header) ||
-        memcmp(header, "FORM", 4) != 0 ||
-        (memcmp(header + 8, "AIFF", 4) != 0 && memcmp(header + 8, "AIFC", 4) != 0)) {
-        fclose(f);
-        return NULL;
-    }
-
-    uint32_t form_size = audio_read_u32be(header + 4);
-    if (form_size < 4 || fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        return NULL;
-    }
-    long physical_file_end = ftell(f);
-    uint64_t form_end_u64 = 8U + (uint64_t)form_size;
-    if (physical_file_end < 0 || form_end_u64 > (uint64_t)LONG_MAX ||
-        form_end_u64 > (uint64_t)physical_file_end + 1U || fseek(f, 12, SEEK_SET) != 0) {
-        fclose(f);
-        return NULL;
-    }
+/* Where the FORM chunk and the file end. */
+typedef struct {
+    bool aifc;
+    uint64_t form_end;
+    uint64_t file_end;
     /* Some existing files omit the final odd-sized SSND pad byte; tolerate
      * its absence whether FORM's size counts that missing byte or not. */
-    bool form_size_counts_missing_pad = form_end_u64 > (uint64_t)physical_file_end;
-    long form_end = (long)(form_end_u64 > (uint64_t)physical_file_end
-                               ? (uint64_t)physical_file_end : form_end_u64);
+    bool size_counts_missing_pad;
+    bool saw_missing_pad;
+} aiff_form_t;
 
-    aiff_decoder_t * dec = calloc(1, sizeof(*dec));
-    if (!dec) {
-        fclose(f);
-        return NULL;
+typedef struct {
+    char id[5];
+    uint32_t size;
+    uint64_t data_start;
+    long next;
+} aiff_chunk_t;
+
+static bool read_form(FILE * f, aiff_form_t * form) {
+    uint8_t header[12];
+    if (fread(header, 1, sizeof(header), f) != sizeof(header) || memcmp(header, "FORM", 4) != 0) return false;
+    form->aifc = memcmp(header + 8, "AIFC", 4) == 0;
+    if (!form->aifc && memcmp(header + 8, "AIFF", 4) != 0) return false;
+
+    uint32_t form_size = load_be32(header + 4);
+    if (form_size < 4 || fseek(f, 0, SEEK_END) != 0) return false;
+    long file_end = ftell(f);
+    uint64_t form_end = 8U + (uint64_t)form_size;
+    if (file_end < 0 || form_end > (uint64_t)LONG_MAX || form_end > (uint64_t)file_end + 1U ||
+        fseek(f, 12, SEEK_SET) != 0)
+        return false;
+    form->file_end = (uint64_t)file_end;
+    form->size_counts_missing_pad = form_end > form->file_end;
+    form->form_end = form->size_counts_missing_pad ? form->file_end : form_end;
+    return true;
+}
+
+/* Reads a chunk's header. False when there is no further usable chunk. */
+static bool next_chunk(FILE * f, aiff_form_t * form, aiff_chunk_t * chunk) {
+    long start = ftell(f);
+    if (start < 0 || (uint64_t)start > form->form_end || form->form_end - (uint64_t)start < 8) return false;
+    uint8_t header[8];
+    if (fread(header, 1, sizeof(header), f) != sizeof(header)) return false;
+    memcpy(chunk->id, header, 4);
+    chunk->id[4] = '\0';
+    chunk->size = load_be32(header + 4);
+    chunk->data_start = (uint64_t)start + sizeof(header);
+
+    uint64_t data_end = chunk->data_start + chunk->size;
+    if (data_end > form->form_end) return false;
+    /* Chunks are padded to an even number of bytes. */
+    uint64_t next = data_end + (chunk->size & 1U);
+    if (next > form->form_end) {
+        if (strcmp(chunk->id, "SSND") != 0 || data_end != form->file_end) return false;
+        form->saw_missing_pad = true;
+        next = data_end;
     }
-    dec->f = f;
+    if (next > (uint64_t)LONG_MAX) return false;
+    chunk->next = (long)next;
+    return true;
+}
 
+static bool read_comm(FILE * f, const aiff_chunk_t * chunk, bool aifc, aiff_decoder_t * dec) {
+    uint8_t comm[18];
+    if (fread(comm, 1, sizeof(comm), f) != sizeof(comm)) return false;
+    dec->channels = load_be16(comm);
+    dec->total_frames = load_be32(comm + 2);
+    dec->bits_per_sample = load_be16(comm + 6);
+    dec->sample_rate = (unsigned int) read_ieee80_extended(comm + 8);
+    dec->little_endian = false;
+    if (!aifc) return true;
+
+    /* AIFC: a compressionType follows COMM's normal 18 bytes. Accept
+     * only uncompressed big-endian NONE and little-endian sowt PCM. */
+    uint8_t comp_type[4];
+    if (chunk->size < 22 || fread(comp_type, 1, sizeof(comp_type), f) != sizeof(comp_type)) return false;
+    dec->little_endian = memcmp(comp_type, "sowt", 4) == 0;
+    return dec->little_endian || memcmp(comp_type, "NONE", 4) == 0;
+}
+
+/* Finds where the samples are. They are read later, on demand. */
+static bool read_ssnd(FILE * f, const aiff_form_t * form, const aiff_chunk_t * chunk, aiff_decoder_t * dec,
+                      uint64_t * data_bytes) {
+    uint8_t header[8];
+    if (chunk->size < sizeof(header) || fread(header, 1, sizeof(header), f) != sizeof(header)) return false;
+    uint32_t data_offset = load_be32(header);
+    if (data_offset > chunk->size - sizeof(header)) return false;
+    uint64_t data_start = chunk->data_start + sizeof(header) + data_offset;
+    if (data_start > (uint64_t)LONG_MAX || data_start > form->form_end) return false;
+    dec->data_start_offset = (long)data_start;
+    *data_bytes = (uint64_t)chunk->size - sizeof(header) - data_offset;
+    return true;
+}
+
+static bool read_chunks(FILE * f, aiff_decoder_t * dec) {
+    aiff_form_t form = { 0 };
+    if (!read_form(f, &form)) return false;
     bool have_comm = false;
     bool have_ssnd = false;
-    bool saw_missing_final_ssnd_pad = false;
     uint64_t ssnd_data_bytes = 0;
-
-    while (1) {
-        long chunk_header_start = ftell(f);
-        if (chunk_header_start < 0 || chunk_header_start > form_end || form_end - chunk_header_start < 8) break;
-        uint8_t chunk_header[8];
-        if (fread(chunk_header, 1, sizeof(chunk_header), f) != sizeof(chunk_header)) break;
-
-        char chunk_id[5] = {0};
-        memcpy(chunk_id, chunk_header, 4);
-        uint32_t chunk_size = audio_read_u32be(chunk_header + 4);
-        long chunk_data_start = ftell(f);
-        if (chunk_data_start < 0 || (uint64_t)chunk_data_start > (uint64_t)form_end) break;
-        uint64_t data_end_u64 = (uint64_t)chunk_data_start + (uint64_t)chunk_size;
-        if (data_end_u64 > (uint64_t)form_end || data_end_u64 > (uint64_t)physical_file_end ||
-            data_end_u64 > (uint64_t)LONG_MAX) break;
-        uint64_t next_u64 = data_end_u64 + (chunk_size & 1U);
-        bool missing_final_ssnd_pad = (chunk_size & 1U) != 0 && strcmp(chunk_id, "SSND") == 0 &&
-                                      data_end_u64 == (uint64_t)form_end &&
-                                      data_end_u64 == (uint64_t)physical_file_end;
-        if (next_u64 > (uint64_t)form_end || next_u64 > (uint64_t)physical_file_end) {
-            if (!missing_final_ssnd_pad) break;
-            saw_missing_final_ssnd_pad = true;
-            next_u64 = data_end_u64;
-        }
-        if (next_u64 > (uint64_t)LONG_MAX) break;
-        long next = (long)next_u64;
-
-        if (strcmp(chunk_id, "COMM") == 0 && chunk_size >= 18) {
-            uint8_t comm[18];
-            if (fread(comm, 1, sizeof(comm), f) != sizeof(comm)) break;
-
-            dec->channels = audio_read_u16be(comm);
-            dec->total_frames = audio_read_u32be(comm + 2);
-            dec->bits_per_sample = audio_read_u16be(comm + 6);
-            dec->sample_rate = (unsigned int) read_ieee80_extended(comm + 8);
-            dec->little_endian = false;
-
-            /* AIFC: a compressionType follows COMM's normal 18 bytes. Accept
-             * only uncompressed big-endian NONE and little-endian sowt PCM. */
-            if (memcmp(header + 8, "AIFC", 4) == 0) {
-                if (chunk_size < 22) {
-                    fclose(f);
-                    free(dec);
-                    return NULL;
-                }
-                uint8_t comp_type[4];
-                if (fread(comp_type, 1, sizeof(comp_type), f) != sizeof(comp_type)) {
-                    fclose(f);
-                    free(dec);
-                    return NULL;
-                }
-                if (memcmp(comp_type, "sowt", 4) == 0) {
-                    dec->little_endian = true;
-                } else if (memcmp(comp_type, "NONE", 4) != 0) {
-                    fclose(f);
-                    free(dec);
-                    return NULL; /* unsupported compressed AIFC variant */
-                }
-            }
-
+    aiff_chunk_t chunk;
+    while (!(have_comm && have_ssnd) && next_chunk(f, &form, &chunk)) {
+        if (strcmp(chunk.id, "COMM") == 0 && chunk.size >= 18) {
+            if (!read_comm(f, &chunk, form.aifc, dec)) return false;
             have_comm = true;
-        } else if (strcmp(chunk_id, "SSND") == 0) {
-            if (chunk_size < 8) break;
-            uint8_t ssnd_header[8];
-            if (fread(ssnd_header, 1, sizeof(ssnd_header), f) != sizeof(ssnd_header)) break;
-            uint32_t data_offset = audio_read_u32be(ssnd_header);
-            if (data_offset > chunk_size - 8) break;
-            uint64_t data_start_u64 = (uint64_t)chunk_data_start + 8U + data_offset;
-            if (data_start_u64 > (uint64_t)LONG_MAX || data_start_u64 > (uint64_t)form_end ||
-                data_start_u64 > (uint64_t)physical_file_end) break;
-            dec->data_start_offset = (long)data_start_u64;
-            ssnd_data_bytes = (uint64_t)chunk_size - 8U - data_offset;
+        } else if (strcmp(chunk.id, "SSND") == 0) {
+            if (!read_ssnd(f, &form, &chunk, dec, &ssnd_data_bytes)) return false;
             have_ssnd = true;
-            /* Sample data itself doesn't need parsing here -- reads happen on demand. */
         }
-
-        if (have_comm && have_ssnd) break;
-
-        /* Chunks are padded to an even number of bytes. */
-        if (fseek(f, next, SEEK_SET) != 0) break;
+        if (fseek(f, chunk.next, SEEK_SET) != 0) break;
     }
-
-    if (!have_comm || !have_ssnd || (form_size_counts_missing_pad && !saw_missing_final_ssnd_pad) ||
-        dec->channels == 0 || dec->channels > 8 ||
+    if (!have_comm || !have_ssnd || (form.size_counts_missing_pad && !form.saw_missing_pad)) return false;
+    if (dec->channels == 0 || dec->channels > 8 ||
         (dec->bits_per_sample != 8 && dec->bits_per_sample != 16 &&
-         dec->bits_per_sample != 24 && dec->bits_per_sample != 32)) {
-        fclose(f);
-        free(dec);
-        return NULL;
-    }
+         dec->bits_per_sample != 24 && dec->bits_per_sample != 32)) return false;
+    return dec->total_frames * (uint64_t)dec->channels * (dec->bits_per_sample / 8) <= ssnd_data_bytes;
+}
 
-    unsigned int bytes_per_sample = dec->bits_per_sample / 8;
-    uint64_t required_pcm_bytes = dec->total_frames * (uint64_t)dec->channels * bytes_per_sample;
-    if (required_pcm_bytes > ssnd_data_bytes) {
-        fclose(f);
-        free(dec);
-        return NULL;
-    }
+aiff_decoder_t * aiff_open_stream(FILE * f) {
+    if (!f) return NULL;
+    aiff_decoder_t * dec = calloc(1, sizeof(*dec));
     size_t frame_bytes = 0;
-    if (!checked_mul_size((size_t) dec->channels, (size_t) bytes_per_sample, &frame_bytes) ||
-        !checked_mul_size((size_t) AIFF_MAX_CHUNK_FRAMES, frame_bytes, &dec->raw_buffer_capacity_bytes)) {
-        fclose(f);
-        free(dec);
-        return NULL;
+    if (dec && read_chunks(f, dec) &&
+        checked_mul_size((size_t) dec->channels, (size_t) (dec->bits_per_sample / 8), &frame_bytes) &&
+        checked_mul_size((size_t) AIFF_MAX_CHUNK_FRAMES, frame_bytes, &dec->raw_buffer_capacity_bytes) &&
+        (dec->raw_buffer = malloc(dec->raw_buffer_capacity_bytes)) != NULL &&
+        fseek(f, dec->data_start_offset, SEEK_SET) == 0) {
+        dec->f = f;
+        dec->max_chunk_frames = AIFF_MAX_CHUNK_FRAMES;
+        return dec;
     }
-
-    dec->raw_buffer = malloc(dec->raw_buffer_capacity_bytes);
-    if (!dec->raw_buffer) {
-        fclose(f);
-        free(dec);
-        return NULL;
-    }
-    dec->max_chunk_frames = AIFF_MAX_CHUNK_FRAMES;
-
-    if (fseek(f, dec->data_start_offset, SEEK_SET) != 0) {
-        fclose(f);
-        free(dec->raw_buffer);
-        free(dec);
-        return NULL;
-    }
-    return dec;
+    if (dec) free(dec->raw_buffer);
+    free(dec);
+    fclose(f);
+    return NULL;
 }
 
 unsigned int aiff_get_channels(const aiff_decoder_t * dec) {

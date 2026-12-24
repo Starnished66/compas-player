@@ -35,7 +35,6 @@ extern album_t A; /* defined in gui_album_probe.c */
  * do the format and time chips show. A track in state 0 or 3 keeps them hidden. */
 bool album_settled(void);
 void album_state_reset(uint64_t key, const group_song_entry_t * entries, int count);
-void album_state_free(void);
 void album_probe_poll(bool allowed);
 bool album_probe_busy(void); /* a lookup or probe worker is still running */
 void album_probe_shutdown(int64_t deadline_ms);

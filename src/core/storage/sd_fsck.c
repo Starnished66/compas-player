@@ -1,4 +1,5 @@
 #include "sd_fsck.h"
+#include "../math/byte_order.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -40,7 +41,7 @@ static bool sd_mount_point(const char * path) {
     return strcmp(path, "/data/mnt/sd_0") == 0 || strcmp(path, "/usr/data/mnt/sd_0") == 0;
 }
 
-sd_fs_kind_t sd_fsck_kind_from_type(const char * fstype) {
+static sd_fs_kind_t sd_fsck_kind_from_type(const char * fstype) {
     if (!fstype || !fstype[0]) return SD_FS_KIND_UNKNOWN;
     if (strcmp(fstype, "vfat") == 0 || strcmp(fstype, "msdos") == 0 || strcmp(fstype, "fat") == 0)
         return SD_FS_KIND_VFAT;
@@ -114,7 +115,9 @@ static const char * const vfat_tools[] = {
 static const char * const exfat_tools[] = { "/usr/sbin/fsck.exfat", "/sbin/fsck.exfat", NULL };
 static const char * const ntfs_tools[] = { "/usr/sbin/ntfsfix", "/usr/bin/ntfsfix", NULL };
 
-const char * const * sd_fsck_tool_candidates(sd_fs_kind_t kind) {
+/* Candidate absolute paths, NULL-terminated. The image overlay installs
+ * the first entry of each list. */
+static const char * const * sd_fsck_tool_candidates(sd_fs_kind_t kind) {
     if (kind == SD_FS_KIND_VFAT) return vfat_tools;
     if (kind == SD_FS_KIND_EXFAT) return exfat_tools;
     if (kind == SD_FS_KIND_NTFS) return ntfs_tools;
@@ -156,7 +159,9 @@ bool sd_fsck_plan(sd_fs_kind_t kind, const char * tool, const char * device, sd_
     return true;
 }
 
-bool sd_fsck_exit_usable(int exit_code) {
+/* Standard fsck status bits: 0 clean, 1 corrected, 2 reboot requested.
+ * Any other bit means the filesystem was not left consistent. */
+static bool sd_fsck_exit_usable(int exit_code) {
     return exit_code >= 0 && exit_code <= 255 && (exit_code & ~0x3) == 0;
 }
 
@@ -215,34 +220,28 @@ sd_repair_note_t sd_fsck_outcome(bool tool_ok, bool mounted, bool readonly) {
     return SD_REPAIR_NOTE_REPAIRED;
 }
 
-static uint32_t read_le16(const unsigned char * p) { return (uint32_t) p[0] | ((uint32_t) p[1] << 8); }
-
-static uint32_t read_le32(const unsigned char * p) {
-    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
-}
-
 bool sd_fsck_parse_boot_sector(const unsigned char * sector, size_t length, sd_fs_geometry_t * out) {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
     if (!sector || length < 512 || sector[510] != 0x55 || sector[511] != 0xAA) return false;
 
     if (memcmp(sector + 3, "EXFAT   ", 8) == 0) {
-        uint32_t clusters = read_le32(sector + 92);
+        uint32_t clusters = load_le32(sector + 92);
         if (clusters == 0) return false;
         out->kind = SD_FS_KIND_EXFAT;
         out->clusters = clusters;
         return true;
     }
 
-    uint32_t bytes_per_sector = read_le16(sector + 11);
+    uint32_t bytes_per_sector = load_le16(sector + 11);
     uint32_t sectors_per_cluster = sector[13];
-    uint32_t reserved = read_le16(sector + 14);
+    uint32_t reserved = load_le16(sector + 14);
     uint32_t fats = sector[16];
-    uint32_t root_entries = read_le16(sector + 17);
-    uint32_t total = read_le16(sector + 19);
-    uint32_t fat_size = read_le16(sector + 22);
-    if (total == 0) total = read_le32(sector + 32);
-    if (fat_size == 0) fat_size = read_le32(sector + 36);
+    uint32_t root_entries = load_le16(sector + 17);
+    uint32_t total = load_le16(sector + 19);
+    uint32_t fat_size = load_le16(sector + 22);
+    if (total == 0) total = load_le32(sector + 32);
+    if (fat_size == 0) fat_size = load_le32(sector + 36);
     if (bytes_per_sector != 512 && bytes_per_sector != 1024 && bytes_per_sector != 2048 && bytes_per_sector != 4096)
         return false;
     if (sectors_per_cluster == 0 || (sectors_per_cluster & (sectors_per_cluster - 1)) != 0) return false;

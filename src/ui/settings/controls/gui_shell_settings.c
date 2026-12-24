@@ -507,7 +507,7 @@ void gui_shell_settings_teardown_order(void) {
     gui_list_reorder_finish(&ui_order_drag_state, false);
     for (int id = 0; id < UI_ORDER_MAX; ++id)
         if (ui_order_drag_handles[id]) unregister_swipe_dead_zone(ui_order_drag_handles[id]);
-    if (ui_order_screen) { lv_obj_delete(ui_order_screen); ui_order_screen = NULL; }
+    ui_delete(&ui_order_screen);
     ui_order_list = NULL;
     ui_order_title = NULL;
     memset(ui_order_rows, 0, sizeof(ui_order_rows));
@@ -518,11 +518,8 @@ void gui_shell_settings_teardown_order(void) {
 }
 
 void gui_shell_settings_teardown_after_plugin_order(void) {
-    if (settings_topbar_screen) { lv_obj_delete(settings_topbar_screen); settings_topbar_screen = NULL; }
+    ui_delete(&settings_topbar_screen);
     settings_topbar_list = NULL;
-    if (settings_topbar_clock_position_screen) {
-        lv_obj_delete(settings_topbar_clock_position_screen);
-        settings_topbar_clock_position_screen = NULL;
-    }
+    ui_delete(&settings_topbar_clock_position_screen);
     settings_topbar_clock_position_list = NULL;
 }

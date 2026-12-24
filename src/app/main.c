@@ -562,7 +562,7 @@ void boot_checkpoint(const char * step) {
 /* Host-only dev convenience: provides backtraces on crashes during host simulation.
  * Device builds use the async-signal-safe crash_diag_handler below. */
 // handler for signals that indicate crashes like SIGSEGV or SIGABRT
-void crash_handler(int sig) {
+static void crash_handler(int sig) {
     void *buffer[128];
     int size;
 

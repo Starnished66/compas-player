@@ -351,6 +351,85 @@ static const char *finalize_theme(theme_file_t *c, const theme_parse_flags_t *fl
     return NULL;
 }
 
+/* One "key=value" line. Returns what is wrong with it, or NULL. */
+static const char *parse_theme_line(theme_file_t *c, theme_parse_flags_t *flags, const char *line) {
+    const char *eq = strchr(line, '=');
+    if (!eq) {
+        /* Lines without '=' (e.g. comments like '-- comment', '; note', '[meta]')
+         * are skipped for backwards compatibility with Themes.lua loader */
+        return NULL;
+    }
+
+    size_t key_len = eq - line;
+    char key[128];
+    if (key_len >= sizeof(key)) {
+        return "key name too long";
+    }
+    memcpy(key, line, key_len);
+    key[key_len] = '\0';
+    theme_file_trim_trailing(key);
+
+    const char *val_str = eq + 1;
+    while (*val_str == ' ' || *val_str == '\t') val_str++;
+
+    if (strncmp(key, "tile.", 5) == 0) {
+        const char *err = parse_tile_line(&c->home, key, val_str);
+        return err == tile_line_skip ? NULL : err;
+    }
+    if (strncmp(key, "icon.", 5) == 0) {
+        return parse_icon_line(c, key, val_str);
+    }
+    /* Unknown or non-identifier top-level keys (e.g. x-author, [section])
+     * are skipped for forward compatibility and Themes.lua parity */
+    if (!theme_file_is_valid_ident(key)) return NULL;
+
+    if (strcmp(key, "home_order") == 0) {
+        flags->has_home_order = true;
+        return parse_home_order(&c->home, val_str);
+    }
+    char val[THEME_MAX_PATH_LEN];
+    if (!theme_file_copy_value(val_str, val, sizeof(val))) return "value too long";
+    return parse_standard_line(c, key, val, flags);
+}
+
+/* With submenus on, the launcher's menus look like the Home "music" tile. */
+static void apply_submenu_style(theme_file_t *c) {
+    c->has_launcher = true;
+
+    home_tile_override_t *music_src = NULL;
+    for (int i = 0; i < c->home.tile_count; i++) {
+        if (strcmp(c->home.tiles[i].key, "music") == 0) {
+            music_src = &c->home.tiles[i].override;
+            break;
+        }
+    }
+
+    launcher_menu_layout_t style;
+    memset(&style, 0, sizeof(style));
+    style.row_gap = c->home.row_gap;
+
+    if (music_src) {
+        style.has_bg_color = music_src->has_bg_color;
+        style.bg_color = music_src->bg_color;
+        style.has_text_color = music_src->has_text_color;
+        style.text_color = music_src->text_color;
+        style.has_radius = music_src->has_radius;
+        style.radius = music_src->radius;
+        style.height = music_src->height;
+        style.width = music_src->width;
+        snprintf(style.align, sizeof(style.align), "%s", music_src->align);
+        style.has_accessory = music_src->has_accessory;
+        style.accessory = music_src->accessory;
+        snprintf(style.text_size, sizeof(style.text_size), "%s", music_src->text_size);
+        style.has_icon = music_src->has_icon;
+        style.icon = music_src->icon;
+    }
+
+    c->launcher.music = style;
+    c->launcher.stream_media = style;
+    c->launcher.wireless = style;
+}
+
 bool theme_file_parse(const char *path, theme_file_t *out, char *error, size_t error_size) {
     if (!path || !out) {
         set_err(error, error_size, "invalid arguments");
@@ -384,54 +463,8 @@ bool theme_file_parse(const char *path, theme_file_t *out, char *error, size_t e
             continue;
         }
 
-        const char *eq = strchr(line, '=');
-        if (!eq) {
-            /* Lines without '=' (e.g. comments like '-- comment', '; note', '[meta]')
-             * are skipped for backwards compatibility with Themes.lua loader */
-            continue;
-        }
-
-        size_t key_len = eq - line;
-        char key[128];
-        if (key_len >= sizeof(key)) {
-            return close_with_error(f, error, error_size, "key name too long");
-        }
-        memcpy(key, line, key_len);
-        key[key_len] = '\0';
-        theme_file_trim_trailing(key);
-
-        const char *val_str = eq + 1;
-        while (*val_str == ' ' || *val_str == '\t') val_str++;
-
-        if (strncmp(key, "tile.", 5) == 0) {
-            const char *err = parse_tile_line(&candidate.home, key, val_str);
-            if (err == tile_line_skip) continue;
-            if (err) return close_with_error(f, error, error_size, err);
-        } else if (strncmp(key, "icon.", 5) == 0) {
-            const char *err = parse_icon_line(&candidate, key, val_str);
-            if (err) return close_with_error(f, error, error_size, err);
-        } else {
-            /* Standard identifier keys */
-            if (!theme_file_is_valid_ident(key)) {
-                /* Unknown or non-identifier top-level keys (e.g. x-author, [section])
-                 * are skipped for forward compatibility and Themes.lua parity */
-                continue;
-            }
-
-            if (strcmp(key, "home_order") == 0) {
-                const char *err = parse_home_order(&candidate.home, val_str);
-                if (err) return close_with_error(f, error, error_size, err);
-                flags.has_home_order = true;
-            } else {
-                char val[THEME_MAX_PATH_LEN];
-                if (!theme_file_copy_value(val_str, val, sizeof(val))) {
-                    return close_with_error(f, error, error_size, "value too long");
-                }
-
-                const char *err = parse_standard_line(&candidate, key, val, &flags);
-                if (err) return close_with_error(f, error, error_size, err);
-            }
-        }
+        const char *err = parse_theme_line(&candidate, &flags, line);
+        if (err) return close_with_error(f, error, error_size, err);
     }
 
     if (ferror(f)) {
@@ -447,40 +480,7 @@ bool theme_file_parse(const char *path, theme_file_t *out, char *error, size_t e
     }
 
     if (candidate.has_submenu_mode) {
-        candidate.has_launcher = true;
-
-        home_tile_override_t *music_src = NULL;
-        for (int i = 0; i < candidate.home.tile_count; i++) {
-            if (strcmp(candidate.home.tiles[i].key, "music") == 0) {
-                music_src = &candidate.home.tiles[i].override;
-                break;
-            }
-        }
-
-        launcher_menu_layout_t style;
-        memset(&style, 0, sizeof(style));
-        style.row_gap = candidate.home.row_gap;
-
-        if (music_src) {
-            style.has_bg_color = music_src->has_bg_color;
-            style.bg_color = music_src->bg_color;
-            style.has_text_color = music_src->has_text_color;
-            style.text_color = music_src->text_color;
-            style.has_radius = music_src->has_radius;
-            style.radius = music_src->radius;
-            style.height = music_src->height;
-            style.width = music_src->width;
-            snprintf(style.align, sizeof(style.align), "%s", music_src->align);
-            style.has_accessory = music_src->has_accessory;
-            style.accessory = music_src->accessory;
-            snprintf(style.text_size, sizeof(style.text_size), "%s", music_src->text_size);
-            style.has_icon = music_src->has_icon;
-            style.icon = music_src->icon;
-        }
-
-        candidate.launcher.music = style;
-        candidate.launcher.stream_media = style;
-        candidate.launcher.wireless = style;
+        apply_submenu_style(&candidate);
     }
 
     /* Success: copy full candidate to out */

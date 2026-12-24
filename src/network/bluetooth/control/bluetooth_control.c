@@ -1,4 +1,5 @@
 #include "bluetooth_control_internal.h"
+#include "../../../core/time/monotonic.h"
 
 /* Guards bt_control_init_chip(), bt_control_enable(), and bt_control_disable()
  * so chip firmware operations and power toggles are strictly serialized across threads. */
@@ -341,9 +342,7 @@ bool bluealsa_is_audio_pcm_path(const char * path) {
 }
 
 uint32_t bt_control_monotonic_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t) (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+    return (uint32_t) monotonic_ms();
 }
 
 bool bt_control_set_codec(const char * codec) {

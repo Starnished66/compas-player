@@ -36,8 +36,6 @@ void gui_album_header_forget(void);
 /* Restyles a row built by build_music_list_row() into a numbered album row:
  * track number on the left, duration before the Hi-Res badge. */
 void gui_album_header_decorate_row(lv_obj_t * row, int index);
-/* `title` with any "\n detail" tail removed, copied into buf. */
-const char * gui_album_header_row_title(const char * title, char * buf, size_t size);
 void gui_album_header_row_set_duration(lv_obj_t * row, unsigned seconds);
 
 /* Durations the page found in the duration cache (so it did not probe them). */

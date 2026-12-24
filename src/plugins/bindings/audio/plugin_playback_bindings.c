@@ -475,7 +475,7 @@ plugin_battery_info_t plugin_battery_info_from(const battery_status_t * status) 
     return info;
 }
 
-plugin_battery_info_t plugin_read_battery_info(void) {
+static plugin_battery_info_t plugin_read_battery_info(void) {
     battery_status_t status = battery_read_status();
     return plugin_battery_info_from(&status);
 }

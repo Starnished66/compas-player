@@ -5,9 +5,6 @@
 #define TC_QUERY_MAGIC 0x54435131u
 #define TC_QUERY_VERSION 2u
 #define TC_QUERY_VERSION_LEGACY 1u
-#ifndef TC_QUERY_BLOCK_VALUES
-#define TC_QUERY_BLOCK_VALUES 128u
-#endif
 #define TC_QUERY_BLOCK_MODE_DELTA 0u
 #define TC_QUERY_BLOCK_MODE_RAW24 1u
 
@@ -151,107 +148,95 @@ static int query_build_album_key(const char *name) {
     return lo;
 }
 
-static bool query_build(int output_fd) {
-    struct tc_query_writer tuples = {.fd = -1}, directory = {.fd = -1}, postings = {.fd = -1};
-    int scratch = -1;
-    int packed_fd = -1, offsets_fd = -1;
-    bool ok = false;
-    tuples.fd = reader_create_temp();
-    directory.fd = reader_create_temp();
-    postings.fd = reader_create_temp();
-    scratch = reader_create_temp();
-    if (tuples.fd < 0 || directory.fd < 0 || postings.fd < 0 || scratch < 0) goto done;
+static bool query_emit_song(struct tc_query_writer *tuples, int32_t slot) {
+    tagcache_song_t song;
+    if (!reader_song_fields(slot, TAGCACHE_FIELD_TITLE | TAGCACHE_FIELD_ARTIST |
+                                 TAGCACHE_FIELD_ALBUM | TAGCACHE_FIELD_ALBUM_ARTIST, &song)) return false;
+    int32_t rank = reader_rank_of(slot, false);
+    int aa = reader_group_index(TAGCACHE_GROUP_ALBUM_ARTIST, song.album_artist, "");
+    int album = reader_group_index(TAGCACHE_GROUP_ALBUM, song.album, song.album_artist);
+    int album_name = query_build_album_key(song.album);
+    if (rank < 0 || aa < 0 || album < 0 || album_name < 0 ||
+        !query_emit(tuples, TC_QUERY_ALBUM_ARTIST, aa, rank) ||
+        !query_emit(tuples, TC_QUERY_ALBUM_NAME, album_name, rank) ||
+        !query_emit(tuples, TC_QUERY_ALBUM_ARTIST_ALBUMS, aa, album) ||
+        !query_emit_grams(tuples, TC_QUERY_SONG_GRAM, rank, song.title) ||
+        !query_emit_grams(tuples, TC_QUERY_SONG_GRAM, rank, song.artist)) return false;
+    char names[TAGCACHE_ARTIST_SPLIT_MAX][TAGCACHE_PATH_MAX];
+    int count = split_artist(song.artist, names);
+    for (int i = 0; i < count; i++) {
+        int artist = reader_group_index(TAGCACHE_GROUP_ARTIST, names[i], "");
+        if (artist < 0 || !query_emit(tuples, TC_QUERY_ARTIST, artist, rank) ||
+            !query_emit(tuples, TC_QUERY_ARTIST_ALBUMS, artist, album)) return false;
+    }
+    return true;
+}
+static bool query_emit_library(struct tc_query_writer *tuples) {
     for (int32_t slot = 0; slot < ent_count; slot++) {
         struct index_entry idx;
-        if (!reader_index(slot, &idx)) goto done;
-        if (idx.flag & FLAG_DELETED) continue;
-        tagcache_song_t song;
-        if (!reader_song_fields(slot, TAGCACHE_FIELD_TITLE | TAGCACHE_FIELD_ARTIST |
-                                     TAGCACHE_FIELD_ALBUM | TAGCACHE_FIELD_ALBUM_ARTIST, &song)) goto done;
-        int32_t rank = reader_rank_of(slot, false);
-        int aa = reader_group_index(TAGCACHE_GROUP_ALBUM_ARTIST, song.album_artist, "");
-        int album = reader_group_index(TAGCACHE_GROUP_ALBUM, song.album, song.album_artist);
-        int album_name = query_build_album_key(song.album);
-        if (rank < 0 || aa < 0 || album < 0 || album_name < 0 ||
-            !query_emit(&tuples, TC_QUERY_ALBUM_ARTIST, aa, rank) ||
-            !query_emit(&tuples, TC_QUERY_ALBUM_NAME, album_name, rank) ||
-            !query_emit(&tuples, TC_QUERY_ALBUM_ARTIST_ALBUMS, aa, album) ||
-            !query_emit_grams(&tuples, TC_QUERY_SONG_GRAM, rank, song.title) ||
-            !query_emit_grams(&tuples, TC_QUERY_SONG_GRAM, rank, song.artist)) goto done;
-        char names[TAGCACHE_ARTIST_SPLIT_MAX][TAGCACHE_PATH_MAX];
-        int count = split_artist(song.artist, names);
-        for (int i = 0; i < count; i++) {
-            int artist = reader_group_index(TAGCACHE_GROUP_ARTIST, names[i], "");
-            if (artist < 0 || !query_emit(&tuples, TC_QUERY_ARTIST, artist, rank) ||
-                !query_emit(&tuples, TC_QUERY_ARTIST_ALBUMS, artist, album)) goto done;
-        }
+        if (!reader_index(slot, &idx)) return false;
+        if (!(idx.flag & FLAG_DELETED) && !query_emit_song(tuples, slot)) return false;
     }
     for (int kind = 0; kind < 3; kind++) {
         for (int i = 0; i < reader_group_n[kind]; i++) {
             tagcache_group_t group;
             if (!reader_group_at(kind, i, &group) ||
-                !query_emit_grams(&tuples, TC_QUERY_GROUP0_GRAM + kind, i, group.name)) goto done;
+                !query_emit_grams(tuples, TC_QUERY_GROUP0_GRAM + kind, i, group.name)) return false;
         }
     }
-    if (!query_writer_flush(&tuples)) goto done;
-    uint64_t tuple_count = tuples.bytes / sizeof(struct tc_query_tuple);
-    if (tuple_count > INT64_MAX ||
-        !tc_sort_fd(tuples.fd, sizeof(struct tc_query_tuple), (int64_t)tuple_count, query_tuple_cmp, NULL, scratch)) goto done;
+    return query_writer_flush(tuples);
+}
+/* Turns the sorted tuples into one directory entry per key and the list of ranks it points to. */
+static bool query_write_postings(int tuples_fd, uint64_t tuple_count, struct tc_query_writer *directory,
+                                 struct tc_query_writer *postings, uint64_t *post, uint64_t *dirs) {
     unsigned char input[32760];
-    struct tc_sort_reader stream = {tuples.fd, sizeof(struct tc_query_tuple), input,
+    struct tc_sort_reader stream = {tuples_fd, sizeof(struct tc_query_tuple), input,
         sizeof(input) / sizeof(struct tc_query_tuple), 0, 0, 0, (int64_t)tuple_count};
-    if (!tc_sort_reader_fill(&stream)) goto done;
+    if (!tc_sort_reader_fill(&stream)) return false;
     struct tc_query_tuple previous = {0};
     struct tc_query_dir entry = {0};
     bool have = false;
-    uint64_t post = 0, dirs = 0;
     for (uint64_t i = 0; i < tuple_count; i++) {
         struct tc_query_tuple tuple;
         memcpy(&tuple, tc_sort_reader_record(&stream), sizeof(tuple));
         if (!have || query_tuple_cmp(&tuple, &previous, NULL)) {
             if (!have || tuple.category != previous.category || tuple.key != previous.key) {
                 if (have) {
-                    entry.count = post - entry.start;
-                    if (!query_writer_add(&directory, &entry, sizeof(entry))) goto done;
-                    dirs++;
+                    entry.count = *post - entry.start;
+                    if (!query_writer_add(directory, &entry, sizeof(entry))) return false;
+                    (*dirs)++;
                 }
                 entry.category = tuple.category;
                 entry.key = tuple.key;
-                entry.start = post;
+                entry.start = *post;
             }
-            if (!query_writer_add(&postings, &tuple.rank, sizeof(tuple.rank))) goto done;
-            post++;
+            if (!query_writer_add(postings, &tuple.rank, sizeof(tuple.rank))) return false;
+            (*post)++;
             previous = tuple;
             have = true;
         }
-        if (!tc_sort_reader_advance(&stream)) goto done;
+        if (!tc_sort_reader_advance(&stream)) return false;
     }
     if (have) {
-        entry.count = post - entry.start;
-        if (!query_writer_add(&directory, &entry, sizeof(entry))) goto done;
-        dirs++;
+        entry.count = *post - entry.start;
+        if (!query_writer_add(directory, &entry, sizeof(entry))) return false;
+        (*dirs)++;
     }
-    if (dirs > UINT32_MAX || !query_writer_flush(&directory) || !query_writer_flush(&postings)) goto done;
-    close(tuples.fd);
-    tuples.fd = -1;
-    close(scratch);
-    scratch = -1;
-    packed_fd = reader_create_temp();
-    offsets_fd = reader_create_temp();
-    if (packed_fd < 0 || offsets_fd < 0) goto done;
-    uint64_t packed_bytes;
-    if (!query_compress_postings(postings.fd, post, packed_fd, offsets_fd, &packed_bytes)) goto done;
+    return *dirs <= UINT32_MAX && query_writer_flush(directory) && query_writer_flush(postings);
+}
+static bool query_write_file(int output_fd, const struct tc_query_writer *directory, uint64_t dirs, uint64_t post,
+                             int offsets_fd, int packed_fd, uint64_t packed_bytes) {
     struct tc_query_header header = {0};
     header.magic = TC_QUERY_MAGIC;
     header.version = TC_QUERY_VERSION;
     header.directory_count = (uint32_t)dirs;
     header.directory_offset = sizeof(header);
-    header.postings_offset = sizeof(header) + directory.bytes;
+    header.postings_offset = sizeof(header) + directory->bytes;
     header.postings_count = post;
     struct stat offsets_stat;
     if (fstat(offsets_fd, &offsets_stat) != 0 || offsets_stat.st_size < 0 ||
         (uint64_t)offsets_stat.st_size > UINT64_MAX - header.postings_offset ||
-        (uint64_t)offsets_stat.st_size > UINT64_MAX - header.postings_offset - packed_bytes) goto done;
+        (uint64_t)offsets_stat.st_size > UINT64_MAX - header.postings_offset - packed_bytes) return false;
     header.file_size = header.postings_offset + (uint64_t)offsets_stat.st_size + packed_bytes;
     header.generation = disk_gen;
     header.serial = master_serial;
@@ -259,9 +244,36 @@ static bool query_build(int output_fd) {
     header.entry_count = ent_count;
     header.live_entries = live_count;
     for (int k = 0; k < 3; k++) header.group_count[k] = reader_group_n[k];
-    ok = write_fully(output_fd, &header, sizeof(header)) &&
-         tc_index_copy_fd(directory.fd, output_fd, NULL) && tc_index_copy_fd(offsets_fd, output_fd, NULL) &&
+    return fd_write_all(output_fd, &header, sizeof(header)) &&
+         tc_index_copy_fd(directory->fd, output_fd, NULL) && tc_index_copy_fd(offsets_fd, output_fd, NULL) &&
          tc_index_copy_fd(packed_fd, output_fd, NULL);
+}
+static bool query_build(int output_fd) {
+    struct tc_query_writer tuples = {.fd = -1}, directory = {.fd = -1}, postings = {.fd = -1};
+    int packed_fd = -1, offsets_fd = -1;
+    bool ok = false;
+    tuples.fd = reader_create_temp();
+    directory.fd = reader_create_temp();
+    postings.fd = reader_create_temp();
+    int scratch = reader_create_temp();
+    if (tuples.fd < 0 || directory.fd < 0 || postings.fd < 0 || scratch < 0) goto done;
+    if (!query_emit_library(&tuples)) goto done;
+    uint64_t tuple_count = tuples.bytes / sizeof(struct tc_query_tuple);
+    uint64_t post = 0, dirs = 0;
+    if (tuple_count > INT64_MAX ||
+        !tc_sort_fd(tuples.fd, sizeof(struct tc_query_tuple), (int64_t)tuple_count, query_tuple_cmp, NULL, scratch) ||
+        !query_write_postings(tuples.fd, tuple_count, &directory, &postings, &post, &dirs)) goto done;
+    /* Frees their space before the packed copy is written. */
+    close(tuples.fd);
+    tuples.fd = -1;
+    close(scratch);
+    scratch = -1;
+    packed_fd = reader_create_temp();
+    offsets_fd = reader_create_temp();
+    uint64_t packed_bytes;
+    ok = packed_fd >= 0 && offsets_fd >= 0 &&
+         query_compress_postings(postings.fd, post, packed_fd, offsets_fd, &packed_bytes) &&
+         query_write_file(output_fd, &directory, dirs, post, offsets_fd, packed_fd, packed_bytes);
 done:
     if (tuples.fd >= 0) close(tuples.fd);
     if (directory.fd >= 0) close(directory.fd);

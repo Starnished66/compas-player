@@ -1,5 +1,6 @@
 /* APE container reader modeled on FFmpeg's libavformat/ape.c (LGPL-2.1+). */
 #include "ape_demux.h"
+#include "../../../core/math/byte_order.h"
 #include "../../engine/audio_helpers.h"
 
 #include <limits.h>
@@ -62,22 +63,22 @@ typedef struct {
 static bool read_header(ape_demux_t *d, ape_layout_t *l) {
     uint8_t b[46];
     if (fread(b, 1, 46, d->f) != 46) return false;
-    uint32_t descriptor_len = audio_read_u32le(b + 2);
-    uint32_t header_len = audio_read_u32le(b + 6);
-    l->table_len = audio_read_u32le(b + 10);
-    uint32_t wav_header_len = audio_read_u32le(b + 14);
-    uint64_t audio_len = ((uint64_t)audio_read_u32le(b + 22) << 32) | audio_read_u32le(b + 18);
-    uint32_t wav_tail_len = audio_read_u32le(b + 26);
+    uint32_t descriptor_len = load_le32(b + 2);
+    uint32_t header_len = load_le32(b + 6);
+    l->table_len = load_le32(b + 10);
+    uint32_t wav_header_len = load_le32(b + 14);
+    uint64_t audio_len = ((uint64_t)load_le32(b + 22) << 32) | load_le32(b + 18);
+    uint32_t wav_tail_len = load_le32(b + 26);
     if (descriptor_len < 52 || descriptor_len > 4096 || header_len < 24 || header_len > 4096) return false;
 
     if (!seek_abs(d->f, descriptor_len) || fread(b, 1, 24, d->f) != 24) return false;
-    d->compression = audio_read_u16le(b);
-    d->blocksperframe = audio_read_u32le(b + 4);
-    d->finalframeblocks = audio_read_u32le(b + 8);
-    d->totalframes = audio_read_u32le(b + 12);
-    d->bps = audio_read_u16le(b + 16);
-    d->channels = audio_read_u16le(b + 18);
-    d->samplerate = audio_read_u32le(b + 20);
+    d->compression = load_le16(b);
+    d->blocksperframe = load_le32(b + 4);
+    d->finalframeblocks = load_le32(b + 8);
+    d->totalframes = load_le32(b + 12);
+    d->bps = load_le16(b + 16);
+    d->channels = load_le16(b + 18);
+    d->samplerate = load_le32(b + 20);
 
     /* Four 32-bit lengths cannot overflow 64 bits. */
     l->table_pos = (uint64_t)descriptor_len + header_len;
@@ -105,14 +106,14 @@ static uint32_t legacy_blocks_per_frame(int version, int compression) {
 static bool read_legacy_header(ape_demux_t *d, ape_layout_t *l) {
     uint8_t b[26];
     if (fread(b, 1, 26, d->f) != 26) return false;
-    d->compression = audio_read_u16le(b);
-    uint16_t flags = audio_read_u16le(b + 2);
-    d->channels = audio_read_u16le(b + 4);
-    d->samplerate = audio_read_u32le(b + 6);
-    uint32_t wav_header_len = audio_read_u32le(b + 10);
-    uint32_t wav_tail_len = audio_read_u32le(b + 14);
-    d->totalframes = audio_read_u32le(b + 18);
-    d->finalframeblocks = audio_read_u32le(b + 22);
+    d->compression = load_le16(b);
+    uint16_t flags = load_le16(b + 2);
+    d->channels = load_le16(b + 4);
+    d->samplerate = load_le32(b + 6);
+    uint32_t wav_header_len = load_le32(b + 10);
+    uint32_t wav_tail_len = load_le32(b + 14);
+    d->totalframes = load_le32(b + 18);
+    d->finalframeblocks = load_le32(b + 22);
     d->bps = flags & APE_FORMAT_8_BIT ? 8 : flags & APE_FORMAT_24_BIT ? 24 : 16;
     d->blocksperframe = legacy_blocks_per_frame(d->version, d->compression);
 
@@ -120,7 +121,7 @@ static bool read_legacy_header(ape_demux_t *d, ape_layout_t *l) {
     uint32_t entries = d->totalframes;
     if (flags & APE_FORMAT_SEEK_ELEMENTS) {
         if (fread(b, 1, 4, d->f) != 4) return false;
-        entries = audio_read_u32le(b);
+        entries = load_le32(b);
     }
     if (entries > UINT32_MAX / 4) return false;
     l->table_len = entries * 4;
@@ -162,7 +163,7 @@ static bool read_frame_table(ape_demux_t *d, const ape_layout_t *l) {
         uint8_t entry[4];
         if (fread(entry, 1, 4, d->f) != 4) return false;
         /* The first entry is redundant, and wrong in some files. */
-        uint64_t pos = i ? audio_read_u32le(entry) : l->first_pos;
+        uint64_t pos = i ? load_le32(entry) : l->first_pos;
         if (i && pos <= d->frames[i - 1].pos) return false;
         d->frames[i].pos = pos;
         d->frames[i].skip = (uint32_t)((pos - l->first_pos) & 3U);
@@ -198,7 +199,7 @@ static bool read_layout(ape_demux_t *d) {
     uint8_t b[6];
     if (!file_size(d->f, &l.file_size) || l.file_size < 32 || fread(b, 1, 6, d->f) != 6 || memcmp(b, "MAC ", 4))
         return false;
-    d->version = audio_read_u16le(b + 4);
+    d->version = load_le16(b + 4);
     if (d->version < 3800 || d->version > 3990) return false;
     if (!(d->version >= 3980 ? read_header(d, &l) : read_legacy_header(d, &l))) return false;
     return format_supported(d, &l) && read_frame_table(d, &l) && (d->version >= 3810 || read_bit_offsets(d, &l));

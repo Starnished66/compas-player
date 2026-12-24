@@ -481,9 +481,25 @@ static void scan_result_reset(void) {
     scan_job.result.published = false;
 }
 
+/* Adds a problem to the scan's result: the worst one wins. */
+static void scan_note_outcome(metadata_db_load_outcome_t outcome) {
+    scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, outcome);
+}
+
+static bool scan_cancelled(void) {
+    return atomic_load_explicit(&scan_cancel_requested, memory_order_acquire);
+}
+
+/* The card is in and still the one the database was opened from. */
+static bool scan_storage_present(void) {
+    return sd_card_root_is_mounted() && metadata_db_storage_current();
+}
+
+static const char * const scan_song_result_name[] = { "cached", "parsed", "failed", "no_stat" };
+
 static void scan_result_fail(void) {
-    scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, metadata_db_get_load_outcome());
-    scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_FAILED);
+    scan_note_outcome(metadata_db_get_load_outcome());
+    scan_note_outcome(METADATA_DB_LOAD_FAILED);
 }
 
 static void scan_finish_no_op(void) {
@@ -492,8 +508,7 @@ static void scan_finish_no_op(void) {
     scan_job.result.published = tagcache_generation() != generation_before;
     scan_job.result.saved = false;
     scan_job.result.succeeded = true;
-    scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome,
-                                                       metadata_db_get_load_outcome());
+    scan_note_outcome(metadata_db_get_load_outcome());
     library_scan_reset_progress();
 }
 
@@ -503,9 +518,9 @@ static bool scan_commit(bool preserve_rebuild) {
     bool committed = metadata_db_end_update();
     scan_job.result.published = tagcache_generation() != generation_before;
     scan_job.result.saved = committed && !preserve_rebuild;
-    scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, metadata_db_get_load_outcome());
+    scan_note_outcome(metadata_db_get_load_outcome());
     if (!committed)
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_FAILED);
+        scan_note_outcome(METADATA_DB_LOAD_FAILED);
     scan_job.result.succeeded = committed;
     return committed;
 }
@@ -515,7 +530,71 @@ static void scan_reload_after_commit(void) {
     metadata_db_load_outcome_t reload_outcome = metadata_db_storage_current()
         ? metadata_db_get_load_outcome() : METADATA_DB_LOAD_UNMOUNTED;
     scan_job.result.saved = scan_job.result.saved && reload_outcome == METADATA_DB_LOAD_SUCCESS_NORMAL;
-    scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, reload_outcome);
+    scan_note_outcome(reload_outcome);
+}
+
+static void scan_finish_unchanged(const char * event, uint64_t scan_started_ms) {
+    scan_finish_no_op();
+    DB_LOG("DB", "%s refreshed=%d changed=%d ok=1 published=%d no_op=1 elapsed_ms=%llu songs=%lld rss_kb=%ld",
+           event, scan_job.result.refreshed_count, scan_job.result.changed_count, scan_job.result.published,
+           (unsigned long long) (db_log_now_ms() - scan_started_ms),
+           (long long) metadata_db_get_song_count(), db_log_rss_kb());
+}
+
+/* Reads one chosen song again, or removes it if its file is gone. False if the database refused. */
+static bool scan_refresh_target(const char * path, const char * actual_path, int index, bool * deleted,
+                                bool * inserted_any) {
+    struct stat st;
+    if (stat(actual_path, &st) != 0) {
+        if (errno != ENOENT) {
+            scan_job.result.incomplete = true;
+            return true;
+        }
+        song_row_t removed_song;
+        bool had_previous = metadata_db_get_song_by_path(path, &removed_song);
+        if (!metadata_db_delete_target_path(path)) return false;
+        if (had_previous) {
+            *deleted = true;
+            scan_job.result.identity_changed = true;
+        }
+        return true;
+    }
+    bool db_logging = db_log_enabled();
+    uint64_t started_ms = db_logging ? db_log_now_ms() : 0;
+    bool tags_changed = false, identity_changed = false, inserted = false;
+    scan_song_result_t result = scan_song_stat_into_db(actual_path, path, &st, true,
+                                                       &tags_changed, &identity_changed, &inserted);
+    if (result == SCAN_SONG_PARSED) {
+        scan_job.result.refreshed_count++;
+        if (tags_changed) scan_job.result.changed_count++;
+        if (inserted) *inserted_any = true;
+        if (identity_changed) scan_job.result.identity_changed = true;
+    } else if (result == SCAN_SONG_FAILED) {
+        scan_job.result.incomplete = true;
+        scan_job.result.failed_count++;
+    }
+    if (db_logging)
+        DB_LOG("DB_FILE", "target_end index=%d result=%s elapsed_ms=%llu path=%s", index,
+               scan_song_result_name[result], (unsigned long long) (db_log_now_ms() - started_ms), path);
+    return true;
+}
+
+/* False if a target could not be refreshed. Stops early, with true, when the scan is cancelled. */
+static bool scan_refresh_targets(int root_fd, bool * target_deleted, bool * row_inserted, bool * storage_lost) {
+    char actual_path[PATH_MAX];
+    for (int done = 0; done < scan_job.target_count; done++) {
+        if (!scan_wait_for_ui()) break;
+        if (!scan_storage_present()) {
+            *storage_lost = true;
+            return false;
+        }
+        const char * path = scan_job.target_paths[done];
+        if (!library_scan_target_actual_path(path, root_fd, actual_path, sizeof(actual_path))) return false;
+
+        if (!scan_refresh_target(path, actual_path, done, target_deleted, row_inserted)) return false;
+        scan_progress_done = done + 1;
+    }
+    return true;
 }
 
 static void library_scan_targeted_once(void) {
@@ -529,7 +608,7 @@ static void library_scan_targeted_once(void) {
     bool db_logging = db_log_enabled();
     uint64_t scan_started_ms = db_logging ? db_log_now_ms() : 0;
 
-    if (atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) return;
+    if (scan_cancelled()) return;
 
     DB_LOG("DB", "targeted_refresh_begin targets=%d rss_kb=%ld",
            scan_job.target_count, db_log_rss_kb());
@@ -541,17 +620,17 @@ static void library_scan_targeted_once(void) {
         /* A preserved rebuild is a provisional empty cache. A partial update
          * must never publish only the selected rows as a replacement library. */
         scan_job.result.load_blocked = true;
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_FAILED);
+        scan_note_outcome(METADATA_DB_LOAD_FAILED);
         return;
     }
-    if (!sd_card_root_is_mounted() || !metadata_db_storage_current()) {
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_UNMOUNTED);
+    if (!scan_storage_present()) {
+        scan_note_outcome(METADATA_DB_LOAD_UNMOUNTED);
         return;
     }
     if (scan_job.scope != LIBRARY_SCAN_SCOPE_NONE &&
         scan_job.scope != LIBRARY_SCAN_SCOPE_PATHS &&
         !library_scan_collect_refresh_scope()) {
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_FAILED);
+        scan_note_outcome(METADATA_DB_LOAD_FAILED);
         return;
     }
 
@@ -566,89 +645,29 @@ static void library_scan_targeted_once(void) {
 
     int root_fd = open(MUSIC_ROOT_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (root_fd < 0) {
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome,
-            sd_card_root_is_mounted() ? METADATA_DB_LOAD_FAILED : METADATA_DB_LOAD_UNMOUNTED);
+        scan_note_outcome(sd_card_root_is_mounted() ? METADATA_DB_LOAD_FAILED : METADATA_DB_LOAD_UNMOUNTED);
         return;
     }
 
     metadata_db_begin_targeted_update();
-    bool update_ok = true;
     bool storage_lost = false;
     bool target_deleted = false;
     bool row_inserted = false;
-    char actual_path[PATH_MAX];
-    for (int done = 0; done < target_count; done++) {
-        if (!scan_wait_for_ui()) break;
-        if (!sd_card_root_is_mounted() || !metadata_db_storage_current()) {
-            update_ok = false;
-            storage_lost = true;
-            break;
-        }
-        const char * path = scan_job.target_paths[done];
-        if (!library_scan_target_actual_path(path, root_fd, actual_path, sizeof(actual_path))) {
-            update_ok = false;
-            break;
-        }
-
-        struct stat st;
-        if (stat(actual_path, &st) != 0) {
-            if (errno == ENOENT) {
-                song_row_t removed_song;
-                bool had_previous = metadata_db_get_song_by_path(path, &removed_song);
-                if (!metadata_db_delete_target_path(path)) {
-                    update_ok = false;
-                    break;
-                }
-                if (had_previous) {
-                    target_deleted = true;
-                    scan_job.result.identity_changed = true;
-                }
-            } else {
-                scan_job.result.incomplete = true;
-            }
-        } else {
-            uint64_t file_started_ms = db_logging ? db_log_now_ms() : 0;
-            bool tags_changed = false, identity_changed = false, inserted = false;
-            scan_song_result_t result = scan_song_stat_into_db(actual_path, path, &st, true,
-                                                               &tags_changed, &identity_changed, &inserted);
-            if (result == SCAN_SONG_PARSED) {
-                scan_job.result.refreshed_count++;
-                if (tags_changed) scan_job.result.changed_count++;
-                if (inserted) row_inserted = true;
-                if (identity_changed) scan_job.result.identity_changed = true;
-            } else if (result == SCAN_SONG_FAILED) {
-                scan_job.result.incomplete = true;
-                scan_job.result.failed_count++;
-            }
-            if (db_logging) {
-                uint64_t file_ms = db_log_now_ms() - file_started_ms;
-                static const char * const scan_song_result_name[] = { "cached", "parsed", "failed", "no_stat" };
-                DB_LOG("DB_FILE", "target_end index=%d result=%s elapsed_ms=%llu path=%s", done,
-                       scan_song_result_name[result], (unsigned long long) file_ms, path);
-            }
-        }
-        scan_progress_done = done + 1;
-    }
+    bool update_ok = scan_refresh_targets(root_fd, &target_deleted, &row_inserted, &storage_lost);
     close(root_fd);
 
-    if (atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) {
+    if (scan_cancelled()) {
         metadata_db_abort_update();
         return;
     }
-    if (!update_ok || storage_lost || !sd_card_root_is_mounted() || !metadata_db_storage_current()) {
+    if (!update_ok || storage_lost || !scan_storage_present()) {
         metadata_db_abort_update();
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome,
-            storage_lost || !sd_card_root_is_mounted() || !metadata_db_storage_current()
-                ? METADATA_DB_LOAD_UNMOUNTED : METADATA_DB_LOAD_FAILED);
+        scan_note_outcome(storage_lost || !scan_storage_present() ? METADATA_DB_LOAD_UNMOUNTED : METADATA_DB_LOAD_FAILED);
         return;
     }
 
     if (metadata_refresh_should_skip_commit(scan_job.result.changed_count, target_deleted, row_inserted)) {
-        scan_finish_no_op();
-        DB_LOG("DB", "targeted_refresh_end refreshed=%d changed=%d ok=1 published=%d no_op=1 elapsed_ms=%llu songs=%lld rss_kb=%ld",
-               scan_job.result.refreshed_count, scan_job.result.changed_count, scan_job.result.published,
-               (unsigned long long) (db_log_now_ms() - scan_started_ms),
-               (long long) metadata_db_get_song_count(), db_log_rss_kb());
+        scan_finish_unchanged("targeted_refresh_end", scan_started_ms);
         return;
     }
 
@@ -673,7 +692,7 @@ static bool library_scan_open_database(bool allow_rebuild, metadata_db_load_outc
     }
     if (out_open_outcome) *out_open_outcome = open_outcome;
     if (out_preserve_rebuild) *out_preserve_rebuild = preserve_rebuild;
-    scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, open_outcome);
+    scan_note_outcome(open_outcome);
     if (scan_job.result.operation_outcome == METADATA_DB_LOAD_FAILED ||
         scan_job.result.operation_outcome == METADATA_DB_LOAD_UNMOUNTED) {
         scan_job.result.load_blocked = !allow_rebuild;
@@ -703,7 +722,7 @@ static bool scan_spool_songs(FILE * spool, int root_fd, int count, bool force, b
             complete = false;
             break;
         }
-        if (!metadata_db_storage_current() || atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) {
+        if (!metadata_db_storage_current() || scan_cancelled()) {
             complete = false;
             break;
         }
@@ -738,7 +757,6 @@ static bool scan_spool_songs(FILE * spool, int root_fd, int count, bool force, b
         }
         if (db_logging) {
             uint64_t file_ms = db_log_now_ms() - file_started_ms;
-            static const char * const scan_song_result_name[] = { "cached", "parsed", "failed", "no_stat" };
             DB_LOG("DB_FILE", "file_end index=%d result=%s elapsed_ms=%llu path=%s", *done,
                    scan_song_result_name[result], (unsigned long long) file_ms, path);
             if (file_ms >= 250)
@@ -762,8 +780,143 @@ static bool library_scan_folder_refused(metadata_db_load_outcome_t open_outcome,
     return preserve_rebuild || open_outcome == METADATA_DB_LOAD_SUCCESS_FRESH || metadata_db_update_required(NULL);
 }
 
+/* What the walk found: the paths, in a spool file, and how many. */
+typedef struct {
+    int spool_fd;
+    scan_walk_work_t * owner;
+    int found;
+    int skipped;
+} scan_files_t;
+
+/* Audiobooks and playlists have their own lists. False if the scan was cancelled. */
+static bool scan_books_and_playlists(const char * folder, bool db_logging) {
+    uint64_t phase_started_ms = db_logging ? db_log_now_ms() : 0;
+    if (!folder) scan_job.books_rescan();
+    if (scan_cancelled()) return false;
+    DB_LOG("DB", "books_scan_end elapsed_ms=%llu rss_kb=%ld",
+           (unsigned long long) (db_log_now_ms() - phase_started_ms), db_log_rss_kb());
+    phase_started_ms = db_logging ? db_log_now_ms() : 0;
+    if (!folder) scan_job.playlists_rescan();
+    if (scan_cancelled()) return false;
+    DB_LOG("DB", "playlists_scan_end elapsed_ms=%llu rss_kb=%ld",
+           (unsigned long long) (db_log_now_ms() - phase_started_ms), db_log_rss_kb());
+    return true;
+}
+
+/* Lists the music files. False if the scan must stop here; nothing is left to release then. */
+static bool scan_discover_files(const char * folder, bool preserve_rebuild, bool db_logging, scan_files_t * files) {
+    /* An unmounted card leaves the mount point readable and empty, which walks
+     * cleanly to zero files. */
+    if (!sd_card_root_is_mounted()) {
+        DB_LOG("DB", "discover_skipped reason=not_mounted rss_kb=%ld", db_log_rss_kb());
+        scan_note_outcome(METADATA_DB_LOAD_UNMOUNTED);
+        return false;
+    }
+
+    uint64_t phase_started_ms = db_logging ? db_log_now_ms() : 0;
+    if (!scan_all_songs_with_timeout(MUSIC_ROOT_DIR, folder, &files->spool_fd, &files->owner, &files->found,
+                                     &files->skipped)) {
+        DB_LOG("DB", "discover_failed elapsed_ms=%llu rss_kb=%ld",
+               (unsigned long long) (db_log_now_ms() - phase_started_ms), db_log_rss_kb());
+        scan_note_outcome(METADATA_DB_LOAD_FAILED);
+        return false;
+    }
+    if (scan_cancelled()) {
+        scan_walk_release(files->owner);
+        metadata_db_abort_update();
+        return false;
+    }
+    /* A folder that is gone walks to nothing, which only means its songs are
+     * gone if the card is still there. */
+    if (folder && (!scan_storage_present())) {
+        scan_walk_release(files->owner);
+        scan_note_outcome(METADATA_DB_LOAD_UNMOUNTED);
+        return false;
+    }
+    DB_LOG("DB", "discover_end files=%d skipped=%d elapsed_ms=%llu spool=%s rss_kb=%ld",
+           files->found, files->skipped, (unsigned long long) (db_log_now_ms() - phase_started_ms),
+           "fd-backed", db_log_rss_kb());
+
+    if (library_scan_rebuild_rejected(preserve_rebuild, files->found)) {
+        DB_LOG("DB", "rebuild_rejected reason=no_files");
+        metadata_db_abort_update();
+        scan_note_outcome(METADATA_DB_LOAD_FAILED);
+        scan_walk_release(files->owner);
+        return false;
+    }
+    return true;
+}
+
+/* Reads the tags of every file found and releases the list. False if the update was abandoned. */
+static bool scan_read_songs(scan_files_t * files, bool force_all_metadata, bool db_logging, uint64_t phase_started_ms,
+                            bool * row_inserted, int * done) {
+    if (lseek(files->spool_fd, 0, SEEK_SET) < 0) {
+        metadata_db_abort_update();
+        scan_walk_release(files->owner);
+        return false;
+    }
+    int spool_read_fd = dup(files->spool_fd);
+    FILE * spool = spool_read_fd >= 0 ? fdopen(spool_read_fd, "rb") : NULL;
+    if (!spool) {
+        if (spool_read_fd >= 0) close(spool_read_fd);
+        DB_LOG("DB", "spool_open_failed rss_kb=%ld", db_log_rss_kb());
+        metadata_db_abort_update();
+        scan_result_fail();
+        scan_walk_release(files->owner);
+        return false;
+    }
+
+    bool complete = scan_spool_songs(spool, files->owner->root_fd, files->found,
+                                      force_all_metadata, db_logging, phase_started_ms, row_inserted, done);
+    if (complete && (fgetc(spool) != EOF || ferror(spool))) complete = false;
+    fclose(spool);
+    scan_walk_release(files->owner);
+
+    if (!metadata_db_storage_current() || scan_cancelled())
+        complete = false;
+
+    if (!complete) {
+        DB_LOG("DB", "spool_read_incomplete done=%d total=%d rss_kb=%ld", *done, files->found, db_log_rss_kb());
+        metadata_db_abort_update();
+        scan_result_fail();
+        return false;
+    }
+    return true;
+}
+
 /* folder: a path below the SD root to update alone (a normal scan whose
  * walk and removals stay inside it), or NULL for the whole library. */
+static void scan_commit_and_reload(const scan_files_t * files, bool preserve_rebuild, bool db_logging, int done,
+                                   int64_t song_count_before_scan, uint64_t phase_started_ms,
+                                   uint64_t scan_started_ms) {
+    bool committed = scan_commit(preserve_rebuild);
+    scan_job.result.incomplete = committed && files->skipped > 0;
+    if (!committed)
+        fprintf(stderr, "Warning: music database commit failed -- keeping last on-disk library\n");
+    DB_LOG("DB", "commit_end ok=%d files=%d previous_songs=%lld elapsed_ms=%llu songs=%lld rss_kb=%ld", committed,
+           done, (long long) song_count_before_scan, (unsigned long long) (db_log_now_ms() - phase_started_ms),
+           (long long) metadata_db_get_song_count(), db_log_rss_kb());
+
+    phase_started_ms = db_logging ? db_log_now_ms() : 0;
+    scan_reload_after_commit();
+    DB_LOG("DB", "reload_end songs=%lld elapsed_ms=%llu total_ms=%llu rss_kb=%ld",
+           (long long) metadata_db_get_song_count(), (unsigned long long) (db_log_now_ms() - phase_started_ms),
+           (unsigned long long) (db_log_now_ms() - scan_started_ms), db_log_rss_kb());
+}
+
+/* No tag changed: ends the refresh here unless something else needs the commit. True if it ended. */
+static bool scan_finish_without_commit(bool must_commit, uint64_t scan_started_ms) {
+    if (scan_cancelled() || !scan_storage_present()) {
+        metadata_db_abort_update();
+        if (!scan_storage_present()) scan_note_outcome(METADATA_DB_LOAD_UNMOUNTED);
+        return true;
+    }
+    if (must_commit) return false;
+    scan_job.result.incomplete = false;
+    scan_finish_unchanged("refresh_all_end", scan_started_ms);
+    return true;
+}
+
 static void library_scan_once_with_options(bool force_all_metadata, const char * folder) {
     scan_result_reset();
     /* Cached once, not read fresh every song: db_log_now_ms() is a real
@@ -781,21 +934,21 @@ static void library_scan_once_with_options(bool force_all_metadata, const char *
     scan_progress_walk_items = 0;
     scan_progress_phase = LIBRARY_SCAN_PHASE_WALK;
 
-    if (atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) return;
+    if (scan_cancelled()) return;
 
     DB_LOG("DB", "scan_begin root=%s rss_kb=%ld", MUSIC_ROOT_DIR, db_log_rss_kb());
     metadata_db_load_outcome_t open_outcome;
     bool preserve_rebuild = false;
     char stored_folder[PATH_MAX] = "";
     if (folder && snprintf(stored_folder, sizeof(stored_folder), "%s/%s", MUSIC_ROOT_DIR, folder) >= (int) sizeof(stored_folder)) {
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_FAILED);
+        scan_note_outcome(METADATA_DB_LOAD_FAILED);
         return;
     }
     if (!library_scan_open_database(folder ? false : scan_job.allow_rebuild,
                                     &open_outcome, &preserve_rebuild)) return;
     if (folder && library_scan_folder_refused(open_outcome, preserve_rebuild)) {
         scan_job.result.load_blocked = true;
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_FAILED);
+        scan_note_outcome(METADATA_DB_LOAD_FAILED);
         return;
     }
     bool tag_upgrade = force_all_metadata && metadata_db_update_required(NULL);
@@ -804,116 +957,35 @@ static void library_scan_once_with_options(bool force_all_metadata, const char *
     DB_LOG("DB", "db_open elapsed_ms=%llu songs=%lld rss_kb=%ld",
            (unsigned long long) (db_log_now_ms() - phase_started_ms), (long long) song_count_before_scan,
            db_log_rss_kb());
-    phase_started_ms = db_logging ? db_log_now_ms() : 0;
-    if (!folder) scan_job.books_rescan();
-    if (atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) return;
-    DB_LOG("DB", "books_scan_end elapsed_ms=%llu rss_kb=%ld",
-           (unsigned long long) (db_log_now_ms() - phase_started_ms), db_log_rss_kb());
-    phase_started_ms = db_logging ? db_log_now_ms() : 0;
-    if (!folder) scan_job.playlists_rescan();
-    if (atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) return;
-    DB_LOG("DB", "playlists_scan_end elapsed_ms=%llu rss_kb=%ld",
-           (unsigned long long) (db_log_now_ms() - phase_started_ms), db_log_rss_kb());
+    if (!scan_books_and_playlists(folder, db_logging)) return;
 
-    /* An unmounted card leaves the mount point readable and empty, which walks
-     * cleanly to zero files. */
-    if (!sd_card_root_is_mounted()) {
-        DB_LOG("DB", "discover_skipped reason=not_mounted rss_kb=%ld", db_log_rss_kb());
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_UNMOUNTED);
-        return;
-    }
+    scan_files_t files = { .spool_fd = -1 };
+    if (!scan_discover_files(folder, preserve_rebuild, db_logging, &files)) return;
 
-    int spool_fd = -1;
-    scan_walk_work_t * spool_owner = NULL;
-    int discovered_count = 0;
-    int skipped_count = 0;
-    phase_started_ms = db_logging ? db_log_now_ms() : 0;
-    if (!scan_all_songs_with_timeout(MUSIC_ROOT_DIR, folder, &spool_fd, &spool_owner, &discovered_count,
-                                     &skipped_count)) {
-        DB_LOG("DB", "discover_failed elapsed_ms=%llu rss_kb=%ld",
-               (unsigned long long) (db_log_now_ms() - phase_started_ms), db_log_rss_kb());
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_FAILED);
-        return;
-    }
-    if (atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) {
-        scan_walk_release(spool_owner);
-        metadata_db_abort_update();
-        return;
-    }
-    /* A folder that is gone walks to nothing, which only means its songs are
-     * gone if the card is still there. */
-    if (folder && (!sd_card_root_is_mounted() || !metadata_db_storage_current())) {
-        scan_walk_release(spool_owner);
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_UNMOUNTED);
-        return;
-    }
-    DB_LOG("DB", "discover_end files=%d skipped=%d elapsed_ms=%llu spool=%s rss_kb=%ld",
-           discovered_count, skipped_count, (unsigned long long) (db_log_now_ms() - phase_started_ms),
-           "fd-backed", db_log_rss_kb());
-
-    if (library_scan_rebuild_rejected(preserve_rebuild, discovered_count)) {
-        DB_LOG("DB", "rebuild_rejected reason=no_files");
-        metadata_db_abort_update();
-        scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_FAILED);
-        scan_walk_release(spool_owner);
-        return;
-    }
-
-    scan_progress_total = discovered_count;
+    scan_progress_total = files.found;
     scan_progress_phase = LIBRARY_SCAN_PHASE_TAGS;
-    bool force_metadata_anywhere = force_all_metadata;
     /* The proof compares with the whole library's count, so for a folder it only
      * holds when the folder is the whole library; otherwise the normal path runs
      * and publishes nothing if nothing changed. */
-    if (library_scan_may_skip_update(open_outcome, preserve_rebuild, skipped_count, discovered_count,
+    if (library_scan_may_skip_update(open_outcome, preserve_rebuild, files.skipped, files.found,
                                      metadata_db_get_song_count()) &&
-        library_scan_unchanged_fast_path(spool_fd, spool_owner->root_fd, discovered_count,
-                                         force_metadata_anywhere)) {
-        scan_walk_release(spool_owner);
+        library_scan_unchanged_fast_path(files.spool_fd, files.owner->root_fd, files.found,
+                                         force_all_metadata)) {
+        scan_walk_release(files.owner);
         return;
     }
 
     phase_started_ms = db_logging ? db_log_now_ms() : 0;
     if (folder) metadata_db_begin_folder_update(stored_folder);
     else metadata_db_begin_update();
-    DB_LOG("DB", "update_begin files=%d rss_kb=%ld", discovered_count, db_log_rss_kb());
-
-    if (lseek(spool_fd, 0, SEEK_SET) < 0) {
-        metadata_db_abort_update();
-        scan_walk_release(spool_owner);
-        return;
-    }
-    int spool_read_fd = dup(spool_fd);
-    FILE * spool = spool_read_fd >= 0 ? fdopen(spool_read_fd, "rb") : NULL;
-    if (!spool) {
-        if (spool_read_fd >= 0) close(spool_read_fd);
-        DB_LOG("DB", "spool_open_failed rss_kb=%ld", db_log_rss_kb());
-        metadata_db_abort_update();
-        scan_result_fail();
-        scan_walk_release(spool_owner);
-        return;
-    }
+    DB_LOG("DB", "update_begin files=%d rss_kb=%ld", files.found, db_log_rss_kb());
 
     bool row_inserted = false;
     int done = 0;
-    bool complete = scan_spool_songs(spool, spool_owner->root_fd, discovered_count,
-                                      force_all_metadata, db_logging, phase_started_ms, &row_inserted, &done);
-    if (complete && (fgetc(spool) != EOF || ferror(spool))) complete = false;
-    fclose(spool);
-    scan_walk_release(spool_owner);
+    if (!scan_read_songs(&files, force_all_metadata, db_logging, phase_started_ms, &row_inserted, &done)) return;
 
-    if (!metadata_db_storage_current() || atomic_load_explicit(&scan_cancel_requested, memory_order_acquire))
-        complete = false;
-
-    if (!complete) {
-        DB_LOG("DB", "spool_read_incomplete done=%d total=%d rss_kb=%ld", done, discovered_count, db_log_rss_kb());
-        metadata_db_abort_update();
-        scan_result_fail();
-        return;
-    }
-
-    DB_LOG("DB", "update_end skipped=%d", skipped_count);
-    if (!metadata_db_storage_current() || atomic_load_explicit(&scan_cancel_requested, memory_order_acquire)) {
+    DB_LOG("DB", "update_end skipped=%d", files.skipped);
+    if (!metadata_db_storage_current() || scan_cancelled()) {
         metadata_db_abort_update();
         return;
     }
@@ -930,39 +1002,13 @@ static void library_scan_once_with_options(bool force_all_metadata, const char *
      * and folders are stepped over and their songs keep their stored tags. */
     scan_job.result.tag_upgrade = tag_upgrade;
     if (tag_upgrade) metadata_db_complete_tag_upgrade();
-    if (!tag_upgrade && library_scan_refresh_skips_commit(force_all_metadata, preserve_rebuild, skipped_count,
+    if (!tag_upgrade && library_scan_refresh_skips_commit(force_all_metadata, preserve_rebuild, files.skipped,
                                           scan_job.result.changed_count, row_inserted, false)) {
-        if (atomic_load_explicit(&scan_cancel_requested, memory_order_acquire) ||
-            !sd_card_root_is_mounted() || !metadata_db_storage_current()) {
-            metadata_db_abort_update();
-            if (!sd_card_root_is_mounted() || !metadata_db_storage_current())
-                scan_job.result.operation_outcome = combine_load_outcomes(scan_job.result.operation_outcome, METADATA_DB_LOAD_UNMOUNTED);
-            return;
-        }
-        if (!missing_paths && !join_forced) {
-            scan_job.result.incomplete = false;
-            scan_finish_no_op();
-            DB_LOG("DB", "refresh_all_end refreshed=%d changed=%d ok=1 published=%d no_op=1 elapsed_ms=%llu songs=%lld rss_kb=%ld",
-                   scan_job.result.refreshed_count, scan_job.result.changed_count, scan_job.result.published,
-                   (unsigned long long) (db_log_now_ms() - scan_started_ms),
-                   (long long) metadata_db_get_song_count(), db_log_rss_kb());
-            return;
-        }
+        if (scan_finish_without_commit(missing_paths || join_forced, scan_started_ms)) return;
     }
 
-    bool committed = scan_commit(preserve_rebuild);
-    scan_job.result.incomplete = committed && skipped_count > 0;
-    if (!committed)
-        fprintf(stderr, "Warning: music database commit failed -- keeping last on-disk library\n");
-    DB_LOG("DB", "commit_end ok=%d files=%d previous_songs=%lld elapsed_ms=%llu songs=%lld rss_kb=%ld", committed,
-           done, (long long) song_count_before_scan, (unsigned long long) (db_log_now_ms() - phase_started_ms),
-           (long long) metadata_db_get_song_count(), db_log_rss_kb());
-
-    phase_started_ms = db_logging ? db_log_now_ms() : 0;
-    scan_reload_after_commit();
-    DB_LOG("DB", "reload_end songs=%lld elapsed_ms=%llu total_ms=%llu rss_kb=%ld",
-           (long long) metadata_db_get_song_count(), (unsigned long long) (db_log_now_ms() - phase_started_ms),
-           (unsigned long long) (db_log_now_ms() - scan_started_ms), db_log_rss_kb());
+    scan_commit_and_reload(&files, preserve_rebuild, db_logging, done, song_count_before_scan, phase_started_ms,
+                           scan_started_ms);
 }
 
 void library_scan_prepare(const library_scan_request_t *request) {
@@ -1048,5 +1094,5 @@ void library_scan_reset_cancel(void) {
 }
 
 bool library_scan_cancel_pending(void) {
-    return atomic_load_explicit(&scan_cancel_requested, memory_order_acquire);
+    return scan_cancelled();
 }

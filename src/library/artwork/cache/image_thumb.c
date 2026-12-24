@@ -1,4 +1,5 @@
 #include "image_thumb.h"
+#include "../../../core/math/byte_order.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -9,10 +10,6 @@
 #include "../decode/cover_decode.h"
 #include "lvgl/lvgl.h"
 
-static uint32_t read_be32(const uint8_t * p) {
-    return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) | ((uint32_t) p[2] << 8) | p[3];
-}
-
 static int32_t read_le32(const uint8_t * p) {
     return (int32_t) ((uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24));
 }
@@ -22,7 +19,7 @@ bool image_thumb_native_size(const uint8_t * data, size_t size, int * out_w, int
     *out_w = *out_h = 0;
     static const uint8_t png_sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
     if (size >= 24 && memcmp(data, png_sig, 8) == 0 && memcmp(data + 12, "IHDR", 4) == 0) {
-        uint32_t w = read_be32(data + 16), h = read_be32(data + 20);
+        uint32_t w = load_be32(data + 16), h = load_be32(data + 20);
         if (w == 0 || h == 0 || w > 65535 || h > 65535) return false;
         *out_w = (int) w;
         *out_h = (int) h;

@@ -1,5 +1,6 @@
 /* Favorites, Most Played, saved playlists, CUE sheets and remote-control collection playback. */
 #include "../../text/i18n/i18n.h"
+#include "../../../core/text/string_list.h"
 #include "gui_library_internal.h"
 #include "../library_thumbnails.h"
 #include "../../../network/remote/control/remote_control.h"
@@ -76,12 +77,6 @@ static remote_collection_job_t *remote_collection_job;
 static bool remote_collection_cancelled(void *userdata) {
     remote_collection_job_t *job = userdata;
     return !job || atomic_load_explicit(&job->cancel, memory_order_acquire);
-}
-
-static void remote_collection_free_paths(char **paths, int count) {
-    if (!paths) return;
-    for (int i = 0; i < count; i++) free(paths[i]);
-    free(paths);
 }
 
 static bool remote_collection_load_paths(remote_collection_job_t *job) {
@@ -180,7 +175,7 @@ static void remote_collection_job_destroy(remote_collection_job_t *job) {
     if (!job) return;
     if (job->snapshot) metadata_db_snapshot_close(job->snapshot);
     free(job->title_ranks);
-    remote_collection_free_paths(job->paths, job->count);
+    string_list_free(job->paths, job->count);
     free(job);
 }
 

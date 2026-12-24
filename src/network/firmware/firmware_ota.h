@@ -96,12 +96,7 @@ bool firmware_ota_start_install(char * error, size_t error_size);
 
 /* ---- Pure helpers, exposed for the host selftest ---- */
 
-/* Parses GitHub's /releases/latest object; it never searches older releases. */
-bool firmware_ota_parse_releases(const char * json, size_t length, const char * asset_name,
-                                 firmware_ota_release_t * out, char * error, size_t error_size);
 /* Finds asset_name's lowercase hex digest in a SHA256SUMS text. */
 bool firmware_ota_parse_sums(const char * text, size_t length, const char * asset_name, char out_hex[65]);
-/* Extracts YYYY-MM-DD from a "Weekly Beta YYYY-MM-DD..." label. */
-bool firmware_ota_label_date(const char * label, char out_date[11]);
 
 #endif /* FIRMWARE_OTA_H */

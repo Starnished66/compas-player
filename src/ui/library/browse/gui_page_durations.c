@@ -65,8 +65,3 @@ void gui_page_durations_note_failed(int index) {
         duration_cache_put_failed(duration_lookup_epoch(page), duration_lookup_path(page, (size_t) index), r->mtime, r->size);
 }
 
-void gui_page_durations_shutdown(void) {
-    if (page) duration_lookup_cancel(page);
-    for (int i = 0; i < PAGE_RETIRE_SLOTS; i++) if (retired[i]) duration_lookup_cancel(retired[i]);
-    /* Final shutdown: the process exits next; nothing is joined here. */
-}

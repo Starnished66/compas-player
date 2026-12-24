@@ -1,4 +1,5 @@
 #include "hw_buttons.h"
+#include "../../core/time/monotonic.h"
 #include "button_mapping.h"
 #include "../../core/system/logging/debug_log.h"
 #include "input_device_utils.h"
@@ -94,7 +95,6 @@ static uint32_t physical_key_released_ms[KEY_MAX + 1];
 static bool physical_key_released[KEY_MAX + 1];
 static bool physical_key_bounced[KEY_MAX + 1];
 
-static uint32_t monotonic_ms(void);
 static void queue_button_event_locked(button_mapping_button_t button,
                                       button_mapping_gesture_t gesture,
                                       unsigned count, uint32_t timestamp_ms);
@@ -118,7 +118,7 @@ static void handle_knob_key_event(unsigned short code, int value, bool builtin,
     if (value == 1 && !*held) {
         /* Reverse the stock arrow mapping to match the reported wheel direction. */
         bool up = code == KEY_RIGHT;
-        uint32_t now = monotonic_ms();
+        uint32_t now = (uint32_t) monotonic_ms();
         if (up && button_lock_enabled) {
             bool power_held = physical_key_held[KEY_POWER];
             bool chord = lock_chord_active ||
@@ -196,13 +196,6 @@ static bool knob_consume_sync_event(unsigned short type, unsigned short code,
   #define SCREENSHOT_PARTNER_NAME "VolDown"
 #endif
 #define BUTTON_LOCK_CHORD_WINDOW_MS SCREENSHOT_CHORD_WINDOW_MS
-
-static uint32_t monotonic_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t) ((uint64_t) ts.tv_sec * 1000u +
-                       (uint64_t) ts.tv_nsec / 1000000u);
-}
 
 static bool within_chord_window_locked(uint32_t now, uint32_t pressed_ms, uint32_t window_ms) {
     return (uint32_t) (now - pressed_ms) <= window_ms;
@@ -516,7 +509,7 @@ static void apply_due_mapped_holds_locked(uint32_t now, bool screen_on) {
 }
 
 static void apply_due_mapped_holds(void) {
-    uint32_t now = monotonic_ms();
+    uint32_t now = (uint32_t) monotonic_ms();
     bool screen_on = backlight_screen_is_on();
     pthread_mutex_lock(&state_mutex);
     apply_due_mapped_holds_locked(now, screen_on);
@@ -710,7 +703,7 @@ static void handle_key_event(unsigned short code, int value, bool builtin, bool 
     if (code > KEY_MAX) return;
     /* See handle_knob_key_event() for lock ordering. */
     bool screen_on = backlight_screen_is_on();
-    uint32_t now = monotonic_ms();
+    uint32_t now = (uint32_t) monotonic_ms();
     pthread_mutex_lock(&state_mutex);
     if (value == 1) key_down_locked(code, builtin, swap_skip, now, screen_on);
     else if (value == 0) key_up_locked(code, swap_skip, now, screen_on);
@@ -813,12 +806,26 @@ static unsigned char media_class_from_fd(int fd) {
     return classified ? HW_BUTTONS_MEDIA_AVRCP : HW_BUTTONS_MEDIA_OTHER;
 }
 
-static void retry_unnamed_media_fds(const struct pollfd * fds, unsigned char * media_class, int nfds) {
+/* An open button device. Slot i belongs to the pollfd at index i. */
+typedef struct {
+    char path[64];
+    /* Arrow keys mean volume only on the knob, never on an accessory. */
+    bool knob;
+    bool knob_left_held;
+    bool knob_right_held;
+    bool knob_sync_dropped;
+    bool swap_skip; /* onboard skip keys that the kernel labels the wrong way round (V1) */
+    /* Selects AVRCP transport dispatch. Named built-in nodes are BUILTIN
+     * (the in-line remote OTHER) without an ioctl. */
+    unsigned char media_class;
+} button_slot_t;
+
+static void retry_unnamed_media_fds(const struct pollfd * fds, button_slot_t * slots, int nfds) {
     for (int i = 0; i < nfds; i++) {
-        if (media_class[i] != HW_BUTTONS_MEDIA_UNNAMED) continue;
+        if (slots[i].media_class != HW_BUTTONS_MEDIA_UNNAMED) continue;
         unsigned char next = media_class_from_fd(fds[i].fd);
         if (next == HW_BUTTONS_MEDIA_UNNAMED) continue;
-        media_class[i] = next;
+        slots[i].media_class = next;
         DBG_LOG("hw_buttons: fd_index=%d classified avrcp=%d\n",
                 i, next == HW_BUTTONS_MEDIA_AVRCP);
     }
@@ -835,9 +842,8 @@ static void retry_unnamed_media_fds(const struct pollfd * fds, unsigned char * m
  * stays open here: its transport codes are dispatched to bt_media_player and
  * its volume and fast-forward/rewind keys still use the physical handler.
  * fds whose name ioctl failed last time are classified again on this pass. */
-static int scan_media_key_devices(struct pollfd * fds, int nfds, char paths[][64],
-                                 unsigned char * media_class) {
-    retry_unnamed_media_fds(fds, media_class, nfds);
+static int scan_media_key_devices(struct pollfd * fds, button_slot_t * slots, int nfds) {
+    retry_unnamed_media_fds(fds, slots, nfds);
 
     DIR * dir = opendir("/dev/input");
     if (!dir) return nfds;
@@ -855,7 +861,7 @@ static int scan_media_key_devices(struct pollfd * fds, int nfds, char paths[][64
 
         bool already_open = false;
         for (int i = 0; i < nfds; i++)
-            if (strcmp(paths[i], path) == 0) { already_open = true; break; }
+            if (strcmp(slots[i].path, path) == 0) { already_open = true; break; }
         if (already_open) continue;
 
         int fd = open(path, O_RDONLY | O_NONBLOCK);
@@ -866,10 +872,10 @@ static int scan_media_key_devices(struct pollfd * fds, int nfds, char paths[][64
         }
         fds[nfds].fd = fd;
         fds[nfds].events = POLLIN;
-        media_class[nfds] = media_class_from_fd(fd);
-        memcpy(paths[nfds], path, name_len + 12);
+        slots[nfds].media_class = media_class_from_fd(fd);
+        memcpy(slots[nfds].path, path, name_len + 12);
         DBG_LOG("hw_buttons: media-key device %s opened at fd_index=%d avrcp=%d\n",
-                path, nfds, media_class[nfds] == HW_BUTTONS_MEDIA_AVRCP);
+                path, nfds, slots[nfds].media_class == HW_BUTTONS_MEDIA_AVRCP);
         nfds++;
     }
     closedir(dir);
@@ -877,86 +883,40 @@ static int scan_media_key_devices(struct pollfd * fds, int nfds, char paths[][64
 }
 
 /* Drop fds[index] from the live prefix and slide the last live slot down.
- * Per-fd flags move with that slot; the vacated index is cleared so the
- * next open cannot inherit a stale knob bit or media classification. */
-static void compact_button_fd_slot(struct pollfd * fds, char paths[][64],
-                                  bool * knob, bool * knob_left_held,
-                                  bool * knob_right_held, bool * knob_sync_dropped,
-#if defined(BOARD_TEMPOTEC_V1)
-                                  bool * swap_skip,
-#endif
-                                  unsigned char * media_class, int * nfds, int index) {
-    if (knob[index] && knob_right_held[index]) cancel_knob_lock_chord();
+ * Its state moves with it; the vacated slot is cleared so the next open
+ * cannot inherit a stale knob bit or media classification. */
+static void compact_button_fd_slot(struct pollfd * fds, button_slot_t * slots, int * nfds, int index) {
+    if (slots[index].knob && slots[index].knob_right_held) cancel_knob_lock_chord();
     (*nfds)--;
     if (index != *nfds) {
         fds[index] = fds[*nfds];
-        knob[index] = knob[*nfds];
-        knob_left_held[index] = knob_left_held[*nfds];
-        knob_right_held[index] = knob_right_held[*nfds];
-        knob_sync_dropped[index] = knob_sync_dropped[*nfds];
-#if defined(BOARD_TEMPOTEC_V1)
-        swap_skip[index] = swap_skip[*nfds];
-#endif
-        media_class[index] = media_class[*nfds];
-        memcpy(paths[index], paths[*nfds], sizeof(paths[index]));
+        slots[index] = slots[*nfds];
     }
-    knob[*nfds] = false;
-    knob_left_held[*nfds] = false;
-    knob_right_held[*nfds] = false;
-    knob_sync_dropped[*nfds] = false;
-#if defined(BOARD_TEMPOTEC_V1)
-    swap_skip[*nfds] = false;
-#endif
-    media_class[*nfds] = HW_BUTTONS_MEDIA_OTHER;
-    paths[*nfds][0] = '\0';
+    slots[*nfds] = (button_slot_t) { .media_class = HW_BUTTONS_MEDIA_OTHER };
 }
 
-static void * hw_buttons_thread_func(void * arg) {
-    (void) prctl(PR_SET_NAME, "buttons");
-    (void) arg;
-
 #if defined(BOARD_TEMPOTEC_V1)
-    /* Onboard skip keys only. The inline remote keeps the kernel's labels. */
-    static const struct { const char * name; const char * label; bool knob; bool swap_skip; } BUTTON_DEVICES[] = {
-        { "md-gpio-keys", "md-gpio-keys", false, true },
-        { "jz adc keyboard", "jz adc keyboard", false, true },
-        /* Wired headphone inline remote (earpods_adc). */
-        { "earpods_adc", "earpods_adc", false, false },
-    };
+#define SWAP_ONBOARD_SKIP true /* the inline remote keeps the kernel's labels */
 #else
-    static const struct { const char * name; const char * label; bool knob; } BUTTON_DEVICES[] = {
-        { "md-gpio-keys", "md-gpio-keys", false },
-        { "jz adc keyboard", "jz adc keyboard", false },
+#define SWAP_ONBOARD_SKIP false
+#endif
+
+static int open_built_in_buttons(struct pollfd * fds, button_slot_t * slots, int * found) {
+    static const struct { const char * name; bool knob; bool swap_skip; } BUTTON_DEVICES[] = {
+        { "md-gpio-keys", false, SWAP_ONBOARD_SKIP },
+        { "jz adc keyboard", false, SWAP_ONBOARD_SKIP },
         /* Wired headphone inline remote (earpods_adc). */
-        { "earpods_adc", "earpods_adc", false },
+        { "earpods_adc", false, false },
 #if defined(BOARD_R3II_2025)
         /* Volume knob: arrow events are handled as single detent impulses. */
-        { "sa-ring-keys", "sa-ring-keys", true },
+        { "sa-ring-keys", true, false },
 #endif
     };
-#endif
-
-    /* O_NONBLOCK prevents empty read queues on one device from blocking poll
-     * and starving inputs from the other button devices. */
-    struct pollfd fds[HW_BUTTONS_MAX_FDS];
-    char paths[HW_BUTTONS_MAX_FDS][64];
-    /* Arrow keys mean volume only on the knob, never on an accessory.
-     * media_class selects AVRCP transport dispatch per fd. Named built-in
-     * nodes are BUILTIN (the in-line remote OTHER) without an ioctl. */
-    bool knob[HW_BUTTONS_MAX_FDS] = { false };
-    bool knob_left_held[HW_BUTTONS_MAX_FDS] = { false };
-    bool knob_right_held[HW_BUTTONS_MAX_FDS] = { false };
-    bool knob_sync_dropped[HW_BUTTONS_MAX_FDS] = { false };
-#if defined(BOARD_TEMPOTEC_V1)
-    bool swap_skip[HW_BUTTONS_MAX_FDS] = { false };
-#endif
-    unsigned char media_class[HW_BUTTONS_MAX_FDS] = { HW_BUTTONS_MEDIA_OTHER };
     int nfds = 0;
-    int found = 0;
     for (size_t i = 0; i < sizeof(BUTTON_DEVICES) / sizeof(BUTTON_DEVICES[0]); i++) {
         char path[64];
         if (!find_input_device_by_name(BUTTON_DEVICES[i].name, path, sizeof(path))) continue;
-        found++;
+        (*found)++;
         int fd = open(path, O_RDONLY | O_NONBLOCK);
         if (fd < 0) {
             fprintf(stderr, "hw_buttons: failed to open %s\n", path);
@@ -964,21 +924,75 @@ static void * hw_buttons_thread_func(void * arg) {
         }
         fds[nfds].fd = fd;
         fds[nfds].events = POLLIN;
-        knob[nfds] = BUTTON_DEVICES[i].knob;
-#if defined(BOARD_TEMPOTEC_V1)
-        swap_skip[nfds] = BUTTON_DEVICES[i].swap_skip;
-#endif
+        slots[nfds].knob = BUTTON_DEVICES[i].knob;
+        slots[nfds].swap_skip = BUTTON_DEVICES[i].swap_skip;
         /* The in-line remote is an accessory: it keeps acting with the screen off. */
-        media_class[nfds] = strcmp(BUTTON_DEVICES[i].name, "earpods_adc") == 0
+        slots[nfds].media_class = strcmp(BUTTON_DEVICES[i].name, "earpods_adc") == 0
                                 ? HW_BUTTONS_MEDIA_OTHER : HW_BUTTONS_MEDIA_BUILTIN;
-        snprintf(paths[nfds], sizeof(paths[nfds]), "%s", path);
-        DBG_LOG("hw_buttons: fd_index=%d -> %s (%s)\n", nfds, path, BUTTON_DEVICES[i].label);
+        snprintf(slots[nfds].path, sizeof(slots[nfds].path), "%s", path);
+        DBG_LOG("hw_buttons: fd_index=%d -> %s (%s)\n", nfds, path, BUTTON_DEVICES[i].name);
         nfds++;
     }
+    return nfds;
+}
+
+/* A gesture is in progress that the clock, not another key, will finish. */
+static bool mapped_timer_pending(void) {
+    pthread_mutex_lock(&state_mutex);
+    bool pending = false;
+    for (unsigned i = 0; i < BUTTON_MAPPING_BUTTON_COUNT; ++i) {
+        const mapped_button_state_t *state = &mapped_button_states[i];
+        if (state->held && (state->tap_waiting_for_chord ||
+            (state->hold_enabled && (!state->hold_fired || state->repeat_enabled)))) {
+            pending = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&state_mutex);
+    return pending;
+}
+
+/* Handles what one device sent. False if it was unplugged and its slot now holds another. */
+static bool read_button_slot(struct pollfd * fds, button_slot_t * slots, int * nfds, int i) {
+    /* An unplugged accessory reports an error rather than data. Its
+     * slot is closed and the last one moved down, so a cable can come
+     * and go without leaking descriptors or wedging the poll set. */
+    if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+        DBG_LOG("hw_buttons: %s went away, closing fd_index=%d\n", slots[i].path, i);
+        close(fds[i].fd);
+        compact_button_fd_slot(fds, slots, nfds, i);
+        return false;
+    }
+    if (!(fds[i].revents & POLLIN)) return true;
+
+    button_slot_t * slot = &slots[i];
+    struct input_event ev;
+    while (read(fds[i].fd, &ev, sizeof(ev)) == (ssize_t) sizeof(ev)) {
+        DBG_LOG("hw_buttons: raw event fd_index=%d type=%u code=%u value=%d\n", i, ev.type, ev.code, ev.value);
+        handle_input_event(ev.type, ev.code, ev.value, slot->knob, slot->media_class,
+#if defined(BOARD_TEMPOTEC_V1)
+                           slot->swap_skip,
+#endif
+                           &slot->knob_left_held, &slot->knob_right_held, &slot->knob_sync_dropped);
+        apply_due_mapped_holds();
+    }
+    return true;
+}
+
+static void * hw_buttons_thread_func(void * arg) {
+    (void) prctl(PR_SET_NAME, "buttons");
+    (void) arg;
+
+    /* O_NONBLOCK prevents empty read queues on one device from blocking poll
+     * and starving inputs from the other button devices. */
+    struct pollfd fds[HW_BUTTONS_MAX_FDS];
+    button_slot_t slots[HW_BUTTONS_MAX_FDS] = { 0 };
+    int found = 0;
+    int nfds = open_built_in_buttons(fds, slots, &found);
 
     /* The built-in keys are named and known; an accessory's remote is not, so
      * it is picked up by capability here and on every rescan below. */
-    nfds = scan_media_key_devices(fds, nfds, paths, media_class);
+    nfds = scan_media_key_devices(fds, slots, nfds);
 
     if (found == 0 && nfds == 0) {
         fprintf(stderr, "hw_buttons: no physical button input devices found, hardware keys disabled\n");
@@ -990,58 +1004,20 @@ static void * hw_buttons_thread_func(void * arg) {
     printf("hw_buttons: listening for physical button presses\n");
 
     while (1) {
-        pthread_mutex_lock(&state_mutex);
-        bool mapped_timer_pending = false;
-        for (unsigned i = 0; i < BUTTON_MAPPING_BUTTON_COUNT; ++i) {
-            const mapped_button_state_t *state = &mapped_button_states[i];
-            if (state->held && (state->tap_waiting_for_chord ||
-                (state->hold_enabled && (!state->hold_fired || state->repeat_enabled)))) {
-                mapped_timer_pending = true;
-                break;
-            }
-        }
-        pthread_mutex_unlock(&state_mutex);
-
         /* The timeout services active gestures and rescans for accessories
          * that may have been plugged in after startup. */
         int ret = poll(fds, (nfds_t) nfds,
-                        mapped_timer_pending
+                        mapped_timer_pending()
                             ? VOLUME_REPEAT_INTERVAL_MS : MEDIA_KEY_RESCAN_INTERVAL_MS);
         if (ret == 0) {
             apply_due_mapped_holds();
-            nfds = scan_media_key_devices(fds, nfds, paths, media_class);
+            nfds = scan_media_key_devices(fds, slots, nfds);
             continue;
         }
         if (ret < 0) continue;
 
         for (int i = 0; i < nfds; i++) {
-            /* An unplugged accessory reports an error rather than data. Its
-             * slot is closed and the last one moved down, so a cable can come
-             * and go without leaking descriptors or wedging the poll set. */
-            if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
-                DBG_LOG("hw_buttons: %s went away, closing fd_index=%d\n", paths[i], i);
-                close(fds[i].fd);
-                compact_button_fd_slot(fds, paths, knob, knob_left_held, knob_right_held,
-#if defined(BOARD_TEMPOTEC_V1)
-                                       knob_sync_dropped, swap_skip, media_class, &nfds, i);
-#else
-                                       knob_sync_dropped, media_class, &nfds, i);
-#endif
-                i--;
-                continue;
-            }
-            if (!(fds[i].revents & POLLIN)) continue;
-
-            struct input_event ev;
-            while (read(fds[i].fd, &ev, sizeof(ev)) == (ssize_t) sizeof(ev)) {
-                DBG_LOG("hw_buttons: raw event fd_index=%d type=%u code=%u value=%d\n", i, ev.type, ev.code, ev.value);
-                handle_input_event(ev.type, ev.code, ev.value, knob[i], media_class[i],
-#if defined(BOARD_TEMPOTEC_V1)
-                                   swap_skip[i],
-#endif
-                                   &knob_left_held[i], &knob_right_held[i], &knob_sync_dropped[i]);
-                apply_due_mapped_holds();
-            }
+            if (!read_button_slot(fds, slots, &nfds, i)) i--;
         }
     }
 

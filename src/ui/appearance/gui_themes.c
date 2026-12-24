@@ -519,141 +519,137 @@ static bool save_state_atomic_candidate(const char *candidate_selected,
     return true;
 }
 
+/* The state file, checked before any of it is used. */
+typedef struct {
+    char selected[GUI_THEMES_MAX_NAME];
+    bool imported;
+    gui_theme_legacy_exclusion_t exclusions[GUI_THEMES_MAX_EXCLUSIONS];
+    size_t count;
+    size_t declared_count;
+    bool has_version, has_imported, has_selected, has_count;
+} theme_state_t;
+
+static bool exclusion_known(const gui_theme_legacy_exclusion_t *exclusions, size_t count, const char *relpath) {
+    for (size_t i = 0; i < count; i++)
+        if (strcmp(exclusions[i].relpath, relpath) == 0) return true;
+    return false;
+}
+
+static bool read_exclusion(theme_state_t *state, const char *line) {
+    if (state->count >= GUI_THEMES_MAX_EXCLUSIONS) {
+        return false;
+    }
+    char relpath[GUI_THEMES_MAX_PATH];
+    unsigned long long sz = 0;
+    long long mt = 0;
+    char sha[GUI_THEMES_SHA256_HEX_LEN + 1];
+
+    if (sscanf(line, "%255[^\t]\t%llu\t%lld\t%64s", relpath, &sz, &mt, sha) != 4) {
+        return false;
+    }
+    if (relpath[0] == '/' || !is_safe_icon_source_path(relpath) || !is_valid_hex_sha256(sha)) {
+        return false;
+    }
+    if (exclusion_known(state->exclusions, state->count, relpath)) return false;
+
+    gui_theme_legacy_exclusion_t *entry = &state->exclusions[state->count++];
+    snprintf(entry->relpath, sizeof(entry->relpath), "%s", relpath);
+    entry->size = (uint64_t)sz;
+    entry->mtime = (int64_t)mt;
+    snprintf(entry->sha256, sizeof(entry->sha256), "%s", sha);
+    return true;
+}
+
+static bool read_state_line(theme_state_t *state, const char *line) {
+    if (strncmp(line, "version=", 8) == 0) {
+        if (atoi(line + 8) != 1) {
+            return false;
+        }
+        state->has_version = true;
+    } else if (strncmp(line, "selected=", 9) == 0) {
+        const char *sel = line + 9;
+        size_t sel_len = strlen(sel);
+        if (sel_len >= sizeof(state->selected) ||
+            (sel[0] != '\0' && !is_safe_relative_theme_path(sel))) {
+            return false;
+        }
+        memcpy(state->selected, sel, sel_len + 1);
+        state->has_selected = true;
+    } else if (strncmp(line, "imported_legacy=", 16) == 0) {
+        const char *val = line + 16;
+        if (strcmp(val, "0") != 0 && strcmp(val, "1") != 0) {
+            return false;
+        }
+        state->imported = (atoi(val) != 0);
+        state->has_imported = true;
+    } else if (strncmp(line, "exclusions_count=", 17) == 0) {
+        char *endptr = NULL;
+        errno = 0;
+        unsigned long cnt = strtoul(line + 17, &endptr, 10);
+        if (errno != 0 || endptr == line + 17 || *endptr != '\0' || cnt > GUI_THEMES_MAX_EXCLUSIONS) {
+            return false;
+        }
+        state->declared_count = (size_t)cnt;
+        state->has_count = true;
+    } else if (strncmp(line, "exclusion\t", 10) == 0) {
+        return read_exclusion(state, line + 10);
+    } else {
+        /* Unexpected entry */
+        return false;
+    }
+    return true;
+}
+
+static bool read_state_file(FILE *f, theme_state_t *state) {
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        if (len == 0) continue;
+        /* Line without newline that doesn't reach EOF is truncated */
+        if (line[len - 1] != '\n' && !feof(f)) return false;
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) {
+            line[--len] = '\0';
+        }
+        if (line[0] == '#' || line[0] == '\0') continue;
+        if (!read_state_line(state, line)) return false;
+    }
+    return !ferror(f) && state->has_version && state->has_imported && state->has_selected && state->has_count &&
+           state->count == state->declared_count;
+}
+
 static bool load_state(void) {
     char state_path[GUI_THEMES_MAX_PATH];
     if (!get_state_file_path(state_path, sizeof(state_path))) return false;
 
     FILE *f = fopen(state_path, "r");
     if (!f) return false;
-
-    char line[512];
-    char staged_selected[GUI_THEMES_MAX_NAME] = "";
-    bool staged_imported = false;
-    gui_theme_legacy_exclusion_t staged_exclusions[GUI_THEMES_MAX_EXCLUSIONS];
-    size_t staged_count = 0;
-
-    int version = 0;
-    size_t declared_exclusions_count = 0;
-    bool has_version = false, has_imported = false, has_selected = false, has_count = false;
-
-    while (fgets(line, sizeof(line), f)) {
-        size_t len = strlen(line);
-        if (len == 0) continue;
-        /* Line without newline that doesn't reach EOF is truncated */
-        if (line[len - 1] != '\n' && !feof(f)) {
-            fclose(f);
-            return false;
-        }
-        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) {
-            line[--len] = '\0';
-        }
-        if (line[0] == '#' || line[0] == '\0') continue;
-
-        if (strncmp(line, "version=", 8) == 0) {
-            version = atoi(line + 8);
-            if (version != 1) {
-                fclose(f);
-                return false;
-            }
-            has_version = true;
-        } else if (strncmp(line, "selected=", 9) == 0) {
-            const char *sel = line + 9;
-            size_t sel_len = strlen(sel);
-            if (sel_len >= sizeof(staged_selected) ||
-                (sel[0] != '\0' && !is_safe_relative_theme_path(sel))) {
-                fclose(f);
-                return false;
-            }
-            memcpy(staged_selected, sel, sel_len + 1);
-            has_selected = true;
-        } else if (strncmp(line, "imported_legacy=", 16) == 0) {
-            const char *val = line + 16;
-            if (strcmp(val, "0") != 0 && strcmp(val, "1") != 0) {
-                fclose(f);
-                return false;
-            }
-            staged_imported = (atoi(val) != 0);
-            has_imported = true;
-        } else if (strncmp(line, "exclusions_count=", 17) == 0) {
-            char *endptr = NULL;
-            errno = 0;
-            unsigned long cnt = strtoul(line + 17, &endptr, 10);
-            if (errno != 0 || endptr == line + 17 || *endptr != '\0' || cnt > GUI_THEMES_MAX_EXCLUSIONS) {
-                fclose(f);
-                return false;
-            }
-            declared_exclusions_count = (size_t)cnt;
-            has_count = true;
-        } else if (strncmp(line, "exclusion\t", 10) == 0) {
-            if (staged_count >= GUI_THEMES_MAX_EXCLUSIONS) {
-                fclose(f);
-                return false;
-            }
-            char relpath[GUI_THEMES_MAX_PATH];
-            unsigned long long sz = 0;
-            long long mt = 0;
-            char sha[GUI_THEMES_SHA256_HEX_LEN + 1];
-
-            if (sscanf(line + 10, "%255[^\t]\t%llu\t%lld\t%64s", relpath, &sz, &mt, sha) != 4) {
-                fclose(f);
-                return false;
-            }
-            if (relpath[0] == '/' || !is_safe_icon_source_path(relpath) || !is_valid_hex_sha256(sha)) {
-                fclose(f);
-                return false;
-            }
-            /* Duplicate check */
-            for (size_t i = 0; i < staged_count; i++) {
-                if (strcmp(staged_exclusions[i].relpath, relpath) == 0) {
-                    fclose(f);
-                    return false;
-                }
-            }
-
-            snprintf(staged_exclusions[staged_count].relpath, sizeof(staged_exclusions[staged_count].relpath), "%s", relpath);
-            staged_exclusions[staged_count].size = (uint64_t)sz;
-            staged_exclusions[staged_count].mtime = (int64_t)mt;
-            snprintf(staged_exclusions[staged_count].sha256, sizeof(staged_exclusions[staged_count].sha256), "%s", sha);
-            staged_count++;
-        } else {
-            /* Unexpected entry */
-            fclose(f);
-            return false;
-        }
-    }
-
-    if (ferror(f)) {
-        fclose(f);
-        return false;
-    }
+    theme_state_t staged = { 0 };
+    bool ok = read_state_file(f, &staged);
     fclose(f);
-
-    if (!has_version || !has_imported || !has_selected || !has_count || staged_count != declared_exclusions_count) {
-        return false;
-    }
+    if (!ok) return false;
 
     /* Valid state confirmed: now prune stale exclusions without rejecting the state */
     gui_theme_legacy_exclusion_t valid_exclusions[GUI_THEMES_MAX_EXCLUSIONS];
     size_t valid_count = 0;
-    for (size_t i = 0; i < staged_count; i++) {
+    for (size_t i = 0; i < staged.count; i++) {
         char override_path[GUI_THEMES_MAX_PATH];
         if (!copy_path2(override_path, sizeof(override_path), s_override_root,
-                        staged_exclusions[i].relpath, false)) {
+                        staged.exclusions[i].relpath, false)) {
             continue;
         }
 
         char actual_sha[GUI_THEMES_SHA256_HEX_LEN + 1];
         uint64_t actual_size = 0;
         if (compute_file_sha256(override_path, actual_sha, &actual_size) &&
-            actual_size == staged_exclusions[i].size &&
-            strcmp(actual_sha, staged_exclusions[i].sha256) == 0) {
-            valid_exclusions[valid_count++] = staged_exclusions[i];
+            actual_size == staged.exclusions[i].size &&
+            strcmp(actual_sha, staged.exclusions[i].sha256) == 0) {
+            valid_exclusions[valid_count++] = staged.exclusions[i];
         }
     }
 
     /* Commit staged candidate to globals */
-    snprintf(s_selected_filename, sizeof(s_selected_filename), "%s", staged_selected);
-    s_has_imported_legacy = staged_imported;
+    snprintf(s_selected_filename, sizeof(s_selected_filename), "%s", staged.selected);
+    s_has_imported_legacy = staged.imported;
     memcpy(s_exclusions, valid_exclusions, valid_count * sizeof(gui_theme_legacy_exclusion_t));
     s_exclusion_count = valid_count;
     s_state_loaded = true;
@@ -697,6 +693,62 @@ static bool resolve_theme_icon(const theme_file_t *theme, const char *relpath,
     return false;
 }
 
+static void read_first_line(const char *path, char *out, size_t out_size) {
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    if (fgets(out, (int)out_size, f)) {
+        size_t len = strlen(out);
+        while (len > 0 && (out[len - 1] == '\r' || out[len - 1] == '\n')) {
+            out[--len] = '\0';
+        }
+    }
+    fclose(f);
+}
+
+/* Whether an icon override is one the old Themes plugin copied there: the same as a stock icon or as the theme's. */
+static bool is_legacy_override(const char *override_file, const char *rel, const theme_file_t *legacy_theme,
+                               bool check_stock) {
+    char candidate[GUI_THEMES_MAX_PATH];
+    if (check_stock) {
+        if (copy_path2(candidate, sizeof(candidate), s_theme2_root, rel, false) &&
+            files_are_identical(override_file, candidate)) return true;
+        if (copy_path2(candidate, sizeof(candidate), s_theme1_root, rel, false) &&
+            files_are_identical(override_file, candidate)) return true;
+    }
+    return legacy_theme && resolve_theme_icon(legacy_theme, rel, candidate, sizeof(candidate)) &&
+           files_are_identical(override_file, candidate);
+}
+
+static void exclude_legacy_override(const char *rel, const theme_file_t *legacy_theme, bool check_stock,
+                                    gui_theme_legacy_exclusion_t *exclusions, size_t *count) {
+    char override_file[GUI_THEMES_MAX_PATH];
+    if (!copy_path2(override_file, sizeof(override_file), s_override_root, rel, false)) return;
+    struct stat st;
+    if (stat(override_file, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    if (!is_legacy_override(override_file, rel, legacy_theme, check_stock)) return;
+    if (exclusion_known(exclusions, *count, rel)) return;
+
+    char sha[GUI_THEMES_SHA256_HEX_LEN + 1];
+    uint64_t fsize = 0;
+    if (!compute_file_sha256(override_file, sha, &fsize)) return;
+    gui_theme_legacy_exclusion_t *entry = &exclusions[(*count)++];
+    snprintf(entry->relpath, sizeof(entry->relpath), "%s", rel);
+    entry->size = fsize;
+    entry->mtime = (int64_t)st.st_mtime;
+    snprintf(entry->sha256, sizeof(entry->sha256), "%s", sha);
+}
+
+static void collect_legacy_overrides(const theme_file_t *legacy_theme, gui_theme_legacy_exclusion_t *exclusions,
+                                     size_t *count) {
+    size_t inventory_count = sizeof(s_legacy_asset_inventory) / sizeof(s_legacy_asset_inventory[0]);
+    for (size_t i = 0; i < inventory_count && *count < GUI_THEMES_MAX_EXCLUSIONS; i++)
+        exclude_legacy_override(s_legacy_asset_inventory[i], legacy_theme, true, exclusions, count);
+    if (!legacy_theme) return;
+    /* Icons the theme names itself, outside the inventory. */
+    for (size_t i = 0; i < legacy_theme->icon_override_count && *count < GUI_THEMES_MAX_EXCLUSIONS; i++)
+        exclude_legacy_override(legacy_theme->icon_overrides[i].relpath, legacy_theme, false, exclusions, count);
+}
+
 static void perform_legacy_migration_if_needed(void) {
     if (s_has_imported_legacy) return;
 #ifndef HOST_BUILD
@@ -729,18 +781,7 @@ static void perform_legacy_migration_if_needed(void) {
     }
 
     char imported_theme[GUI_THEMES_MAX_NAME] = "";
-    if (has_legacy_state) {
-        FILE *f = fopen(legacy_path, "r");
-        if (f) {
-            if (fgets(imported_theme, sizeof(imported_theme), f)) {
-                size_t len = strlen(imported_theme);
-                while (len > 0 && (imported_theme[len - 1] == '\r' || imported_theme[len - 1] == '\n')) {
-                    imported_theme[--len] = '\0';
-                }
-            }
-            fclose(f);
-        }
-    }
+    if (has_legacy_state) read_first_line(legacy_path, imported_theme, sizeof(imported_theme));
 
     char candidate_selected[GUI_THEMES_MAX_NAME];
     snprintf(candidate_selected, sizeof(candidate_selected), "%s", s_selected_filename);
@@ -763,95 +804,7 @@ static void perform_legacy_migration_if_needed(void) {
         }
     }
 
-    /* Check fixed inventory */
-    size_t inventory_count = sizeof(s_legacy_asset_inventory) / sizeof(s_legacy_asset_inventory[0]);
-    for (size_t i = 0; i < inventory_count && candidate_count < GUI_THEMES_MAX_EXCLUSIONS; i++) {
-        const char *rel = s_legacy_asset_inventory[i];
-        char override_file[GUI_THEMES_MAX_PATH];
-        if (!copy_path2(override_file, sizeof(override_file), s_override_root, rel, false)) continue;
-
-        struct stat st;
-        if (stat(override_file, &st) != 0 || !S_ISREG(st.st_mode)) {
-            continue;
-        }
-
-        /* Check stock theme2 and stock theme1 */
-        char stock_theme2[GUI_THEMES_MAX_PATH], stock_theme1[GUI_THEMES_MAX_PATH];
-        bool matches_legacy = false;
-        if (copy_path2(stock_theme2, sizeof(stock_theme2), s_theme2_root, rel, false))
-            matches_legacy = files_are_identical(override_file, stock_theme2);
-        if (!matches_legacy &&
-            copy_path2(stock_theme1, sizeof(stock_theme1), s_theme1_root, rel, false))
-            matches_legacy = files_are_identical(override_file, stock_theme1);
-
-        /* Check expected legacy theme source via theme resolver */
-        if (!matches_legacy && has_legacy_theme) {
-            char expected[GUI_THEMES_MAX_PATH];
-            if (resolve_theme_icon(&legacy_theme, rel, expected, sizeof(expected))) {
-                if (files_are_identical(override_file, expected)) {
-                    matches_legacy = true;
-                }
-            }
-        }
-
-        if (matches_legacy) {
-            /* De-duplicate against candidate_exclusions */
-            bool already_exists = false;
-            for (size_t k = 0; k < candidate_count; k++) {
-                if (strcmp(candidate_exclusions[k].relpath, rel) == 0) {
-                    already_exists = true;
-                    break;
-                }
-            }
-            if (!already_exists) {
-                char sha[GUI_THEMES_SHA256_HEX_LEN + 1];
-                uint64_t fsize = 0;
-                if (compute_file_sha256(override_file, sha, &fsize)) {
-                    snprintf(candidate_exclusions[candidate_count].relpath, sizeof(candidate_exclusions[candidate_count].relpath), "%s", rel);
-                    candidate_exclusions[candidate_count].size = fsize;
-                    candidate_exclusions[candidate_count].mtime = (int64_t)st.st_mtime;
-                    snprintf(candidate_exclusions[candidate_count].sha256, sizeof(candidate_exclusions[candidate_count].sha256), "%s", sha);
-                    candidate_count++;
-                }
-            }
-        }
-    }
-
-    /* Also check any extra explicit icon override paths from legacy theme outside inventory */
-    if (has_legacy_theme) {
-        for (size_t i = 0; i < legacy_theme.icon_override_count && candidate_count < GUI_THEMES_MAX_EXCLUSIONS; i++) {
-            const char *rel = legacy_theme.icon_overrides[i].relpath;
-            char override_file[GUI_THEMES_MAX_PATH];
-            if (!copy_path2(override_file, sizeof(override_file), s_override_root, rel, false)) continue;
-
-            struct stat st;
-            if (stat(override_file, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-
-            char expected[GUI_THEMES_MAX_PATH];
-            if (resolve_theme_icon(&legacy_theme, rel, expected, sizeof(expected))) {
-                if (files_are_identical(override_file, expected)) {
-                    bool already_exists = false;
-                    for (size_t k = 0; k < candidate_count; k++) {
-                        if (strcmp(candidate_exclusions[k].relpath, rel) == 0) {
-                            already_exists = true;
-                            break;
-                        }
-                    }
-                    if (!already_exists) {
-                        char sha[GUI_THEMES_SHA256_HEX_LEN + 1];
-                        uint64_t fsize = 0;
-                        if (compute_file_sha256(override_file, sha, &fsize)) {
-                            snprintf(candidate_exclusions[candidate_count].relpath, sizeof(candidate_exclusions[candidate_count].relpath), "%s", rel);
-                            candidate_exclusions[candidate_count].size = fsize;
-                            candidate_exclusions[candidate_count].mtime = (int64_t)st.st_mtime;
-                            snprintf(candidate_exclusions[candidate_count].sha256, sizeof(candidate_exclusions[candidate_count].sha256), "%s", sha);
-                            candidate_count++;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    collect_legacy_overrides(has_legacy_theme ? &legacy_theme : NULL, candidate_exclusions, &candidate_count);
 
     if (save_state_atomic_candidate(candidate_selected, true, candidate_exclusions, candidate_count)) {
         snprintf(s_selected_filename, sizeof(s_selected_filename), "%s", candidate_selected);
@@ -1144,6 +1097,103 @@ bool gui_themes_resolve_icon_layer(const char *relpath, char *out_path, size_t o
  * Native Theme Apply (Boot & Full Reload)
  * -------------------------------------------------------------------------- */
 
+/* The theme's values win; what it leaves out stays. */
+static void merge_tile_override(home_tile_override_t *target_ov, const home_tile_override_t *src_ov) {
+    if (src_ov->has_bg_color) {
+        target_ov->has_bg_color = true;
+        target_ov->bg_color = src_ov->bg_color;
+    }
+    if (src_ov->has_text_color) {
+        target_ov->has_text_color = true;
+        target_ov->text_color = src_ov->text_color;
+    }
+    if (src_ov->has_radius) {
+        target_ov->has_radius = true;
+        target_ov->radius = src_ov->radius;
+    }
+    if (src_ov->height != 0) {
+        target_ov->height = src_ov->height;
+    }
+    if (src_ov->width != 0) {
+        target_ov->width = src_ov->width;
+    }
+    if (src_ov->align[0] != '\0') {
+        snprintf(target_ov->align, sizeof(target_ov->align), "%s", src_ov->align);
+    }
+    if (src_ov->has_accessory) {
+        target_ov->has_accessory = true;
+        target_ov->accessory = src_ov->accessory;
+    }
+    if (src_ov->text_size[0] != '\0') {
+        snprintf(target_ov->text_size, sizeof(target_ov->text_size), "%s", src_ov->text_size);
+    }
+    if (src_ov->has_icon) {
+        target_ov->has_icon = true;
+        target_ov->icon = src_ov->icon;
+    }
+}
+
+/* Puts the theme's Home over the current one. False if the two cannot go together. */
+static bool blend_home_layout(home_layout_config_t *blended, const theme_file_t *tf) {
+    blended->configured = true;
+
+    if (tf->has_home_mode) {
+        blended->list_mode = tf->home.list_mode;
+    }
+    if (tf->has_home_tile_gap) {
+        blended->tile_gap = tf->home.tile_gap;
+    }
+    if (tf->has_home_row_gap) {
+        blended->row_gap = tf->home.row_gap;
+    }
+    if (tf->has_home_order) {
+        blended->order_count = tf->home.order_count;
+        for (int i = 0; i < tf->home.order_count; i++) {
+            snprintf(blended->order[i], sizeof(blended->order[i]), "%s", tf->home.order[i]);
+        }
+    }
+
+    /* Check tile mode order constraint */
+    if (!blended->list_mode && blended->order_count > 6) {
+        /* Incompatible blend produces tilemode order > 6: reject theme apply safely */
+        return false;
+    }
+
+    /* Merge per-tile overrides individually */
+    for (int i = 0; i < tf->home.tile_count; i++) {
+        const char *key = tf->home.tiles[i].key;
+        const home_tile_override_t *src_ov = &tf->home.tiles[i].override;
+
+        int existing_idx = -1;
+        for (int j = 0; j < blended->tile_count; j++) {
+            if (strcmp(blended->tiles[j].key, key) == 0) {
+                existing_idx = j;
+                break;
+            }
+        }
+
+        home_tile_override_t *target_ov = NULL;
+        if (existing_idx >= 0) {
+            target_ov = &blended->tiles[existing_idx].override;
+        } else if (blended->tile_count < HOME_LAYOUT_MAX_TILES) {
+            snprintf(blended->tiles[blended->tile_count].key, sizeof(blended->tiles[blended->tile_count].key), "%s", key);
+            target_ov = &blended->tiles[blended->tile_count].override;
+            blended->tile_count++;
+        }
+
+        if (target_ov) {
+            merge_tile_override(target_ov, src_ov);
+        }
+    }
+
+    /* Preserve HomeBackground image if theme omits it */
+    if (tf->home.has_background_image) {
+        blended->has_background_image = true;
+        snprintf(blended->background_image, sizeof(blended->background_image), "%s", tf->home.background_image);
+    }
+    return true;
+}
+
 void gui_themes_apply_active(void) {
     assets_invalidate_path_cache();
     refresh_canonical_roots();
@@ -1169,93 +1219,9 @@ void gui_themes_apply_active(void) {
     /* Home Layout Overlay & Blending */
     home_layout_config_t blended = home_layout_config;
     if (tf.has_home) {
-        blended.configured = true;
-
-        if (tf.has_home_mode) {
-            blended.list_mode = tf.home.list_mode;
-        }
-        if (tf.has_home_tile_gap) {
-            blended.tile_gap = tf.home.tile_gap;
-        }
-        if (tf.has_home_row_gap) {
-            blended.row_gap = tf.home.row_gap;
-        }
-        if (tf.has_home_order) {
-            blended.order_count = tf.home.order_count;
-            for (int i = 0; i < tf.home.order_count; i++) {
-                snprintf(blended.order[i], sizeof(blended.order[i]), "%s", tf.home.order[i]);
-            }
-        }
-
-        /* Check tile mode order constraint */
-        if (!blended.list_mode && blended.order_count > 6) {
-            /* Incompatible blend produces tilemode order > 6: reject theme apply safely */
+        if (!blend_home_layout(&blended, &tf)) {
             s_active_parsed = false;
             return;
-        }
-
-        /* Merge per-tile overrides individually */
-        for (int i = 0; i < tf.home.tile_count; i++) {
-            const char *key = tf.home.tiles[i].key;
-            const home_tile_override_t *src_ov = &tf.home.tiles[i].override;
-
-            int existing_idx = -1;
-            for (int j = 0; j < blended.tile_count; j++) {
-                if (strcmp(blended.tiles[j].key, key) == 0) {
-                    existing_idx = j;
-                    break;
-                }
-            }
-
-            home_tile_override_t *target_ov = NULL;
-            if (existing_idx >= 0) {
-                target_ov = &blended.tiles[existing_idx].override;
-            } else if (blended.tile_count < HOME_LAYOUT_MAX_TILES) {
-                snprintf(blended.tiles[blended.tile_count].key, sizeof(blended.tiles[blended.tile_count].key), "%s", key);
-                target_ov = &blended.tiles[blended.tile_count].override;
-                blended.tile_count++;
-            }
-
-            if (target_ov) {
-                if (src_ov->has_bg_color) {
-                    target_ov->has_bg_color = true;
-                    target_ov->bg_color = src_ov->bg_color;
-                }
-                if (src_ov->has_text_color) {
-                    target_ov->has_text_color = true;
-                    target_ov->text_color = src_ov->text_color;
-                }
-                if (src_ov->has_radius) {
-                    target_ov->has_radius = true;
-                    target_ov->radius = src_ov->radius;
-                }
-                if (src_ov->height != 0) {
-                    target_ov->height = src_ov->height;
-                }
-                if (src_ov->width != 0) {
-                    target_ov->width = src_ov->width;
-                }
-                if (src_ov->align[0] != '\0') {
-                    snprintf(target_ov->align, sizeof(target_ov->align), "%s", src_ov->align);
-                }
-                if (src_ov->has_accessory) {
-                    target_ov->has_accessory = true;
-                    target_ov->accessory = src_ov->accessory;
-                }
-                if (src_ov->text_size[0] != '\0') {
-                    snprintf(target_ov->text_size, sizeof(target_ov->text_size), "%s", src_ov->text_size);
-                }
-                if (src_ov->has_icon) {
-                    target_ov->has_icon = true;
-                    target_ov->icon = src_ov->icon;
-                }
-            }
-        }
-
-        /* Preserve HomeBackground image if theme omits it */
-        if (tf.home.has_background_image) {
-            blended.has_background_image = true;
-            snprintf(blended.background_image, sizeof(blended.background_image), "%s", tf.home.background_image);
         }
     }
 

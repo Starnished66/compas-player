@@ -1,5 +1,6 @@
 #define _FILE_OFFSET_BITS 64
 #include "metadata.h"
+#include "../../../core/math/byte_order.h"
 #include "metadata_parser_internal.h"
 #include "../../../core/text/utf8_util.h"
 #include "../../artwork/support/library_endian.h"
@@ -21,13 +22,6 @@ static bool chunk_seek_next(FILE * f, off_t chunk_start, off_t data_start, uint6
     return safe_file_advance(data_start, size, (off_t) (size & 1), &next) && next > chunk_start &&
            fseeko(f, next, SEEK_SET) == 0;
 }
-
-static uint64_t read_u64le(const uint8_t * b) {
-    uint64_t v = 0;
-    for (int i = 7; i >= 0; i--) v = (v << 8) | b[i];
-    return v;
-}
-
 
 /* True for a FORM AIFF/AIFC header, or a RIFF/RF64 WAVE one when aiff is
  * false. Sets *rf64 for RF64, whose chunks match RIFF but whose "data" size
@@ -61,7 +55,7 @@ static void read_iff_id3(const char * path, track_metadata_t * out, bool include
 
         char chunk_id[5] = { 0 };
         memcpy(chunk_id, chunk_header, 4);
-        uint64_t chunk_size = aiff ? read_be32(chunk_header + 4, false) : library_read_u32le(chunk_header + 4);
+        uint64_t chunk_size = aiff ? read_be32(chunk_header + 4, false) : load_le32(chunk_header + 4);
         off_t chunk_data_start = ftello(f);
 
         if (aiff ? strcmp(chunk_id, "ID3 ") == 0 : strcasecmp(chunk_id, "id3 ") == 0) {
@@ -70,7 +64,7 @@ static void read_iff_id3(const char * path, track_metadata_t * out, bool include
         }
         if (rf64 && strcmp(chunk_id, "ds64") == 0) {
             uint8_t ds64[16]; /* riff size, data size */
-            if (fread(ds64, 1, sizeof(ds64), f) == sizeof(ds64)) rf64_data_size = read_u64le(ds64 + 8);
+            if (fread(ds64, 1, sizeof(ds64), f) == sizeof(ds64)) rf64_data_size = load_le64(ds64 + 8);
         } else if (rf64 && chunk_size == 0xFFFFFFFFu && strcmp(chunk_id, "data") == 0) {
             chunk_size = rf64_data_size;
         }
@@ -97,7 +91,7 @@ void read_dsf_metadata(const char * path, track_metadata_t * out, bool include_b
         return;
     }
 
-    uint64_t metadata_pointer = read_u64le(&dsd_chunk[20]);
+    uint64_t metadata_pointer = load_le64(&dsd_chunk[20]);
     if (metadata_pointer != 0 && fseeko(f, (off_t) metadata_pointer, SEEK_SET) == 0) {
         read_id3v2(f, out, include_blobs);
     }
@@ -150,8 +144,8 @@ static bool ape_locate_trailing(FILE * f, uint32_t * item_count) {
         memcmp(footer, "APETAGEX", 8) != 0)
         return false;
 
-    uint32_t tag_size = library_read_u32le(&footer[12]);
-    *item_count = library_read_u32le(&footer[16]);
+    uint32_t tag_size = load_le32(&footer[12]);
+    *item_count = load_le32(&footer[16]);
     if (tag_size < 32 || (off_t) tag_size > effective_end) return false;
 
     off_t items_start = effective_end - (off_t) tag_size;
@@ -163,9 +157,9 @@ static bool ape_locate_trailing(FILE * f, uint32_t * item_count) {
 static bool ape_locate_leading(FILE * f, uint32_t * item_count) {
     uint8_t header[32];
     if (fseeko(f, 0, SEEK_SET) != 0 || fread(header, 1, sizeof(header), f) != sizeof(header) ||
-        memcmp(header, "APETAGEX", 8) != 0 || !(library_read_u32le(&header[20]) & (1u << 29)))
+        memcmp(header, "APETAGEX", 8) != 0 || !(load_le32(&header[20]) & (1u << 29)))
         return false;
-    *item_count = library_read_u32le(&header[16]);
+    *item_count = load_le32(&header[16]);
     return true;
 }
 
@@ -204,8 +198,8 @@ static void ape_walk_items(const char * path, bool binary, metadata_text_item_fn
     for (uint32_t i = 0; i < item_count; i++) {
         uint8_t item_header[8];
         if (fread(item_header, 1, sizeof(item_header), f) != sizeof(item_header)) break;
-        uint32_t value_length = library_read_u32le(&item_header[0]);
-        uint32_t kind = library_read_u32le(&item_header[4]) & 0x6; /* 0 = UTF-8 text, 2 = binary */
+        uint32_t value_length = load_le32(&item_header[0]);
+        uint32_t kind = load_le32(&item_header[4]) & 0x6; /* 0 = UTF-8 text, 2 = binary */
 
         char key[64];
         size_t key_len;
@@ -258,7 +252,7 @@ static bool dff_read_chunk_header(FILE * f, char id_out[5], uint64_t * size_out)
     if (fread(header, 1, sizeof(header), f) != sizeof(header)) return false;
     memcpy(id_out, header, 4);
     id_out[4] = '\0';
-    *size_out = read_u64be(header + 4); /* DSDIFF chunk sizes are big-endian */
+    *size_out = load_be64(header + 4); /* DSDIFF chunk sizes are big-endian */
     return true;
 }
 
@@ -401,8 +395,8 @@ static bool asf_read(FILE * f, off_t end, void * buf, size_t n) {
 static void asf_read_content_description(FILE * f, off_t data_start, off_t end, track_metadata_t * out) {
     uint8_t lens[10]; /* 5 x u16LE lengths: title, author, copyright, description, rating */
     if (!asf_read(f, end, lens, sizeof(lens))) return;
-    uint16_t title_len = library_read_u16le(&lens[0]);
-    uint16_t author_len = library_read_u16le(&lens[2]);
+    uint16_t title_len = load_le16(&lens[0]);
+    uint16_t author_len = load_le16(&lens[2]);
     if (title_len > 0 && asf_fits(f, end, title_len)) {
         decode_asf_utf16le(f, title_len, out->title, sizeof(out->title));
         out->has_title = out->title[0] != '\0';
@@ -435,7 +429,7 @@ static void asf_store_picture(asf_ctx_t * c, const uint8_t * v, size_t n) {
     if (n < 5) return;
     const uint8_t * p = asf_skip_utf16z(v + 5, v + n);
     p = p ? asf_skip_utf16z(p, v + n) : NULL;
-    uint32_t size = library_read_u32le(v + 1);
+    uint32_t size = load_le32(v + 1);
     if (!p || size > (size_t) (v + n - p)) return;
     store_picture_preferring_front(c->out, p, size, v[0] == 3);
 }
@@ -457,19 +451,19 @@ static bool asf_read_picture_value(FILE * f, asf_ctx_t * c, const char * name, u
 static void asf_read_ext_content_description(FILE * f, asf_ctx_t * c, off_t end) {
     uint8_t count_field[2];
     if (!asf_read(f, end, count_field, sizeof(count_field))) return;
-    uint16_t desc_count = library_read_u16le(count_field);
+    uint16_t desc_count = load_le16(count_field);
     for (uint16_t d = 0; d < desc_count; d++) {
         uint8_t name_len_buf[2];
         if (!asf_read(f, end, name_len_buf, 2)) break;
-        uint16_t name_len = library_read_u16le(name_len_buf);
+        uint16_t name_len = load_le16(name_len_buf);
         if (!asf_fits(f, end, name_len)) break;
         char name[64];
         decode_asf_utf16le(f, name_len, name, sizeof(name));
 
         uint8_t type_len_buf[4];
         if (!asf_read(f, end, type_len_buf, 4)) break;
-        uint16_t value_type = library_read_u16le(&type_len_buf[0]);
-        uint16_t value_len = library_read_u16le(&type_len_buf[2]);
+        uint16_t value_type = load_le16(&type_len_buf[0]);
+        uint16_t value_len = load_le16(&type_len_buf[2]);
         if (!asf_fits(f, end, value_len)) break;
 
         if (asf_read_picture_value(f, c, name, value_type, value_len)) continue;
@@ -488,17 +482,17 @@ static void asf_read_ext_content_description(FILE * f, asf_ctx_t * c, off_t end)
 static void asf_read_metadata_records(FILE * f, asf_ctx_t * c, off_t end) {
     uint8_t count_field[2];
     if (!c->want_picture || !asf_read(f, end, count_field, sizeof(count_field))) return;
-    uint16_t count = library_read_u16le(count_field);
+    uint16_t count = load_le16(count_field);
     for (uint16_t i = 0; i < count; i++) {
         uint8_t rec[12];
         if (!asf_read(f, end, rec, sizeof(rec))) break;
-        uint16_t name_len = library_read_u16le(&rec[4]);
+        uint16_t name_len = load_le16(&rec[4]);
         if (!asf_fits(f, end, name_len)) break;
         char name[64];
         decode_asf_utf16le(f, name_len, name, sizeof(name));
-        uint32_t len = library_read_u32le(&rec[8]);
+        uint32_t len = load_le32(&rec[8]);
         if (!asf_fits(f, end, len)) break;
-        if (asf_read_picture_value(f, c, name, library_read_u16le(&rec[6]), len)) continue;
+        if (asf_read_picture_value(f, c, name, load_le16(&rec[6]), len)) continue;
         if (fseeko(f, (off_t) len, SEEK_CUR) != 0) break;
     }
 }
@@ -512,7 +506,7 @@ static void asf_walk_objects(FILE * f, asf_ctx_t * c, off_t pos, off_t limit, ui
         uint8_t guid[16];
         uint8_t size_buf[8];
         if (fseeko(f, pos, SEEK_SET) != 0 || fread(guid, 1, 16, f) != 16 || fread(size_buf, 1, 8, f) != 8) break;
-        uint64_t size = read_u64le(size_buf);
+        uint64_t size = load_le64(size_buf);
         off_t data_start = ftello(f);
         off_t next;
         if (size < 24 || !safe_file_advance(data_start, size - 24, 0, &next) || next > limit) break;
@@ -532,7 +526,7 @@ static void asf_on_extension_object(FILE * f, asf_ctx_t * c, const uint8_t * gui
 static void asf_read_header_extension(FILE * f, asf_ctx_t * c, off_t data_start, off_t end) {
     uint8_t head[22];
     if (!c->want_picture || fseeko(f, data_start, SEEK_SET) != 0 || !asf_read(f, end, head, sizeof(head))) return;
-    off_t limit = data_start + (off_t) sizeof(head) + (off_t) library_read_u32le(&head[18]);
+    off_t limit = data_start + (off_t) sizeof(head) + (off_t) load_le32(&head[18]);
     asf_walk_objects(f, c, data_start + (off_t) sizeof(head), limit < end ? limit : end, UINT32_MAX, asf_on_extension_object);
 }
 
@@ -553,9 +547,9 @@ void read_wma_metadata(const char * path, track_metadata_t * out, bool include_b
     uint8_t top[30]; /* GUID, u64LE size, num_objects u32LE, 2 reserved bytes */
     if (fread(top, 1, sizeof(top), f) == sizeof(top) && memcmp(top, GUID_ASF_HEADER, 16) == 0) {
         asf_ctx_t ctx = { out, wants_picture(include_blobs) };
-        uint64_t header_size = read_u64le(&top[16]);
+        uint64_t header_size = load_le64(&top[16]);
         off_t limit = header_size > INT64_MAX ? INT64_MAX : (off_t) header_size;
-        asf_walk_objects(f, &ctx, (off_t) sizeof(top), limit, library_read_u32le(&top[24]), asf_on_object);
+        asf_walk_objects(f, &ctx, (off_t) sizeof(top), limit, load_le32(&top[24]), asf_on_object);
     }
 
     fclose(f);
@@ -594,7 +588,7 @@ static void wav_read_info(FILE * f, uint64_t size, track_metadata_t * info) {
         off_t start = ftello(f);
         uint8_t header[8];
         if (fread(header, 1, sizeof(header), f) != sizeof(header)) break;
-        uint32_t len = library_read_u32le(header + 4);
+        uint32_t len = load_le32(header + 4);
         off_t data = ftello(f);
         if ((uint64_t) (end - data) < len) break;
         bool wanted = memcmp(header, "INAM", 4) == 0 || memcmp(header, "IART", 4) == 0 ||
@@ -631,7 +625,7 @@ void read_wav_all(const char * path, track_metadata_t * out, bool include_blobs)
         off_t start = ftello(f);
         uint8_t chunk[8];
         if (fread(chunk, 1, sizeof(chunk), f) != sizeof(chunk)) break;
-        uint64_t size = library_read_u32le(chunk + 4);
+        uint64_t size = load_le32(chunk + 4);
         off_t data = ftello(f);
         if (strncasecmp((const char *) chunk, "LIST", 4) == 0) {
             wav_read_info(f, size, &info);
@@ -640,7 +634,7 @@ void read_wav_all(const char * path, track_metadata_t * out, bool include_blobs)
             read_id3 = true;
         } else if (rf64 && memcmp(chunk, "ds64", 4) == 0 && size >= 16) {
             uint8_t ds64[16];
-            if (fread(ds64, 1, sizeof(ds64), f) == sizeof(ds64)) rf64_data_size = read_u64le(ds64 + 8);
+            if (fread(ds64, 1, sizeof(ds64), f) == sizeof(ds64)) rf64_data_size = load_le64(ds64 + 8);
         } else if (rf64 && size == 0xFFFFFFFFu && memcmp(chunk, "data", 4) == 0) {
             size = rf64_data_size;
         }

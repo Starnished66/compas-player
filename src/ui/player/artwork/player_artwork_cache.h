@@ -51,7 +51,6 @@ void player_cover_raster_set_card(int card_w, int card_h);
 
 typedef bool (*player_artwork_cache_stale_policy_fn)(unsigned int generation);
 bool cover_file_id_same(const cover_file_id_t * a, const cover_file_id_t * b);
-size_t player_reflection_bytes(void);
 size_t player_raster_cache_memory_floor(void);
 void player_reflection_cache_clear(void);
 uint8_t * player_reflection_cache_get(const cover_file_id_t * file, const player_frost_params_t * params);

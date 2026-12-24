@@ -109,16 +109,6 @@ bool gui_network_airplay_active(void) {
 static lv_image_dsc_t airplay_overlay_cover_dsc;
 static uint8_t * airplay_overlay_cover_bytes = NULL;
 
-/* Local playback, Bluetooth DAC and AirPlay share the hw:0 output and are
- * mutually exclusive; these are the "turn the other one off" halves. */
-void stop_local_playback(void) {
-    if (audio_is_playing() || audio_is_paused()) {
-        audio_stop();
-        set_play_button_state(false);
-        plugin_manager_notify_stopped();
-    }
-}
-
 void disable_airplay_mode(void) {
     airplay_enable_pending = false;
     current_settings.wifi_dac_mode_enabled = false;

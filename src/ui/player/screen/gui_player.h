@@ -10,7 +10,6 @@
 typedef struct tagcache_snapshot metadata_db_snapshot_t;
 typedef struct file_browser_index file_browser_index_t;
 
-
 void gui_player_init(uint32_t screen_width, uint32_t screen_height);
 /* Rebuilds only the player's widgets for a layout/size change. Returns false
  * without changing the UI while playback work, a popup, or an animation is
@@ -50,19 +49,14 @@ void poll_cover_decode(void);
 void gui_player_update_progress(void);
 bool gui_player_sync_popup_pause(void);
 void gui_format_time(double seconds, char * buf, size_t buf_size);
-void show_volume_popup(int32_t percent);
-void poll_volume_popup_timeout(void);
 void refresh_play_btn_icon(void);
 /* Recolored btn_play/btn_pause (white disc, accent-colored glyph). Falls
  * back to the stock path if decode failed. Shared by the player transport
  * row and the quick-drawer copy. */
-const void * gui_player_play_btn_image_src(bool is_playing);
 void refresh_format_badge(void);
 void set_play_button_state(bool is_playing);
-void hide_more_menu_popup(void);
 bool gui_player_boot_prompt_blocked(void);
 
-void configure_native_slider_rail(lv_obj_t * slider);
 void cycle_play_mode(void);
 void gui_player_set_play_mode(int mode);
 void resolve_replaygain(const track_metadata_t * meta, bool * out_has_gain, double * out_gain_db, bool * out_has_peak, double * out_peak);
@@ -92,9 +86,6 @@ bool gui_player_get_subsonic_track_identity(int track_index, const char * path,
 int gui_player_get_queued_count(void);
 void gui_player_queue_add(const char * path);
 void gui_player_queue_add_many(const char * const * paths, int count);
-/* Same atomic batch insertion, with success reported to bounded bulk-action
- * callers. The existing void API keeps its behavior for current callers. */
-bool gui_player_queue_try_add_many(const char * const * paths, int count);
 /* Same, without the "Added N songs" toast (plugin.queue_add). */
 bool gui_player_queue_try_add_many_quiet(const char * const * paths, int count);
 /* Bounded variant. Includes caller-owned staging bytes and estimated peak
@@ -125,7 +116,6 @@ bool gui_player_play_folder_index(file_browser_index_t * index, unsigned playabl
 /* Reloads the now-playing rating after a Remote Control edit. */
 void gui_player_refresh_rating(void);
 void gui_player_open_rating_popup(const char * path);
-int gui_player_rating_path(const char * path);
 void gui_player_set_rating_path(const char * path, int stars);
 bool gui_player_queue_edit(uint64_t revision, int from, int to);
 bool gui_player_queue_select(uint64_t revision, int index);
@@ -154,23 +144,16 @@ lv_obj_t * gui_player_get_screen(void);
  * (rebuilds the Player screen when it exists). Rating stays in the song menu. */
 void gui_player_set_rating_visible(bool visible);
 bool gui_player_rating_visible(void);
-/* Returns a malloc'd copy (caller frees) of the currently decoded RGB565
- * cover for `for_index`, square *out_edge x *out_edge, or NULL. Keeping
- * ownership inside gui_player avoids exposing a mutable buffer that is freed
- * and replaced on track changes. */
-uint8_t * gui_player_copy_cover_rgb565(int for_index, int * out_edge);
 /* The frosted (blurred, darkened) copy of the current cover, or NULL when
  * none has been produced -- flat layout mode, or no cover decoded yet. */
 const lv_image_dsc_t * gui_player_get_current_reflection_dsc(void);
 bool gui_player_is_seeking(void);
-bool gui_player_volume_control_hit_test(lv_point_t point);
 
 /* Never NULL: "" for an index with no path. */
 const char * playlist_path_at(int index) __attribute__((returns_nonnull));
 void free_playlist(void);
 void on_file_selected(char ** new_playlist, int count, int selected_index);
 void on_file_selected_stay(char ** new_playlist, int count, int selected_index);
-void on_file_selected_at(char ** new_playlist, int count, int selected_index, double start_seconds);
 void on_file_selected_lazy_all_songs(int selected_index);
 void on_file_selected_lazy_all_songs_reverse(int selected_index);
 void on_file_selected_lazy_recently_added(int selected_index);
@@ -178,7 +161,6 @@ void on_file_browser_selected(char ** new_playlist, int count, int selected_inde
 struct file_browser_index;
 void on_file_browser_index_selected(struct file_browser_index * index, unsigned playable_count,
                                     unsigned selected_playable);
-void on_track_auto_advanced(int index);
 void play_track_at(int index);
 void play_track_at_from(int index, double start_seconds);
 /* Records play-count only after the requested decoder is active. */
@@ -217,15 +199,14 @@ void set_player_source_group_songs_direct(const group_song_entry_t * entries, in
 bool gui_player_has_background_work(void);
 void gui_player_cancel_background_work(void);
 
-
 int compute_auto_advance_index(int index);
 void reset_decoder_failure_tracking(void);
-extern bool user_seeking;
+/* Rating of the current track, 0 to 5. */
+extern int now_playing_stars;
 extern bool deferred_resume_pending;
 extern double deferred_resume_position;
 extern lv_obj_t * volume_slider;
 bool build_saved_resume_playlist(char *** out_playlist, int * out_count, int * out_index);
-bool build_sd_card_resume_playlist(char *** out_playlist, int * out_count, int * out_index, double * out_position);
 bool gui_player_restore_sd_queue(bool is_boot);
 /* Effective boot resume mode: Car Mode overrides the normal resume setting. */
 int gui_player_boot_resume_mode(void);
@@ -236,7 +217,6 @@ void gui_player_handle_sd_unmount(void);
 void gui_player_handle_storage_removed(const char * root);
 bool install_saved_resume_playlist(char ** resume_playlist, int resume_count);
 void prepare_deferred_resume(int index, double start_seconds);
-
 
 int32_t gui_player_get_volume_percent(void);
 void gui_player_set_volume_percent(int32_t percent);
@@ -250,7 +230,6 @@ const char * gui_player_get_now_playing_folder(void);
 const char * gui_player_get_now_playing_album(void);
 const char * gui_player_get_now_playing_genre(void);
 int gui_player_get_now_playing_track_number(void);
-
 
 void gui_player_handle_auto_advance(void);
 void gui_player_handle_track_finished(void);

@@ -29,14 +29,6 @@ void show_group_songs(const char * title, const group_song_entry_t * entries, in
 /* Screens accessors */
 lv_obj_t * gui_library_get_music_screen(void);
 lv_obj_t * gui_library_get_files_screen(void);
-lv_obj_t * gui_library_get_all_songs_screen(void);
-lv_obj_t * gui_library_get_recently_added_screen(void);
-lv_obj_t * gui_library_get_artists_screen(void);
-lv_obj_t * gui_library_get_albums_screen(void);
-lv_obj_t * gui_library_get_album_artist_screen(void);
-lv_obj_t * gui_library_get_genres_screen(void);
-lv_obj_t * gui_library_get_group_songs_screen(void);
-lv_obj_t * gui_library_get_playlists_screen(void);
 
 void gui_library_init(void);
 void gui_library_start_boot_thumbnail_warmup(void);
@@ -98,8 +90,6 @@ void gui_library_poll_track_probes(void);
  * check "is the worker done" run in this pass (thumbnail hand-off, paged list landing,
  * album load). Their own guards (transition, scrolling) still apply. */
 void gui_library_jobs_ready_timers(void);
-/* True while any library worker is running or queued: page loads, lookups, probes, covers. */
-bool gui_library_background_busy(void);
 void on_cue_file_selected(const char * cue_path);
 void show_artist_albums(const char * name, metadata_db_group_kind_t kind);
 /* Opens the local artist or album group containing `path`, if the path is
@@ -107,12 +97,8 @@ void show_artist_albums(const char * name, metadata_db_group_kind_t kind);
  * tracks. Album identity is the exact (album, album_artist) pair. */
 bool gui_library_open_now_playing_group(const char * path, bool album);
 
-void poll_az_index_drag(lv_timer_t * timer);
 void plugin_stream_tile_click_cb(lv_event_t * e);
-/* The screen came back on: a half-built Songs page goes back to its normal build pace at once. */
-void set_player_source_group_songs_direct(const group_song_entry_t * entries, int count, const char * title, int selected_index);
 
-bool search_close_if_active_for_screen(lv_obj_t * screen);
 void refresh_now_playing_indicators(void);
 /* UI-thread poll for the coalesced worker result requested by
  * refresh_now_playing_indicators(). */
@@ -127,7 +113,6 @@ void gui_library_format_artist_album_subtitle(const char * artist, const char * 
                                               char * subtitle, size_t subtitle_size);
 int gui_library_collection_start_index(int count, bool shuffle);
 
-void poll_search_job(void);
 void play_remote_control_song(const char * song_path, const char * playlist_name, const char * artist_filter,
                               const char * album_artist_filter, const char * album_filter);
 /* Starts background preparation for a catalog-wide collection play request.
@@ -154,6 +139,8 @@ void gui_library_cancel_background_work(void);
 void gui_library_release_memory_for_external_session(void);
 void gui_library_cancel_scan(void);
 bool gui_library_scan_active(void);
+/* Asks first, then makes every saved cover again. */
+void show_library_refresh_all_covers_prompt(void);
 
 /* Sets the top folder of Music > Files (relative to the SD root; "" resets it),
  * saves it and refreshes the Files browsers. False for an invalid or missing folder. */

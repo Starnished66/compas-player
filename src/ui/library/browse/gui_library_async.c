@@ -4,7 +4,9 @@
 
 static atomic_int orphans;
 
-bool library_async_handoff(atomic_int * fin) {
+/* Called once by the worker as its last touch of the request, and once by the
+ * owner that gives the request up. Whichever comes second gets true and frees. */
+static bool library_async_handoff(atomic_int * fin) {
     return atomic_fetch_add_explicit(fin, 1, memory_order_acq_rel) == 1;
 }
 

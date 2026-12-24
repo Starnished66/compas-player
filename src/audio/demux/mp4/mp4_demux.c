@@ -1,4 +1,5 @@
 #include "mp4_demux.h"
+#include "../../../core/math/byte_order.h"
 #include "../../engine/audio_helpers.h"
 
 #include <stdio.h>
@@ -117,14 +118,14 @@ static bool read_box_header(FILE * f, box_header_t * out) {
     uint8_t hdr[8];
     if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) return false;
 
-    uint32_t size32 = audio_read_u32be(hdr);
+    uint32_t size32 = load_be32(hdr);
     memcpy(out->type, hdr + 4, 4);
     out->type[4] = '\0';
 
     if (size32 == 1) {
         uint8_t ext[8];
         if (fread(ext, 1, sizeof(ext), f) != sizeof(ext)) return false;
-        out->size = audio_read_u64be(ext);
+        out->size = load_be64(ext);
         out->header_size = 16;
     } else if (size32 == 0) {
         long cur = ftell(f);
@@ -173,7 +174,6 @@ static bool find_child_box(FILE * f, long container_start, uint64_t container_si
     return false;
 }
 
-
 /* Finds the first "trak" box whose mdia/hdlr declares handler_type "soun". */
 static bool find_audio_trak(FILE * f, box_header_t moov, box_header_t * out_trak) {
     long end = moov.data_start + (long) moov.size - moov.header_size;
@@ -202,6 +202,45 @@ static bool find_audio_trak(FILE * f, box_header_t moov, box_header_t * out_trak
     return false;
 }
 
+/* The DecoderSpecificInfo (the raw AudioSpecificConfig) inside one esds box: walks its MPEG-4
+ * descriptors, each a tag(1), a size (up to 4 bytes, top bit continues) and a value. The wanted
+ * tag 0x05 is nested in 0x03 (ESDescriptor) and 0x04 (DecoderConfigDescriptor). */
+static const uint8_t * find_specific_info(const uint8_t * region, uint32_t region_size, uint32_t p, uint32_t end,
+                                          uint32_t * out_size) {
+    while (p + 2 <= end) {
+        uint8_t tag = region[p++];
+        uint32_t desc_len = 0;
+        for (int i = 0; i < 4 && p < end; i++) {
+            uint8_t b = region[p++];
+            desc_len = (desc_len << 7) | (b & 0x7F);
+            if (!(b & 0x80)) break;
+        }
+        if (tag == 0x05) {
+            if (p + desc_len > region_size) return NULL;
+            *out_size = desc_len;
+            return region + p;
+        }
+        if (tag == 0x03) p += 3; /* ES_ID(2) + flags(1), then nested descriptors */
+        else if (tag == 0x04) p += 13; /* objectTypeIndication..avgBitrate, then nested descriptors */
+        else p += desc_len;
+    }
+    return NULL;
+}
+
+static const uint8_t * find_decoder_config(const uint8_t * region, uint32_t region_size, uint32_t * out_size) {
+    for (uint32_t pos = 0; pos + 8 <= region_size;) {
+        uint32_t box_size = load_be32(region + pos);
+        if (box_size < 8 || box_size > region_size - pos) break;
+        if (memcmp(region + pos + 4, "esds", 4) == 0) {
+            /* box header(8) + FullBox version/flags(4) */
+            const uint8_t * found = find_specific_info(region, region_size, pos + 12, pos + box_size, out_size);
+            if (found) return found;
+        }
+        pos += box_size;
+    }
+    return NULL;
+}
+
 /* Parses the single audio sample entry inside stsd: the fixed 36-byte
  * AudioSampleEntry fields, followed by the codec-specific config (the ALAC
  * magic cookie box, or an "esds" box for AAC) -- see
@@ -214,10 +253,10 @@ static bool parse_stsd(mp4_demux_t * d, box_header_t stsd) {
     uint8_t entry_header[36];
     if (fread(entry_header, 1, sizeof(entry_header), d->f) != sizeof(entry_header)) return false;
 
-    uint32_t entry_size = audio_read_u32be(entry_header);
+    uint32_t entry_size = load_be32(entry_header);
     memcpy(d->codec_fourcc, entry_header + 4, 4);
     d->codec_fourcc[4] = '\0';
-    d->sample_entry_rate = audio_read_u32be(entry_header + 32) >> 16;
+    d->sample_entry_rate = load_be32(entry_header + 32) >> 16;
     d->sample_rate = d->sample_entry_rate;
 
     if (entry_size <= 36 || entry_size > MP4_MAX_STSD_ENTRY_BYTES || !box_payload_has(stsd, 8, entry_size)) return false;
@@ -240,44 +279,15 @@ static bool parse_stsd(mp4_demux_t * d, box_header_t stsd) {
     }
 
     if (strcmp(d->codec_fourcc, "mp4a") == 0) {
-        /* Find the nested "esds" box and extract the DecoderSpecificInfo
-         * payload from its MPEG-4 descriptor tags (a small tag+length+value
-         * structure, not a plain sub-box). */
-        for (uint32_t pos = 0; pos + 8 <= config_region_size;) {
-            uint32_t box_size = audio_read_u32be(config_region + pos);
-            if (box_size < 8 || box_size > config_region_size - pos) break;
-
-            if (memcmp(config_region + pos + 4, "esds", 4) == 0) {
-                uint32_t p = pos + 8 + 4; /* box header(8) + FullBox version/flags(4) */
-                /* Walk descriptor tags: tag(1) + size (variable-length, top
-                 * bit continuation encoding) + value. We want tag 0x05
-                 * (DecoderSpecificInfo), nested inside tag 0x03 (ESDescriptor)
-                 * -> tag 0x04 (DecoderConfigDescriptor). */
-                while (p + 2 <= pos + box_size) {
-                    uint8_t tag = config_region[p++];
-                    uint32_t desc_len = 0;
-                    for (int i = 0; i < 4 && p < pos + box_size; i++) {
-                        uint8_t b = config_region[p++];
-                        desc_len = (desc_len << 7) | (b & 0x7F);
-                        if (!(b & 0x80)) break;
-                    }
-                    if (tag == 0x05) { /* DecoderSpecificInfo: this is the raw ASC */
-                        if (p + desc_len > config_region_size) break;
-                        d->codec_config = malloc(desc_len);
-                        if (!d->codec_config) { free(config_region); return false; }
-                        memcpy(d->codec_config, config_region + p, desc_len);
-                        d->codec_config_size = desc_len;
-                        free(config_region);
-                        return true;
-                    }
-                    if (tag == 0x03) { p += 3; continue; } /* ES_ID(2) + flags(1), then nested descriptors */
-                    if (tag == 0x04) { p += 13; continue; } /* objectTypeIndication..avgBitrate, then nested descriptors */
-                    p += desc_len; /* skip anything else */
-                }
-            }
-
-            pos += box_size;
+        uint32_t size = 0;
+        const uint8_t * config = find_decoder_config(config_region, config_region_size, &size);
+        if (config) d->codec_config = malloc(size);
+        if (d->codec_config) {
+            memcpy(d->codec_config, config, size);
+            d->codec_config_size = size;
         }
+        free(config_region);
+        return d->codec_config != NULL;
     }
 
     free(config_region);
@@ -287,7 +297,7 @@ static bool parse_stsd(mp4_demux_t * d, box_header_t stsd) {
 static bool read_u32be_file(FILE * f, uint32_t * out) {
     uint8_t b[4];
     if (fread(b, 1, 4, f) != 4) return false;
-    *out = audio_read_u32be(b);
+    *out = load_be32(b);
     return true;
 }
 
@@ -323,7 +333,7 @@ static bool sample_size_at(mp4_demux_t * d, uint32_t i, uint32_t * out) {
     const uint8_t * entry = table_entry(d, &d->size_window, d->stsz_table_offset, 4,
                                         d->sample_count, MP4_STSZ_WINDOW, i);
     if (!entry) return false;
-    *out = audio_read_u32be(entry);
+    *out = load_be32(entry);
     return true;
 }
 
@@ -333,7 +343,7 @@ static bool chunk_offset_at(mp4_demux_t * d, uint32_t chunk_index0, uint64_t * o
     const uint8_t * entry = table_entry(d, &d->chunk_window, d->stco_table_offset, stride,
                                         d->chunk_count, MP4_STCO_WINDOW, chunk_index0);
     if (!entry) return false;
-    *out = d->stco_is64 ? audio_read_u64be(entry) : (uint64_t) audio_read_u32be(entry);
+    *out = d->stco_is64 ? load_be64(entry) : (uint64_t) load_be32(entry);
     return true;
 }
 
@@ -419,8 +429,8 @@ static bool parse_stsz(mp4_demux_t * d, box_header_t stsz) {
     if (!box_payload_has(stsz, 0, sizeof(hdr)) || fseek(d->f, stsz.data_start, SEEK_SET) != 0) return false;
     if (fread(hdr, 1, sizeof(hdr), d->f) != sizeof(hdr)) return false;
 
-    d->uniform_size = audio_read_u32be(hdr + 4);
-    uint32_t count = audio_read_u32be(hdr + 8);
+    d->uniform_size = load_be32(hdr + 4);
+    uint32_t count = load_be32(hdr + 8);
     if (count == 0) return false;
     d->sample_count = count;
     d->stsz_table_offset = stsz.data_start + 12;
@@ -459,14 +469,14 @@ static bool parse_sample_offsets(mp4_demux_t * d, box_header_t stbl) {
     if (!box_payload_has(stco_box, 0, 8) || !box_payload_has(stsc_box, 0, 8)) return false;
     fseek(d->f, stco_box.data_start, SEEK_SET);
     if (fread(hdr, 1, 8, d->f) != 8) return false;
-    d->chunk_count = audio_read_u32be(hdr + 4);
+    d->chunk_count = load_be32(hdr + 4);
     if (d->chunk_count == 0 || d->chunk_count > d->sample_count) return false;
     if (!box_payload_has(stco_box, 8, (uint64_t) d->chunk_count * (d->stco_is64 ? 8U : 4U))) return false;
     d->stco_table_offset = stco_box.data_start + 8;
 
     fseek(d->f, stsc_box.data_start, SEEK_SET);
     if (fread(hdr, 1, 8, d->f) != 8) return false;
-    d->stsc_count = audio_read_u32be(hdr + 4);
+    d->stsc_count = load_be32(hdr + 4);
     if (d->stsc_count == 0 || d->stsc_count > MP4_MAX_STSC_ENTRIES) return false;
     if (!box_payload_has(stsc_box, 8, (uint64_t) d->stsc_count * 12U)) return false;
 
@@ -475,8 +485,8 @@ static bool parse_sample_offsets(mp4_demux_t * d, box_header_t stbl) {
     for (uint32_t i = 0; i < d->stsc_count; i++) {
         uint8_t buf[12];
         if (fread(buf, 1, 12, d->f) != 12) return false;
-        d->stsc[i].first_chunk = audio_read_u32be(buf);
-        d->stsc[i].samples_per_chunk = audio_read_u32be(buf + 4);
+        d->stsc[i].first_chunk = load_be32(buf);
+        d->stsc[i].samples_per_chunk = load_be32(buf + 4);
         if (d->stsc[i].first_chunk == 0 || d->stsc[i].samples_per_chunk == 0) return false;
         if (i > 0 && d->stsc[i].first_chunk <= d->stsc[i - 1].first_chunk) return false;
     }
@@ -501,7 +511,7 @@ static bool parse_sample_offsets(mp4_demux_t * d, box_header_t stbl) {
             free(chunk_offsets);
             return false;
         }
-        chunk_offsets[i] = d->stco_is64 ? audio_read_u64be(buf) : (uint64_t) audio_read_u32be(buf);
+        chunk_offsets[i] = d->stco_is64 ? load_be64(buf) : (uint64_t) load_be32(buf);
         if (chunk_offsets[i] >= d->file_size) { free(chunk_offsets); return false; }
     }
 
@@ -547,7 +557,7 @@ static bool parse_stts(mp4_demux_t * d, box_header_t stbl) {
     if (!box_payload_has(stts_box, 0, 8)) return false;
     fseek(d->f, stts_box.data_start, SEEK_SET);
     if (fread(hdr, 1, 8, d->f) != 8) return false;
-    uint32_t entry_count = audio_read_u32be(hdr + 4);
+    uint32_t entry_count = load_be32(hdr + 4);
     if (entry_count == 0 || entry_count > MP4_MAX_STTS_ENTRIES) return false;
     if (!box_payload_has(stts_box, 8, (uint64_t) entry_count * 8U)) return false;
 
@@ -558,8 +568,8 @@ static bool parse_stts(mp4_demux_t * d, box_header_t stbl) {
     for (uint32_t i = 0; i < entry_count; i++) {
         uint8_t entry[8];
         if (fread(entry, 1, 8, d->f) != 8) return false;
-        uint32_t sample_count = audio_read_u32be(entry);
-        uint32_t sample_delta = audio_read_u32be(entry + 4);
+        uint32_t sample_count = load_be32(entry);
+        uint32_t sample_delta = load_be32(entry + 4);
         if (sample_count == 0 || sample_delta == 0 || timed_samples + sample_count < timed_samples) return false;
         timed_samples += sample_count;
         d->stts[i].count = sample_count;
@@ -617,7 +627,7 @@ static bool parse_media_timing(mp4_demux_t *d, box_header_t mdia) {
     if (!box_payload_has(mdhd, 0, 1) || fseek(d->f, mdhd.data_start, SEEK_SET) != 0 || fread(b, 1, 1, d->f) != 1) return false;
     size_t need = b[0] == 1 ? 24 : 20;
     if (!box_payload_has(mdhd, 0, need) || fseek(d->f, mdhd.data_start, SEEK_SET) != 0 || fread(b, 1, need, d->f) != need) return false;
-    d->media_timescale = b[0] == 1 ? audio_read_u32be(b + 20) : audio_read_u32be(b + 12);
+    d->media_timescale = b[0] == 1 ? load_be32(b + 20) : load_be32(b + 12);
     return d->media_timescale != 0;
 }
 
@@ -628,16 +638,16 @@ static bool parse_edit_list(mp4_demux_t *d, box_header_t trak) {
     uint8_t h[8];
     if (!box_payload_has(elst, 0, 8) || fseek(d->f, elst.data_start, SEEK_SET) != 0 || fread(h, 1, 8, d->f) != 8) return false;
     bool v1 = h[0] == 1;
-    uint32_t count = audio_read_u32be(h + 4);
+    uint32_t count = load_be32(h + 4);
     size_t entry_size = v1 ? 20 : 12;
     if (count != 1 || !box_payload_has(elst, 8, (uint64_t)count * entry_size)) return true;
     for (uint32_t i = 0; i < count; i++) {
         uint8_t e[20];
         if (fread(e, 1, entry_size, d->f) != entry_size) return false;
-        int64_t media_time = v1 ? (int64_t)audio_read_u64be(e + 8) : (int32_t)audio_read_u32be(e + 4);
+        int64_t media_time = v1 ? (int64_t)load_be64(e + 8) : (int32_t)load_be32(e + 4);
         size_t rate_at = v1 ? 16 : 8;
-        if (media_time < 0 || audio_read_u32be(e + rate_at) != 0x00010000U) return true;
-        uint64_t duration = v1 ? audio_read_u64be(e) : audio_read_u32be(e);
+        if (media_time < 0 || load_be32(e + rate_at) != 0x00010000U) return true;
+        uint64_t duration = v1 ? load_be64(e) : load_be32(e);
         d->edit_priming_ticks = (uint64_t)media_time;
         d->edit_playable_ticks = duration;
         return true;
@@ -652,7 +662,7 @@ static bool parse_movie_timescale(mp4_demux_t *d, box_header_t moov) {
     if (!box_payload_has(mvhd, 0, 1) || fseek(d->f, mvhd.data_start, SEEK_SET) != 0 || fread(b, 1, 1, d->f) != 1) return false;
     size_t need = b[0] == 1 ? 24 : 16;
     if (!box_payload_has(mvhd, 0, need) || fseek(d->f, mvhd.data_start, SEEK_SET) != 0 || fread(b, 1, need, d->f) != need) return false;
-    d->movie_timescale = b[0] == 1 ? audio_read_u32be(b + 20) : audio_read_u32be(b + 12);
+    d->movie_timescale = b[0] == 1 ? load_be32(b + 20) : load_be32(b + 12);
     return true;
 }
 
@@ -808,7 +818,7 @@ static bool cache_box_header(moov_cache_t * c, uint64_t offset, uint64_t end, ui
         if (fseek(c->file, (long) offset, SEEK_SET) != 0 || fread(hdr, 1, 8, c->file) != 8) { c->failed = true; return false; }
         c->pos = offset + 8;
     }
-    uint32_t size32 = audio_read_u32be(hdr);
+    uint32_t size32 = load_be32(hdr);
     *header_size = 8;
     if (size32 == 1) {
         if (offset + 16 > end) return false;
@@ -820,7 +830,7 @@ static bool cache_box_header(moov_cache_t * c, uint64_t offset, uint64_t end, ui
             if (fseek(c->file, (long) (offset + 8), SEEK_SET) != 0 || fread(hdr + 8, 1, 8, c->file) != 8) { c->failed = true; return false; }
             c->pos = offset + 16;
         }
-        *box_size = audio_read_u64be(hdr + 8);
+        *box_size = load_be64(hdr + 8);
         *header_size = 16;
     } else {
         *box_size = size32 ? size32 : end - offset;
@@ -969,7 +979,9 @@ mp4_demux_t * mp4_demux_open_stream(FILE * f) {
     return d;
 }
 
-bool mp4_demux_peek_codec_stream(FILE *f, char out_fourcc[5]) {
+/* Like mp4_demux_peek_codec(), but reads from an already-open seekable FILE
+ * and restores its original position without taking ownership. */
+static bool mp4_demux_peek_codec_stream(FILE *f, char out_fourcc[5]) {
     if (!f || !out_fourcc) return false;
     long original = ftell(f);
     if (original < 0 || fseek(f, 0, SEEK_END) != 0) return false;
@@ -993,7 +1005,7 @@ bool mp4_demux_peek_codec_stream(FILE *f, char out_fourcc[5]) {
               find_child_box(f, minf.data_start, minf.size - (uint64_t) minf.header_size, "stbl", &stbl) &&
               find_child_box(f, stbl.data_start, stbl.size - (uint64_t) stbl.header_size, "stsd", &stsd) &&
               box_payload_has(stsd, 0, 20) && fseek(f, stsd.data_start + 8, SEEK_SET) == 0 &&
-              fread(entry, 1, sizeof(entry), f) == sizeof(entry) && audio_read_u32be(entry) >= 36;
+              fread(entry, 1, sizeof(entry), f) == sizeof(entry) && load_be32(entry) >= 36;
     if (ok) { memcpy(out_fourcc, entry + 4, 4); out_fourcc[4] = '\0'; }
     if (fseek(f, original, SEEK_SET) != 0) return false;
     return ok;
@@ -1065,23 +1077,6 @@ bool mp4_demux_get_gapless_trim(const mp4_demux_t *d, uint64_t *priming, uint64_
     if (priming) *priming = d->gapless_priming;
     if (playable) *playable = d->gapless_playable;
     return true;
-}
-
-bool mp4_demux_get_sample_pcm_duration(const mp4_demux_t *d, uint32_t sample, uint64_t *duration) {
-    if (!d || !duration || sample >= d->sample_count) return false;
-    uint64_t ticks = 0;
-    for (uint32_t i = 0; i < d->stts_count; i++) {
-        const stts_entry_t *e = &d->stts[i];
-        if (sample >= e->first_sample && sample - e->first_sample < e->count) {
-            uint64_t before = ticks + (uint64_t)(sample - e->first_sample) * e->delta;
-            uint64_t after = before + e->delta;
-            *duration = ticks_to_frames(after, d->sample_rate, d->media_timescale) -
-                        ticks_to_frames(before, d->sample_rate, d->media_timescale);
-            return true;
-        }
-        ticks += (uint64_t)e->count * e->delta;
-    }
-    return false;
 }
 
 bool mp4_demux_map_pcm_frame(const mp4_demux_t *d, uint64_t frame, uint32_t *sample, uint64_t *discard) {

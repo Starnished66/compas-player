@@ -154,13 +154,10 @@ void gui_subsonic_settings_build(void) {
 }
 
 void gui_subsonic_settings_delete(void) {
-    if (subsonic_settings_screen) { lv_obj_delete(subsonic_settings_screen); subsonic_settings_screen = NULL; }
+    ui_delete(&subsonic_settings_screen);
     subsonic_settings_list = NULL;
-    if (subsonic_quality_screen) { lv_obj_delete(subsonic_quality_screen); subsonic_quality_screen = NULL; }
-    if (subsonic_download_settings_screen) {
-        lv_obj_delete(subsonic_download_settings_screen);
-        subsonic_download_settings_screen = NULL;
-    }
+    ui_delete(&subsonic_quality_screen);
+    ui_delete(&subsonic_download_settings_screen);
     memset(subsonic_quality_options, 0, sizeof(subsonic_quality_options));
     subsonic_quality_list = NULL;
     subsonic_quality_row = NULL;

@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 #endif
 #include "startup_splash.h"
+#include "../../storage/fd_write.h"
+#include "../../math/byte_order.h"
 #include "../../system/runtime/board_config.h"
 #include "../../persistence/storage_paths.h"
 
@@ -23,10 +25,6 @@
 #define HEADER_SIZE 12u
 #define MAX_IMAGE_SIZE (HEADER_SIZE + BOARD_SCREEN_WIDTH * BOARD_SCREEN_HEIGHT * 2u)
 
-static uint16_t le16(const unsigned char *p) {
-    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
-}
-
 static bool read_exact(int fd, void *buffer, size_t size) {
     unsigned char *bytes = buffer;
     size_t offset = 0;
@@ -39,23 +37,11 @@ static bool read_exact(int fd, void *buffer, size_t size) {
     return true;
 }
 
-static bool write_exact(int fd, const void *buffer, size_t size) {
-    const unsigned char *bytes = buffer;
-    size_t offset = 0;
-    while (offset < size) {
-        ssize_t n = write(fd, bytes + offset, size - offset);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        offset += (size_t)n;
-    }
-    return true;
-}
-
 static bool valid_header(const unsigned char h[HEADER_SIZE], int width, int height, size_t size) {
     if (width <= 0 || height <= 0 || width > BOARD_SCREEN_WIDTH || height > BOARD_SCREEN_HEIGHT) return false;
-    uint16_t w = le16(h + 4), ht = le16(h + 6), stride = le16(h + 8);
-    return h[0] == 0x19 && h[1] == 0x12 && le16(h + 2) == 0 && w == (uint16_t)width &&
-           ht == (uint16_t)height && stride == (uint32_t)width * 2u && le16(h + 10) == 0 &&
+    uint16_t w = load_le16(h + 4), ht = load_le16(h + 6), stride = load_le16(h + 8);
+    return h[0] == 0x19 && h[1] == 0x12 && load_le16(h + 2) == 0 && w == (uint16_t)width &&
+           ht == (uint16_t)height && stride == (uint32_t)width * 2u && load_le16(h + 10) == 0 &&
            size == HEADER_SIZE + (size_t)stride * ht;
 }
 
@@ -160,7 +146,7 @@ bool startup_splash_install(const char *source, int width, int height, const cha
     }
     int out = openat(dir, temp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (out < 0) { close(in); close(dir); return false; }
-    ok = write_exact(out, hdr, HEADER_SIZE);
+    ok = fd_write_all(out, hdr, HEADER_SIZE);
     unsigned char buf[8192];
     uint64_t remaining = (uint64_t)st.st_size - HEADER_SIZE;
     while (ok && remaining) {
@@ -168,7 +154,7 @@ bool startup_splash_install(const char *source, int width, int height, const cha
         ssize_t n = read(in, buf, want);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) { ok = false; break; }
-        ok = write_exact(out, buf, (size_t)n);
+        ok = fd_write_all(out, buf, (size_t)n);
         remaining -= (uint64_t)n;
     }
     unsigned char extra;

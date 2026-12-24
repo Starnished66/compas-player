@@ -12,6 +12,7 @@
 #include "../artwork/player_artwork_jobs.h"
 #include "../../../library/metadata/parsing/metadata.h"
 #include "../../../library/remote/remote_track.h"
+#include "../lyrics/player_inline_lyrics.h"
 
 /* Used by the queue code in ../queue/. */
 void request_track_metadata(int index, bool notify, bool probe, bool audio_tags);
@@ -34,7 +35,6 @@ void request_track_audio_metadata(int index);
 extern lv_obj_t * song_count_label;
 lv_obj_t * gui_player_rating_control(void);
 extern lv_obj_t * progress_slider;
-extern int now_playing_stars;
 void player_set_track_display_text(const char * title, const char * artist, const char * album);
 void player_set_format_badge_text(const char * text);
 void player_progress_display_reset(void);
@@ -106,5 +106,103 @@ extern lv_obj_t * cover_img;
  * ../artwork/player_cover.c. */
 extern bool player_layout_builtin;
 extern lv_obj_t * player_cover_thumbnail;
+
+typedef struct {
+    lv_obj_t * img;
+    const char * normal_path;
+    const char * pressed_path;
+} player_transport_btn_ctx_t;
+
+typedef struct {
+    lv_obj_t * cover_card;
+    lv_obj_t * cover_img;
+    lv_obj_t * title;
+    lv_obj_t * play;
+    lv_obj_t * progress;
+    lv_obj_t * overlay;
+    lv_obj_t * background;
+    lv_obj_t * artist;
+    lv_obj_t * album;
+    lv_obj_t * fav_circle;
+    lv_obj_t * fav_icon;
+    lv_obj_t * pill;
+    lv_obj_t * badge;
+    lv_obj_t * pos;
+    lv_obj_t * dur;
+    lv_obj_t * count;
+    lv_obj_t * order;
+    lv_obj_t * prev;
+    lv_obj_t * next;
+    lv_obj_t * more;
+    lv_obj_t * dismiss;
+    lv_obj_t * volume;
+    lv_obj_t * lyrics_area;
+    lv_obj_t * lyrics_backdrop;
+    lv_obj_t * lyrics_dim;
+    lv_obj_t * lyrics_active;
+    lv_obj_t * lyrics_toggle;
+    lv_obj_t * cover_thumbnail;
+    lv_obj_t * play_circle;
+    lv_obj_t * transport_color;
+    lv_obj_t * cover_fade;
+    bool layout_has_overlay;
+    player_transport_btn_ctx_t * prev_ctx, * next_ctx;
+} player_roles_t;
+
+extern lv_obj_t * player_screen;
+extern lv_obj_t * player_order_icon;
+extern lv_obj_t * player_rating_control;
+extern bool player_rating_hidden;
+extern bool player_waveform_seekbar;
+extern lv_obj_t * player_pos_label;
+extern lv_obj_t * player_dur_label;
+extern lv_obj_t * player_layout_root;
+extern lv_anim_timeline_t * player_timeline_track_change;
+extern lv_anim_timeline_t * player_timeline_screen_enter;
+extern lv_obj_t * player_play_circle;
+extern bool player_artist_standin;
+extern bool player_album_standin;
+
+extern lv_obj_t * player_dismiss_btn;
+extern lv_obj_t * artist_label;
+extern lv_obj_t * album_label;
+extern lv_obj_t * song_title_label;
+extern lv_obj_t * favorite_circle;
+extern lv_obj_t * play_btn;
+extern lv_obj_t * prev_btn;
+extern lv_obj_t * next_btn;
+
+/* In gui_player.c. */
+uint32_t player_timeline_play(lv_anim_timeline_t * timeline, lv_anim_completed_cb_t completed_cb,
+                              bool * completion_attached, bool * runner_available);
+void player_order_icon_event_cb(lv_event_t * e);
+void player_transport_btn_press_event_cb(lv_event_t * e);
+void player_transport_btn_ctx_delete_cb(lv_event_t * e);
+void player_debug_transport_btn_cb(lv_event_t * e);
+lv_obj_t * player_hit_rect(lv_obj_t * scr, int32_t x, int32_t y, int32_t w, int32_t h, lv_event_cb_t cb,
+                           lv_color_t debug_color);
+lv_obj_t * player_add_transport_hit_target(lv_obj_t * scr, int32_t center_x, int32_t width, int32_t top_y,
+                                           int32_t bottom_y_exclusive, lv_event_cb_t cb,
+                                           lv_color_t debug_color);
+void player_forward_press(lv_obj_t * hit, lv_obj_t * icon);
+void player_progress_slider_event_cb(lv_event_t * e);
+lv_obj_t * player_create_hidden_label(lv_obj_t * parent);
+void player_now_playing_group_click_cb(lv_event_t * e);
+
+/* In gui_player_layout.c. */
+player_inline_lyrics_view_t player_inline_view_for_bind(lv_obj_t * screen, lv_obj_t * cover_fade,
+                                                        lv_obj_t * lyrics_area,
+                                                        lv_anim_timeline_t * lyrics_open,
+                                                        lv_anim_timeline_t * lyrics_close,
+                                                        bool backdrop_contains_cover);
+bool player_find_roles(lv_obj_t * scr, player_roles_t * r);
+void player_publish_roles(lv_obj_t * scr, player_roles_t * r);
+void player_apply_dismiss_opa(lv_obj_t * dismiss);
+void player_bind_lyrics_look(lv_obj_t * scr, const player_roles_t * r);
+void player_style_custom_layout(lv_obj_t * scr, const player_roles_t * r);
+void player_bind_progress(lv_obj_t * scr, const player_roles_t * r);
+void player_bind_transport_hits(lv_obj_t * scr, const player_roles_t * r);
+void player_bind_lyrics_pane(lv_obj_t * scr, const player_roles_t * r, player_inline_lyrics_view_t * view);
+void player_bind_rating(const player_roles_t * r);
 
 #endif /* GUI_PLAYER_INTERNAL_H */

@@ -79,22 +79,6 @@ lv_style_t style_theme_switch_knob;
 lv_style_t style_theme_text_primary;
 lv_style_t style_theme_text_muted;
 
-void gui_style_settings_dropdown(lv_obj_t * dropdown) {
-    lv_obj_add_style(dropdown, &style_theme_card_bg, 0);
-    lv_obj_add_style(dropdown, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(dropdown, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
-    lv_obj_set_style_border_width(dropdown, 0, 0);
-    lv_obj_set_style_radius(dropdown, GUI_CORNER_RADIUS, 0);
-    lv_obj_set_style_pad_all(dropdown, BOARD_SCALE_PX(16), 0);
-    lv_obj_t * list = lv_dropdown_get_list(dropdown);
-    lv_obj_add_style(list, &style_theme_card_bg, 0);
-    lv_obj_add_style(list, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(list, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
-    lv_obj_add_style(list, gui_theme_accent_style(), LV_PART_SELECTED | LV_STATE_CHECKED);
-    lv_obj_set_style_text_color(list, lv_color_black(), LV_PART_SELECTED | LV_STATE_CHECKED);
-    lv_obj_set_style_pad_ver(list, BOARD_SCALE_PX(12), 0);
-}
-
 /* Runtime geometry replaces the original panel-specific 448/464/476px
  * constants. Frameless Breeze list rows reach both page edges. */
 int32_t screen_builders_active_display_width(void) {
@@ -159,39 +143,8 @@ static void install_breeze_theme(void) {
     installed = true;
 }
 
-void screen_builders_init_list_row_style(void) {
-    /* gui_reload.c's in-process UI reload calls this a second (or Nth) time
-     * in the same process -- LVGL's own lv_style_init() header comment warns
-     * against calling it on a style that already has properties ("Potential
-     * memory leak"): it just lv_memzero()s the struct without freeing the
-     * existing values_and_props allocation first, unlike lv_style_reset(),
-     * which frees it before zeroing. Skip the reset on this function's
-     * very-first-ever call (a freshly zero-initialized static lv_style_t has
-     * no allocation to free, and LV_USE_ASSERT_STYLE builds would otherwise
-     * trip lv_style_reset()'s own sentinel assert on it). */
-    static bool already_initialized = false;
-    if (already_initialized) {
-        lv_style_reset(&list_row_style);
-        lv_style_reset(&pill_row_bg_style);
-        lv_style_reset(&native_row_min_style);
-        lv_style_reset(&list_row_pressed_style);
-        lv_style_reset(&icon_press_style);
-        lv_style_reset(&row_marquee_style);
-        lv_style_reset(&style_theme_screen_bg);
-        lv_style_reset(&style_theme_card_bg);
-        lv_style_reset(&style_theme_text_primary);
-        lv_style_reset(&style_theme_text_muted);
-        lv_style_reset(&style_theme_tile);
-        lv_style_reset(&style_theme_tile_pressed);
-        lv_style_reset(&style_theme_scrollbar);
-        lv_style_reset(&style_theme_switch_track);
-        lv_style_reset(&style_theme_switch_knob);
-    }
-    already_initialized = true;
-
+static void init_row_styles(void) {
     lv_style_init(&list_row_style);
-    lv_style_init(&native_row_min_style);
-    lv_style_set_min_height(&native_row_min_style, GUI_ROW_HEIGHT);
     lv_style_set_width(&list_row_style, LIST_ROW_WIDTH);
     lv_style_set_height(&list_row_style, LIST_ROW_HEIGHT);
     lv_style_set_radius(&list_row_style, LIST_ROW_RADIUS);
@@ -203,6 +156,9 @@ void screen_builders_init_list_row_style(void) {
     lv_style_set_pad_top(&list_row_style, (LIST_ROW_HEIGHT - lv_font_get_line_height(&LIST_ROW_FONT)) / 2);
     lv_style_set_text_color(&list_row_style, lv_color_hex(GUI_COLOR_PRIMARY));
     lv_style_set_text_font(&list_row_style, &LIST_ROW_FONT);
+
+    lv_style_init(&native_row_min_style);
+    lv_style_set_min_height(&native_row_min_style, GUI_ROW_HEIGHT);
 
     /* Background/radius only (no padding/dimensions/text) for pill rows
      * that manage child layout with explicit lv_obj_align() offsets.
@@ -228,7 +184,9 @@ void screen_builders_init_list_row_style(void) {
     lv_style_init(&icon_press_style);
     lv_style_set_image_recolor(&icon_press_style, lv_color_make(0, 0, 0));
     lv_style_set_image_recolor_opa(&icon_press_style, LV_OPA_40);
+}
 
+static void init_marquee_style(void) {
     lv_anim_init(&row_marquee_anim);
     lv_anim_set_delay(&row_marquee_anim, 2000);
     lv_anim_set_repeat_delay(&row_marquee_anim, 2000);
@@ -243,7 +201,9 @@ void screen_builders_init_list_row_style(void) {
      * A lower constant speed with a much larger cap keeps the perceived
      * rate uniform across both cases. */
     lv_style_set_anim_duration(&row_marquee_style, lv_anim_speed_clamped(30, 600, 30000));
+}
 
+static void init_palette_styles(void) {
     /* Charcoal surface hierarchy; plugin palette setters update these live. */
     lv_style_init(&style_theme_screen_bg);
     lv_style_set_bg_color(&style_theme_screen_bg, lv_color_hex(GUI_COLOR_SCREEN));
@@ -260,12 +220,16 @@ void screen_builders_init_list_row_style(void) {
     lv_style_set_text_color(&style_theme_text_muted, lv_color_hex(GUI_COLOR_SECONDARY));
     lv_style_set_image_recolor(&style_theme_text_muted, lv_color_hex(GUI_COLOR_SECONDARY));
     lv_style_set_image_recolor_opa(&style_theme_text_muted, LV_OPA_COVER);
+}
 
+static void init_surface_styles(void) {
     lv_style_init(&style_theme_tile);
     lv_style_set_bg_opa(&style_theme_tile, LV_OPA_COVER);
     lv_style_set_border_width(&style_theme_tile, 0);
     lv_style_set_radius(&style_theme_tile, ICON_GRID_TILE_RADIUS);
     lv_style_init(&style_theme_tile_pressed);
+    lv_style_set_bg_opa(&style_theme_tile_pressed, LV_OPA_COVER);
+
     /* Breeze popups and menus: a Window surface inside a frame outline;
      * colours are set per theme in gui_theme_update_surface_contrast(). */
     lv_style_init(&style_theme_popup_surface);
@@ -274,7 +238,6 @@ void screen_builders_init_list_row_style(void) {
     lv_style_set_border_opa(&style_theme_popup_surface, LV_OPA_COVER);
     /* Breeze "View alternate" background for striped lists; colour per theme. */
     lv_style_init(&style_theme_row_alternate);
-    lv_style_set_bg_opa(&style_theme_tile_pressed, LV_OPA_COVER);
 
     /* A thin round bar just inside the edge, text colour at half opacity
      * like Breeze (colour set in gui_theme_update_surface_contrast()). */
@@ -289,6 +252,29 @@ void screen_builders_init_list_row_style(void) {
     lv_style_set_bg_opa(&style_theme_switch_knob, LV_OPA_COVER);
     lv_style_set_shadow_width(&style_theme_switch_knob, 0);
     lv_style_set_pad_all(&style_theme_switch_knob, BOARD_SCALE_PX(2));
+}
+
+/* An in-process UI reload builds the styles again. lv_style_init() on a style
+ * that has properties would leak them, so later calls free them first. */
+static void reset_styles(void) {
+    static lv_style_t * const styles[] = {
+        &list_row_style, &pill_row_bg_style, &native_row_min_style, &list_row_pressed_style, &icon_press_style,
+        &row_marquee_style, &style_theme_screen_bg, &style_theme_card_bg, &style_theme_text_primary,
+        &style_theme_text_muted, &style_theme_tile, &style_theme_tile_pressed, &style_theme_popup_surface,
+        &style_theme_row_alternate, &style_theme_scrollbar, &style_theme_switch_track, &style_theme_switch_knob
+    };
+    for (size_t i = 0; i < sizeof(styles) / sizeof(styles[0]); i++) lv_style_reset(styles[i]);
+}
+
+void screen_builders_init_list_row_style(void) {
+    static bool already_initialized = false;
+    if (already_initialized) reset_styles();
+    already_initialized = true;
+
+    init_row_styles();
+    init_marquee_style();
+    init_palette_styles();
+    init_surface_styles();
     install_breeze_theme();
     gui_theme_update_surface_contrast();
 }
@@ -381,12 +367,6 @@ static void layout_music_list_badge(lv_obj_t * badge) {
     int32_t badge_height = row_label_bounded_height(lv_obj_get_style_text_font(badge, LV_PART_MAIN));
     lv_obj_set_y(badge, lv_obj_get_style_y(anchor, 0) +
                         (anchor_height - badge_height) / 2);
-}
-
-void music_list_row_align_badge(lv_obj_t * row, lv_obj_t * badge) {
-    if (!row || !badge || lv_obj_get_parent(badge) != row) return;
-    lv_obj_set_user_data(badge, &music_list_row_badge_marker);
-    layout_music_list_badge(badge);
 }
 
 static void refresh_icon_caption_geometry_recursive(lv_obj_t * obj) {
@@ -637,7 +617,7 @@ void ui_marquee_list_enable(lv_obj_t * list) {
  * (see quick_drawer_restart_marquee()). Only labels with a running animation
  * overflow, so fitting ones skip the text re-measure. Plain recursion, no
  * allocation. */
-void ui_restart_marquees(lv_obj_t * root) {
+static void ui_restart_marquees(lv_obj_t * root) {
     if (lv_obj_check_type(root, &lv_label_class)) {
         if (lv_label_get_long_mode(root) == LV_LABEL_LONG_SCROLL_CIRCULAR && lv_anim_get(root, NULL))
             lv_label_set_long_mode(root, LV_LABEL_LONG_SCROLL_CIRCULAR);

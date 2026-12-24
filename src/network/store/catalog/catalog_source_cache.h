@@ -30,7 +30,4 @@ bool catalog_source_cache_resolve(const char * revision, int64_t representative_
                                   catalog_source_cache_loader_t loader, void * context,
                                   catalog_source_resolution_t * out_resolution);
 
-/* Clears the bounded cache. Exposed for focused self-tests and shutdown. */
-void catalog_source_cache_reset(void);
-
 #endif

@@ -263,14 +263,14 @@ void gui_volume_settings_build_car_mode_screen(void) {
 
 void gui_volume_settings_teardown_startup_max_screens(void) {
     gui_popup_teardown(&line_out_confirm_popup);
-    if (startup_volume_screen) { lv_obj_delete(startup_volume_screen); startup_volume_screen = NULL; }
+    ui_delete(&startup_volume_screen);
     startup_volume_ui = (setting_slider_t) { 0 };
     max_volume_ui = (setting_slider_t) { 0 };
     line_out_switch = NULL;
 }
 
 void gui_volume_settings_teardown_car_mode_screen(void) {
-    if (car_mode_screen) { lv_obj_delete(car_mode_screen); car_mode_screen = NULL; }
+    ui_delete(&car_mode_screen);
     car_mode_autoresume_switch = NULL;
     car_mode_gain_switch = NULL;
     car_mode_volume_ui = (setting_slider_t) { 0 };

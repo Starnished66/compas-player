@@ -1,4 +1,5 @@
 #include "gui_play_through.h"
+#include "../../core/text/string_list.h"
 #include "gui_native_audio.h"
 #include "../application/gui.h"
 #include "../plugins/gui_plugin_library.h"
@@ -48,7 +49,7 @@ static void free_discovery(struct discovery * job) {
     free(job->path);
     free(job->artist);
     free(job->album);
-    gui_plugin_free_string_array(job->tracks, job->count);
+    string_list_free(job->tracks, job->count);
     free(job);
 }
 
@@ -56,10 +57,10 @@ static void clear_candidates(void) {
     ++discovery_generation;
     free_discovery(discovery_queued);
     discovery_queued = NULL;
-    gui_plugin_free_string_array(candidates, candidate_count);
+    string_list_free(candidates, candidate_count);
     candidates = NULL;
     candidate_count = candidate_index = 0;
-    gui_plugin_free_string_array(batch, batch_count);
+    string_list_free(batch, batch_count);
     batch = NULL;
     batch_count = stopped_polls = 0;
 }
@@ -108,7 +109,7 @@ static char ** directory_paths(const char * directory, bool folders, int * count
     return paths;
 failed:
     closedir(dir);
-    gui_plugin_free_string_array(paths, *count);
+    string_list_free(paths, *count);
     *count = 0;
     return NULL;
 }
@@ -146,7 +147,7 @@ static char ** first_audio_in(const char * dir, int depth, int * count) {
     char ** folders = directory_paths(dir, true, &folders_count);
     for (int i = 0; i < folders_count && *count == 0; ++i)
         tracks = first_audio_in(folders[i], depth - 1, count);
-    gui_plugin_free_string_array(folders, folders_count);
+    string_list_free(folders, folders_count);
     return tracks;
 }
 
@@ -161,7 +162,7 @@ static char ** later_sibling_tracks(const char * dir, const char * parent, int *
         if (found) tracks = first_audio_in(folders[i], FOLDER_DESCENT_MAX, count);
         else if (!strcmp(folders[i], dir)) found = true;
     }
-    gui_plugin_free_string_array(folders, folders_count);
+    string_list_free(folders, folders_count);
     return tracks;
 }
 
@@ -179,7 +180,7 @@ static char ** next_folder_tracks(const char * path, const char * root, int * co
     int tracks_count;
     char ** own = directory_paths(dir, false, &tracks_count);
     bool last = tracks_count > 0 && !strcmp(own[tracks_count - 1], file);
-    gui_plugin_free_string_array(own, tracks_count);
+    string_list_free(own, tracks_count);
     if (!last) goto done;
     bool inside = path_below(dir, root);
     for (;;) {
@@ -205,7 +206,7 @@ static void * discover_tracks(void * arg) {
         int count;
         char ** tracks = gui_plugin_get_album_tracks(job->artist, job->album, &count);
         bool last = count > 0 && !strcmp(tracks[count - 1], job->path);
-        gui_plugin_free_string_array(tracks, count);
+        string_list_free(tracks, count);
         if (last) job->tracks = gui_plugin_get_next_album_tracks_sorted(job->artist, job->album, job->sort, &job->count);
     }
     if (!job->tracks && job->folders) {
@@ -282,18 +283,18 @@ static void continue_now(void) {
     int count = candidate_count - candidate_index;
     if (count > 500) count = 500;
     if (count <= 0) return;
-    gui_plugin_free_string_array(batch, batch_count);
+    string_list_free(batch, batch_count);
     batch = calloc((size_t)count, sizeof(*batch));
     batch_count = 0;
     if (!batch) return;
     for (int i = 0; i < count; ++i) {
         batch[i] = strdup(candidates[candidate_index + i]);
-        if (!batch[i]) { gui_plugin_free_string_array(batch, i); batch = NULL; return; }
+        if (!batch[i]) { string_list_free(batch, i); batch = NULL; return; }
     }
     batch_count = count;
     candidate_index += count;
     if (candidate_index == candidate_count) {
-        gui_plugin_free_string_array(candidates, candidate_count);
+        string_list_free(candidates, candidate_count);
         candidates = NULL;
         candidate_count = candidate_index = 0;
     }

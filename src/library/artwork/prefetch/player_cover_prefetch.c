@@ -1,10 +1,12 @@
 #define _POSIX_C_SOURCE 200809L
 #include "player_cover_prefetch.h"
+#include "../../../core/math/byte_order.h"
 
 #include "../albumart/albumart.h"
 #include "../coordinator/artwork_coordinator.h"
 #include "../decode/cover_decode.h"
 #include "../cache/cover_raster_cache.h"
+#include "../../../core/system/runtime/crash_altstack.h"
 
 #include <limits.h>
 #include <pthread.h>
@@ -41,8 +43,6 @@ static request_t *pending;
 static uint64_t generation;
 static bool worker_running;
 
-extern void install_thread_crash_altstack(void) __attribute__((weak));
-
 static bool request_cancelled(uint64_t token) {
     bool current;
     pthread_mutex_lock(&state_lock);
@@ -68,18 +68,13 @@ static bool memory_budget_ok(size_t additional_bytes) {
     return system_get_mem_available_bytes() >= required;
 }
 
-static uint32_t le32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
 static bool generated_bmp_header(const uint8_t *header, size_t size,
                                  int *width, int *height) {
     if (size < 54 || header[0] != 'B' || header[1] != 'M' ||
-        le32(header + 14) < 40 || le32(header + 30) != 0 ||
+        load_le32(header + 14) < 40 || load_le32(header + 30) != 0 ||
         header[28] != 24 || header[29] != 0) return false;
-    int32_t w = (int32_t)le32(header + 18);
-    int32_t h = (int32_t)le32(header + 22);
+    int32_t w = (int32_t)load_le32(header + 18);
+    int32_t h = (int32_t)load_le32(header + 22);
     if (w != PREFETCH_SOURCE_SIDE || h != PREFETCH_SOURCE_SIDE) return false;
     if (width) *width = w;
     if (height) *height = h;

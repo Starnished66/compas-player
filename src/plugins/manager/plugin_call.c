@@ -30,6 +30,8 @@ bool plugin_push_callback(lua_State * L, int ref) {
     lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
     return true;
 }
+
+static int plugin_call_user_action(lua_State * L, int nargs, int nresults, int errfunc);
 bool plugin_call_report(lua_State * L, int nargs, bool user_action, const char * fmt, ...) {
     int rc = user_action ? plugin_call_user_action(L, nargs, 0, 0) : plugin_call(L, nargs, 0, 0);
     if (rc == LUA_OK) return true;
@@ -372,7 +374,7 @@ int plugin_call(lua_State * L, int nargs, int nresults, int errfunc) {
 static lua_State * plugin_user_action_owner;
 static bool plugin_user_action_used;
 
-int plugin_call_user_action(lua_State * L, int nargs, int nresults, int errfunc) {
+static int plugin_call_user_action(lua_State * L, int nargs, int nresults, int errfunc) {
     lua_State * saved_owner = plugin_user_action_owner;
     bool saved_used = plugin_user_action_used;
     plugin_user_action_owner = plugin_lua_main_state(L);

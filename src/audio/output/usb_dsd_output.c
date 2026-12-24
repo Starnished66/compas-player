@@ -183,83 +183,93 @@ static bool write_stage(usb_dsd_output_t *out, const uint8_t *data, uint64_t fra
     return true;
 }
 
-bool usb_dsd_output_write(usb_dsd_output_t *out, const int32_t *dop_words,
-                          uint64_t frames, uint64_t *frames_written) {
-    if (frames_written) *frames_written = 0;
-    if (!out || !out->pcm || out->poisoned || (!dop_words && frames)) return false;
-    if (!frames) return true;
-    if (out->native) {
-        /* Convert frame-wise per channel; interleaved channel bytes must not
-         * be grouped together into a wider native DSD word. */
-        uint64_t source_pos = 0;
-        if (out->word_bytes == 4 && out->carry_valid) {
-            int32_t pair[16];
-            for (unsigned int ch = 0; ch < out->channels; ch++) {
-                pair[ch] = out->carry[ch];
-                pair[out->channels + ch] = dop_words[ch];
-            }
-            for (unsigned int ch = 0; ch < out->channels; ch++) {
-                uint8_t b[4] = { dop_byte(pair[ch],0), dop_byte(pair[ch],1),
-                                 dop_byte(pair[out->channels + ch],0), dop_byte(pair[out->channels + ch],1) };
-                for (unsigned int j = 0; j < 4; j++) out->stage[ch * 4 + j] = b[out->little_endian ? 3-j : j];
-            }
-            uint64_t hardware_done = 0;
-            if (!write_stage(out, out->stage, 1, out->channels * 4u, &hardware_done)) {
-                out->poisoned = true;
-                return false;
-            }
-            out->carry_valid = false;
-            source_pos = 1;
-        }
-        uint64_t available = frames - source_pos;
-        uint64_t output_frames = out->word_bytes == 1 ? available * 2 :
-                                 out->word_bytes == 2 ? available : available / 2;
-        uint64_t output_done = 0;
-        while (output_done < output_frames) {
-            size_t max_out = sizeof(out->stage) / (out->channels * out->word_bytes);
-            uint64_t count = output_frames - output_done;
-            if (count > max_out) count = max_out;
-            for (uint64_t f = 0; f < count; f++) {
-                for (unsigned int ch = 0; ch < out->channels; ch++) {
-                    uint8_t b[4];
-                    if (out->word_bytes == 1) {
-                        uint64_t src = source_pos + (output_done + f) / 2;
-                        unsigned int which = (unsigned int)((output_done + f) % 2);
-                        b[0] = dop_byte(dop_words[src * out->channels + ch], which);
-                    } else if (out->word_bytes == 2) {
-                        uint64_t src = source_pos + output_done + f;
-                        b[0] = dop_byte(dop_words[src * out->channels + ch], 0);
-                        b[1] = dop_byte(dop_words[src * out->channels + ch], 1);
-                    } else {
-                        uint64_t src = source_pos + 2 * (output_done + f);
-                        b[0] = dop_byte(dop_words[src * out->channels + ch], 0);
-                        b[1] = dop_byte(dop_words[src * out->channels + ch], 1);
-                        b[2] = dop_byte(dop_words[(src + 1) * out->channels + ch], 0);
-                        b[3] = dop_byte(dop_words[(src + 1) * out->channels + ch], 1);
-                    }
-                    size_t at = ((size_t)f * out->channels + ch) * out->word_bytes;
-                    for (unsigned int j = 0; j < out->word_bytes; j++)
-                        out->stage[at + j] = b[out->little_endian ? out->word_bytes - 1 - j : j];
-                }
-            }
-            uint64_t hardware_done = 0;
-            if (!write_stage(out, out->stage, count, out->channels * out->word_bytes, &hardware_done)) {
-                uint64_t native_done = output_done + hardware_done;
-                uint64_t source_done = out->word_bytes == 1 ? native_done / 2 :
-                                       out->word_bytes == 2 ? native_done : native_done * 2;
-                if (frames_written) *frames_written = source_pos + source_done;
-                out->poisoned = true;
-                return false;
-            }
-            output_done += count;
-        }
-        if (out->word_bytes == 4 && (available & 1u)) {
-            for (unsigned int ch = 0; ch < out->channels; ch++) out->carry[ch] = dop_words[(frames - 1) * out->channels + ch];
-            out->carry_valid = true;
-        }
-        if (frames_written) *frames_written = frames;
-        return true;
+/* A 4-byte word holds two DoP frames: finish the one the last write left half done. */
+static bool write_native_carry(usb_dsd_output_t *out, const int32_t *dop_words) {
+    int32_t pair[16];
+    for (unsigned int ch = 0; ch < out->channels; ch++) {
+        pair[ch] = out->carry[ch];
+        pair[out->channels + ch] = dop_words[ch];
     }
+    for (unsigned int ch = 0; ch < out->channels; ch++) {
+        uint8_t b[4] = { dop_byte(pair[ch],0), dop_byte(pair[ch],1),
+                         dop_byte(pair[out->channels + ch],0), dop_byte(pair[out->channels + ch],1) };
+        for (unsigned int j = 0; j < 4; j++) out->stage[ch * 4 + j] = b[out->little_endian ? 3-j : j];
+    }
+    uint64_t hardware_done = 0;
+    if (!write_stage(out, out->stage, 1, out->channels * 4u, &hardware_done)) {
+        out->poisoned = true;
+        return false;
+    }
+    out->carry_valid = false;
+    return true;
+}
+
+/* Fills the stage with count hardware frames, starting at the given one. */
+static void pack_native(usb_dsd_output_t *out, const int32_t *dop_words, uint64_t first, uint64_t count) {
+    for (uint64_t f = 0; f < count; f++) {
+        for (unsigned int ch = 0; ch < out->channels; ch++) {
+            uint8_t b[4];
+            if (out->word_bytes == 1) {
+                uint64_t src = (first + f) / 2;
+                unsigned int which = (unsigned int)((first + f) % 2);
+                b[0] = dop_byte(dop_words[src * out->channels + ch], which);
+            } else if (out->word_bytes == 2) {
+                uint64_t src = first + f;
+                b[0] = dop_byte(dop_words[src * out->channels + ch], 0);
+                b[1] = dop_byte(dop_words[src * out->channels + ch], 1);
+            } else {
+                uint64_t src = 2 * (first + f);
+                b[0] = dop_byte(dop_words[src * out->channels + ch], 0);
+                b[1] = dop_byte(dop_words[src * out->channels + ch], 1);
+                b[2] = dop_byte(dop_words[(src + 1) * out->channels + ch], 0);
+                b[3] = dop_byte(dop_words[(src + 1) * out->channels + ch], 1);
+            }
+            size_t at = ((size_t)f * out->channels + ch) * out->word_bytes;
+            for (unsigned int j = 0; j < out->word_bytes; j++)
+                out->stage[at + j] = b[out->little_endian ? out->word_bytes - 1 - j : j];
+        }
+    }
+}
+
+static bool write_native(usb_dsd_output_t *out, const int32_t *dop_words, uint64_t frames,
+                         uint64_t *frames_written) {
+    /* Convert frame-wise per channel; interleaved channel bytes must not
+     * be grouped together into a wider native DSD word. */
+    uint64_t source_pos = 0;
+    if (out->word_bytes == 4 && out->carry_valid) {
+        if (!write_native_carry(out, dop_words)) return false;
+        source_pos = 1;
+    }
+    uint64_t available = frames - source_pos;
+    uint64_t output_frames = out->word_bytes == 1 ? available * 2 :
+                             out->word_bytes == 2 ? available : available / 2;
+    uint64_t output_done = 0;
+    while (output_done < output_frames) {
+        size_t max_out = sizeof(out->stage) / (out->channels * out->word_bytes);
+        uint64_t count = output_frames - output_done;
+        if (count > max_out) count = max_out;
+        pack_native(out, dop_words + source_pos * out->channels, output_done, count);
+        uint64_t hardware_done = 0;
+        if (!write_stage(out, out->stage, count, out->channels * out->word_bytes, &hardware_done)) {
+            uint64_t native_done = output_done + hardware_done;
+            uint64_t source_done = out->word_bytes == 1 ? native_done / 2 :
+                                   out->word_bytes == 2 ? native_done : native_done * 2;
+            if (frames_written) *frames_written = source_pos + source_done;
+            out->poisoned = true;
+            return false;
+        }
+        output_done += count;
+    }
+    if (out->word_bytes == 4 && (available & 1u)) {
+        for (unsigned int ch = 0; ch < out->channels; ch++) out->carry[ch] = dop_words[(frames - 1) * out->channels + ch];
+        out->carry_valid = true;
+    }
+    if (frames_written) *frames_written = frames;
+    return true;
+}
+
+static bool write_dop(usb_dsd_output_t *out, const int32_t *dop_words, uint64_t frames,
+                      uint64_t *frames_written) {
     uint64_t done = 0;
     while (done < frames) {
         uint64_t count = frames - done;
@@ -289,6 +299,15 @@ bool usb_dsd_output_write(usb_dsd_output_t *out, const int32_t *dop_words,
     }
     if (frames_written) *frames_written = frames;
     return true;
+}
+
+bool usb_dsd_output_write(usb_dsd_output_t *out, const int32_t *dop_words,
+                          uint64_t frames, uint64_t *frames_written) {
+    if (frames_written) *frames_written = 0;
+    if (!out || !out->pcm || out->poisoned || (!dop_words && frames)) return false;
+    if (!frames) return true;
+    return out->native ? write_native(out, dop_words, frames, frames_written)
+                       : write_dop(out, dop_words, frames, frames_written);
 }
 
 void usb_dsd_output_close(usb_dsd_output_t *out) {

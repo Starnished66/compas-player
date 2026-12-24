@@ -24,14 +24,6 @@ static void source_cache_invalidate_locked(void) {
     source_cache_clock = 0;
 }
 
-void catalog_source_cache_reset(void) {
-    pthread_mutex_lock(&source_cache_mutex);
-    source_cache_invalidate_locked();
-    source_cache_revision[0] = '\0';
-    source_cache_revision_valid = false;
-    pthread_mutex_unlock(&source_cache_mutex);
-}
-
 bool catalog_source_cache_resolve(const char * revision, int64_t representative_id,
                                   catalog_source_cache_loader_t loader, void * context,
                                   catalog_source_resolution_t * out_resolution) {

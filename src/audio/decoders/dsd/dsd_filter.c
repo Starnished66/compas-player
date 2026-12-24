@@ -174,10 +174,6 @@ void dsd_filter_design_release(const dsd_filter_design_t * design) {
     pthread_mutex_unlock(&design_mutex);
 }
 
-int dsd_filter_groups(const dsd_filter_design_t * design) {
-    return design->groups;
-}
-
 int dsd_filter_bytes_per_output(const dsd_filter_design_t * design) {
     return design->bytes_per_output;
 }

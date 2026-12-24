@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "ui_fonts.h"
+#include "../../../core/time/monotonic.h"
 
 #include "lvgl/lvgl.h"
 #include "ui_font_manifest.h"
@@ -67,13 +68,6 @@ static const char * font_root(void)
 #else
     return "/usr/resource/fonts";
 #endif
-}
-
-static uint64_t monotonic_us(void)
-{
-    struct timespec ts;
-    if(clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL;
 }
 
 static bool build_disk_path(const char * root, const char * filename,

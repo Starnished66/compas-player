@@ -1,4 +1,5 @@
 #include "firmware_update.h"
+#include "../process/environ.h"
 #include "../../network/firmware/firmware_ota.h"
 #include "../../hardware/input/input_device_utils.h"
 #include "../../ui/library/browse/gui_library.h"
@@ -35,18 +36,6 @@ static enum { UPDATE_OWNER_NONE, UPDATE_OWNER_MANUAL, UPDATE_OWNER_OTA } update_
 static bool recovery_from_ota;
 static char manual_path[512];
 static int phase_log_fd = -1; /* owned by the single recovery worker */
-
-static const char * board_image(void) {
-#if defined(BOARD_R3PROII)
-    return "r3proii.upt";
-#elif defined(BOARD_R3II_2025)
-    return "r3ii_2025.upt";
-#elif defined(BOARD_TEMPOTEC_V1)
-    return "v1.upt";
-#else
-    return "r1.upt";
-#endif
-}
 
 static bool same_file_snapshot(const struct stat * left, const struct stat * right) {
     return left->st_dev == right->st_dev && left->st_ino == right->st_ino &&
@@ -144,14 +133,14 @@ bool firmware_update_scan_checked(char * out_path, size_t out_size, char * error
         return false;
     }
     char path[512];
-    int n = snprintf(path, sizeof(path), "%s/%s", FIRMWARE_UPDATE_SD_ROOT, board_image());
+    int n = snprintf(path, sizeof(path), "%s/%s", FIRMWARE_UPDATE_SD_ROOT, firmware_ota_board_asset());
     struct stat st;
     if (n < 0 || (size_t) n >= sizeof(path)) {
         snprintf(error, error_size, TR("The firmware path is too long."));
         return false;
     }
     if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
-        snprintf(error, error_size, TR("Use a regular %s file in the SD card root."), board_image());
+        snprintf(error, error_size, TR("Use a regular %s file in the SD card root."), firmware_ota_board_asset());
         return false;
     }
     n = snprintf(out_path, out_size, "%s", path);
@@ -163,14 +152,12 @@ bool firmware_update_scan_checked(char * out_path, size_t out_size, char * error
     return true;
 }
 
-bool firmware_update_scan(char * out_path, size_t out_size) {
+static bool firmware_update_scan(char * out_path, size_t out_size) {
     char error[160];
     return firmware_update_scan_checked(out_path, out_size, error, sizeof(error));
 }
 
 #ifndef HOST_BUILD
-extern char ** environ;
-
 /* Prepare descriptor closures in the parent. posix_spawn avoids libc directory
  * allocation in a forked, multithreaded child and tools inherit no player fds.
  * Never terminate NAND helpers on a UI deadline: let the operation finish and
@@ -367,17 +354,15 @@ static bool prepare_recovery(const char * path, bool startup) {
 #endif
 }
 
-bool firmware_update_enter_recovery_for_path(const char * path) {
-    if (!path || !reserve_update(false)) return false;
-    return prepare_recovery(path, false);
-}
-
 bool firmware_update_enter_ota_recovery_for_path(const char * path) {
     if (!path || !reserve_update(true)) return false;
     return prepare_recovery(path, false);
 }
 
-void firmware_update_enter_recovery(void) {
+/* Early-boot entry, run to the end on the caller's thread. The file is
+ * picked and checked again, and the recovery flag is verified before the
+ * reboot. */
+static void firmware_update_enter_recovery(void) {
     char path[512];
     if (firmware_update_scan(path, sizeof(path)) && reserve_update(false)) prepare_recovery(path, true);
 }

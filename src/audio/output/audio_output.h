@@ -73,10 +73,6 @@ bool audio_output_is_dop_active(void);
 /* True when the local sound card has a DOP_EN control. */
 bool audio_output_dop_supported(void);
 
-/* True when the DAC already refused a DoP stream at this rate this session.
- * Call from the output owner thread. */
-bool audio_output_dop_rate_refused(unsigned int sample_rate);
-
 /* Blocks to write S16 frames to the open output (local tinyalsa, or BT/USB aplay pipe; BT widens S16 into its S24 pipe).
  * Local and USB S24 paths require audio_output_write_s24(). Returns true only if all frames were delivered.
  * If out_frames_written is non-NULL, stores the exact count delivered before any error.

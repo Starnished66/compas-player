@@ -1,7 +1,6 @@
 #include "gui_screen_off_memory.h"
 #include "gui.h"
 #include "../library/library_thumbnails.h"
-#include "../player/screen/gui_lyrics.h"
 #include "../network/subsonic/gui_subsonic_covers.h"
 #include "../../core/system/logging/db_log.h"
 #include "lvgl/src/draw/sw/lv_draw_sw_private.h"
@@ -16,7 +15,6 @@ static void release_decoded_images(void) {
     library_thumbnails_release_memory();
     gui_subsonic_covers_shutdown();
     gui_player_release_memory_for_screen_off();
-    gui_lyrics_release_memory_for_external_session();
     lv_draw_sw_image_cache_clear();
     /* Last, once no widget points at a descriptor that may be cached. */
     lv_image_cache_drop(NULL);

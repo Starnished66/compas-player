@@ -1,4 +1,6 @@
 #include "gui.h"
+#include "../player/transport/player_volume_popup.h"
+#include "../../core/time/monotonic.h"
 #include "../widgets/cover_flow/cover_flow.h"
 #include "../settings/controls/gui_external_controls.h"
 #include "../text/i18n/i18n.h"
@@ -34,9 +36,7 @@
 #ifdef UI_PERF_TRACE
 #include "../diagnostics/ui_frame_trace.h"
 uint64_t ui_perf_now_us(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000000ULL + (uint64_t) ts.tv_nsec / 1000ULL;
+    return monotonic_us();
 }
 
 /* Numeric control sections share the bounded tracer, including ordinary ticks
@@ -196,7 +196,6 @@ static void player_ui_timer_cb(lv_timer_t * timer) {
     gui_player_poll_stream_metadata();
     poll_cover_decode();
     gui_lyrics_poll_load();
-    gui_lyrics_poll_backdrop();
     gui_player_poll_confirmed_playback();
     gui_player_poll_waveform();
 
@@ -470,7 +469,7 @@ static void poll_car_mode(void) {
     } else {
         /* Keep the sysfs directory/file reads completely out of the
          * normal 500ms control path when Car Mode is disabled. */
-        /* Do not fall back to charge_limiter_is_holding() on UNKNOWN: under voltage-cap limiting it only indicates
+        /* Do not take an applied voltage cap as external power on UNKNOWN: it only means
          * the 4.2 V register write succeeded and does not prove external power is still connected. Treat UNKNOWN as ambiguous. */
         car_mode_sample_power(s, battery_get_external_power_state());
     }

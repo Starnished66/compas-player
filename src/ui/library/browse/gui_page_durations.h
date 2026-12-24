@@ -27,4 +27,3 @@ int gui_page_durations_plan(int * miss, int max, void (*hit)(int index, const du
 /* A probe result for page index `index`: stores it in the cache. */
 void gui_page_durations_note_probe(int index, const audio_current_format_info_t * info);
 void gui_page_durations_note_failed(int index);
-void gui_page_durations_shutdown(void);

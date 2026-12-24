@@ -87,6 +87,43 @@ drmp3_uint32 mp3_build_seek_points_cancellable(drmp3 * scan, uint64_t total_pcm_
     return placed;
 }
 
+#if !defined(DR_FLAC_NO_CRC)
+/* Moves on to a frame shortly after the current one. True only if it landed exactly there. */
+static bool flac_move_forward(drflac * flac, uint64_t frame) {
+    uint64_t distance = frame - flac->currentPCMFrame;
+    if (drflac__seek_forward_by_pcm_frames(flac, distance) == distance) {
+        uint64_t block_frames = flac->currentFLACFrame.header.blockSizeInPCMFrames;
+        uint64_t remaining = flac->currentFLACFrame.pcmFramesRemaining;
+        if (block_frames > 0 && remaining <= block_frames) {
+            drflac_uint64 frame_start = 0;
+            drflac__get_pcm_frame_range_of_current_flac_frame(flac, &frame_start, NULL);
+            uint64_t consumed = block_frames - remaining;
+            if (frame_start <= UINT64_MAX - consumed && frame_start + consumed == frame)
+                return true;
+        }
+    }
+    return false;
+}
+
+/* The byte where `frame` should be, judging by how far it is between the two known positions. */
+static bool flac_interpolate_probe(uint64_t frame, uint64_t close_enough, uint64_t byte_lo, uint64_t byte_hi,
+                                   uint64_t pcm_lo, uint64_t pcm_hi, uint64_t * probe) {
+    /* Bias one maximum block earlier so interpolation can settle
+     * on a candidate frame before the exact sample target. */
+    uint64_t bias = close_enough / 2;
+    uint64_t wanted = frame - pcm_lo > bias ? frame - bias : pcm_lo;
+    double fraction = (double)(wanted - pcm_lo) / (double)(pcm_hi - pcm_lo);
+    double scaled = (double)(byte_hi - byte_lo) * fraction;
+    if (!isfinite(scaled) || scaled < 0.0 ||
+        scaled >= (double)(byte_hi - byte_lo)) return false;
+
+    uint64_t delta = (uint64_t)scaled;
+    if (delta >= byte_hi - byte_lo) return false;
+    *probe = byte_lo + delta;
+    return true;
+}
+#endif
+
 /* Local waveform previews can use the compressed file span as an approximate
  * PCM-to-byte map. dr_flac validates each probe by decoding its candidate
  * frame and checking CRC; the returned byte offset is the probe location, not
@@ -115,18 +152,7 @@ bool waveform_flac_seeded_seek(decoder_t * dec, uint64_t frame,
          * short distance forward instead of probing the file again. */
         if (frame >= flac->currentPCMFrame &&
             frame - flac->currentPCMFrame <= close_enough) {
-            uint64_t distance = frame - flac->currentPCMFrame;
-            if (drflac__seek_forward_by_pcm_frames(flac, distance) == distance) {
-                uint64_t block_frames = flac->currentFLACFrame.header.blockSizeInPCMFrames;
-                uint64_t remaining = flac->currentFLACFrame.pcmFramesRemaining;
-                if (block_frames > 0 && remaining <= block_frames) {
-                    drflac_uint64 frame_start = 0;
-                    drflac__get_pcm_frame_range_of_current_flac_frame(flac, &frame_start, NULL);
-                    uint64_t consumed = block_frames - remaining;
-                    if (frame_start <= UINT64_MAX - consumed && frame_start + consumed == frame)
-                        return !(cancel && cancel(user));
-                }
-            }
+            if (flac_move_forward(flac, frame)) return !(cancel && cancel(user));
             if (cancel && cancel(user)) return false;
             /* Skipping a CRC-bad frame can advance decoded sample counts
              * without landing at the requested header-based PCM position. */
@@ -144,18 +170,8 @@ bool waveform_flac_seeded_seek(decoder_t * dec, uint64_t frame,
              pcm_lo <= frame && pcm_hi > frame; ++attempt) {
             if (cancel && cancel(user)) return false;
 
-            /* Bias one maximum block earlier so interpolation can settle
-             * on a candidate frame before the exact sample target. */
-            uint64_t bias = close_enough / 2;
-            uint64_t wanted = frame - pcm_lo > bias ? frame - bias : pcm_lo;
-            double fraction = (double)(wanted - pcm_lo) / (double)(pcm_hi - pcm_lo);
-            double scaled = (double)(byte_hi - byte_lo) * fraction;
-            if (!isfinite(scaled) || scaled < 0.0 ||
-                scaled >= (double)(byte_hi - byte_lo)) break;
-
-            uint64_t delta = (uint64_t)scaled;
-            if (delta >= byte_hi - byte_lo) break;
-            uint64_t probe = byte_lo + delta;
+            uint64_t probe;
+            if (!flac_interpolate_probe(frame, close_enough, byte_lo, byte_hi, pcm_lo, pcm_hi, &probe)) break;
             drflac_uint64 probe_offset = probe;
             if (!drflac__seek_to_approximate_flac_frame_to_byte(
                     flac, probe, byte_lo, byte_hi, &probe_offset)) break;

@@ -1,4 +1,5 @@
 #include "duration_cache.h"
+#include "../../../core/time/monotonic.h"
 #include "duration_cache_internal.h"
 #include "../../../core/persistence/storage_paths.h"
 #include "../../../core/process/worker_thread.h"
@@ -41,7 +42,6 @@ int64_t dc_merge_backoff_ms;
 static dc_store_t store = { .dirfd = -1 };
 static bool (*mount_check)(void);
 static uint32_t debounce_ms = 5000, max_age_ms = 60000;
-static char path_override[PATH_MAX];
 
 static void init_conds(void) {
     pthread_condattr_t attr;
@@ -54,9 +54,7 @@ static void init_conds(void) {
 }
 
 int64_t dc_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    return (int64_t) monotonic_ms();
 }
 
 static void wait_until(pthread_cond_t * cond, int64_t deadline_ms) {
@@ -69,7 +67,7 @@ void dc_table_ref(dc_table_t * t) { if (t) t->refs++; }
 void dc_table_unref(dc_table_t * t) { if (t && --t->refs == 0) free(t); }
 
 static const char * file_path(void) {
-    return path_override[0] ? path_override : storage_sd_path(COMPAS_STORAGE_DIR "/durations.bin");
+    return storage_sd_path(COMPAS_STORAGE_DIR "/durations.bin");
 }
 
 uint64_t duration_cache_key(const char * path, int64_t mtime, int64_t size) {
@@ -288,10 +286,6 @@ bool duration_cache_get_key(uint64_t key, duration_info_t * out) {
     return found;
 }
 
-bool duration_cache_get(const char * path, int64_t mtime, int64_t size, duration_info_t * out) {
-    return duration_cache_get_key(duration_cache_key(path, mtime, size), out);
-}
-
 bool duration_cache_wait_loaded(void) {
     pthread_once(&cond_once, init_conds);
     pthread_mutex_lock(&dc_lock);
@@ -318,17 +312,6 @@ bool duration_cache_wait_loaded(void) {
 
 bool duration_cache_get_blocking(uint64_t key, duration_info_t * out) {
     return duration_cache_wait_loaded() && duration_cache_get_key(key, out);
-}
-
-void duration_cache_wait_merged(void) {
-    if (!duration_cache_wait_loaded()) return;
-    pthread_mutex_lock(&dc_lock);
-    while (dc_pending_count > 0 || dc_inflight_count > 0) {
-        merge_requested = true;
-        if (!ensure_worker_locked()) { pthread_mutex_unlock(&dc_lock); (void) dc_do_merge(); pthread_mutex_lock(&dc_lock); continue; }
-        wait_until(&dc_flushed_cond, dc_now_ms() + 50);
-    }
-    pthread_mutex_unlock(&dc_lock);
 }
 
 uint32_t duration_cache_epoch(void) {
@@ -377,13 +360,6 @@ bool duration_info_is_failed(const duration_info_t * info) {
     return info && (info->flags & DURATION_CACHE_FLAG_FAILED);
 }
 
-size_t duration_cache_count(void) {
-    pthread_mutex_lock(&dc_lock);
-    size_t n = (dc_cur ? dc_cur->count : 0) + dc_inflight_count + dc_pending_count;
-    pthread_mutex_unlock(&dc_lock);
-    return n;
-}
-
 bool duration_cache_flush_bounded(uint32_t timeout_ms) {
     pthread_once(&cond_once, init_conds);
     int64_t deadline = dc_now_ms() + timeout_ms;
@@ -398,8 +374,6 @@ bool duration_cache_flush_bounded(uint32_t timeout_ms) {
     pthread_mutex_unlock(&dc_lock);
     return ok;
 }
-
-bool duration_cache_flush(void) { return duration_cache_flush_bounded(60000); }
 
 void duration_cache_new_storage_epoch(void) {
     pthread_once(&cond_once, init_conds);
@@ -419,31 +393,9 @@ void duration_cache_new_storage_epoch(void) {
     pthread_mutex_unlock(&dc_lock);
 }
 
-void duration_cache_reset(void) { duration_cache_new_storage_epoch(); }
-
-void duration_cache_set_path(const char * path) {
-    pthread_mutex_lock(&dc_lock);
-    snprintf(path_override, sizeof(path_override), "%s", path ? path : "");
-    pthread_mutex_unlock(&dc_lock);
-}
-
 void duration_cache_set_mount_check(bool (*is_mounted)(void)) {
     pthread_mutex_lock(&dc_lock);
     mount_check = is_mounted;
     pthread_mutex_unlock(&dc_lock);
 }
 
-bool duration_cache_read_only(void) {
-    pthread_mutex_lock(&dc_lock);
-    bool r = read_only;
-    pthread_mutex_unlock(&dc_lock);
-    return r;
-}
-
-void duration_cache_set_timing(uint32_t debounce, uint32_t max_age) {
-    pthread_mutex_lock(&dc_lock);
-    debounce_ms = debounce;
-    max_age_ms = max_age;
-    pthread_cond_signal(&work_cond);
-    pthread_mutex_unlock(&dc_lock);
-}

@@ -6,7 +6,6 @@
 /* Declarations shared between the gui_network_*.c files. Everything in
  * here is private to src/ui/network; the public API is gui_network.h. */
 
-
 #define WIFI_MAX_RESULTS 32
 #define WIFI_MAX_SAVED 32
 
@@ -83,12 +82,9 @@ void gui_network_usb_dac_build(void);
 void gui_network_usb_dac_refresh(void);
 bool gui_network_usb_dac_screen_visible(void);
 void gui_network_usb_dac_teardown(void);
-void stop_local_playback(void);
-void disable_bt_dac_mode(void);
 void disable_airplay_mode(void);
 bool gui_network_airplay_stop_pending(void);
 void gui_network_bt_dac_poll_enable(void);
-void bt_dac_settings_row_cb(lv_event_t * e);
 void format_rate(char * out, size_t size, unsigned int rate);
 void populate_airplay_screen(void);
 void airplay_tile_cb(lv_event_t * e);
@@ -115,7 +111,6 @@ void gui_network_services_cancel(void);
 /* gui_network_choice.c */
 void gui_network_choice_settings_build(void);
 void gui_network_choice_settings_teardown(void);
-
 
 /* gui_network_bt_dac.c */
 void gui_network_bt_dac_build(void);

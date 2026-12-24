@@ -1,4 +1,5 @@
 #include "gui_emulators.h"
+#include "../../../core/process/environ.h"
 #include "../../../core/system/runtime/board_config.h"
 
 #include "../../../audio/engine/audio.h"
@@ -40,8 +41,6 @@
 #define EMULATOR_BOARD "r1"
 #endif
 #endif
-
-extern char ** environ;
 
 #define EMULATOR_SUBTITLE_MAX 288 /* up to eight system names */
 

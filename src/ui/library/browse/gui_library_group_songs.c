@@ -79,7 +79,7 @@ bool group_songs_edit_mode = false;
  * strcmp every entry again. The two setters below are the only writers of the entry array and
  * paths (the probe path only rewrites titles), and each bumps the generation. */
 static uint64_t group_songs_entries_generation;
-uint64_t group_songs_entries_generation_get(void) { return group_songs_entries_generation; }
+static uint64_t group_songs_entries_generation_get(void) { return group_songs_entries_generation; }
 static struct {
     bool valid;
     uint64_t generation;
@@ -309,14 +309,9 @@ void group_songs_compact_context(int index) {
         open_song_context_menu(group_songs_entries[index].path);
 }
 
-void group_songs_compact_probe_update(int page_index, const char * detail, unsigned seconds) {
+static void group_songs_compact_probe_update(int page_index, const char * detail, unsigned seconds) {
     if (!compact_list_is_live(group_songs_list) || page_index < 0 || page_index >= group_songs_visible_count()) return;
     group_songs_compact_update_label(group_probe_page_start + page_index, detail, seconds);
-}
-
-void group_song_row_click_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_SHORT_CLICKED) return;
-    group_play_at((int) (intptr_t) lv_event_get_user_data(e));
 }
 
 int playlist_start_source;
@@ -372,13 +367,6 @@ bool group_songs_album_layout(void) {
     return group_songs_source_is_album && group_songs_music_submenu && !group_songs_edit_m3u_path;
 }
 
-void group_song_row_long_press_cb(lv_event_t * e) {
-    if (library_rescan_active) return;
-    if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-    int pos = (int) (intptr_t) lv_event_get_user_data(e);
-    open_song_context_menu(group_songs_entries[pos].path);
-}
-
 static int group_probe_batch_index[GROUP_SONGS_PAGE_SIZE]; /* probe job index -> page index */
 static uint64_t group_probe_lookup_generation;
 
@@ -420,72 +408,45 @@ static void group_probe_schedule_retry(void) {
     group_probe_retry_tick = lv_tick_get();
 }
 
-void gui_library_poll_track_probes(void) {
-    bool artist_visible = artist_albums_screen && lv_screen_active() == artist_albums_screen &&
-                          group_probe_storage_available && backlight_screen_is_on();
-    gui_artist_data_poll(artist_visible);
-    if (artist_albums_list && gui_artist_page_poll(artist_albums_list, artist_visible) &&
-        !compact_list_rederive_cached(artist_albums_list, artist_album_rederive_row, NULL))
-        compact_list_refetch(artist_albums_list);
-    bool visible = group_songs_screen && lv_screen_active() == group_songs_screen &&
-                   group_songs_music_submenu && group_probe_storage_available && backlight_screen_is_on();
-    if (!visible && group_probe_job && group_probe_job_generation == group_probe_generation)
-        cancel_group_song_probes();
-    /* The album header's whole-album probe waits for the page's own probe. */
-    if (gui_album_header_poll(visible && group_songs_album_layout(),
-                              visible && group_songs_album_layout() && !group_probe_job &&
-                              group_probe_requested_generation == group_probe_generation)) {
-        group_songs_compact_header_refresh();
-        refresh_group_songs_now_playing_indicator(); /* wrapped chips moved the rows */
-    }
-
-    if (group_probe_job) {
-        bool current = visible && group_probe_job_generation == group_probe_generation;
-        /* Take the completion snapshot before draining results, so a final
-         * result published just after next() returns false is not lost. */
-        bool done = track_probe_job_done(group_probe_job);
-        bool drained = false;
-        if (current) {
-            /* Limit label work per tick; never rebuild the list or reset
-             * its scroll position when a probe completes. */
-            for (int budget = 0; budget < 4; ++budget) {
-                size_t index;
-                audio_current_format_info_t info;
-                if (!track_probe_job_next(group_probe_job, &index, &info)) {
-                    drained = true;
-                    break;
-                }
-                if (budget == 3) ui_wake_notify(); /* budget spent with results left: come back next pass */
-                if (index >= GROUP_SONGS_PAGE_SIZE) continue;
-                int page_index = group_probe_batch_index[index];
-                int pos = group_probe_page_start + page_index;
-                if (pos >= group_songs_count) continue;
-                if (!info.valid || !(info.duration_seconds > 0.0 &&
-                    info.duration_seconds <= UINT_MAX - 1.0)) {
-                    /* Remembered only when the format itself was rejected. */
-                    if (!info.valid && track_probe_job_confirmed_failure(group_probe_job, index)) {
-                        gui_page_durations_note_failed(page_index);
-                        if (group_songs_album_layout()) {
-                            duration_info_t failed = { .bit_depth = DURATION_PROBE_REVISION,
-                                                       .flags = DURATION_CACHE_FLAG_FAILED };
-                            gui_album_header_note_cached(pos, &failed);
-                        }
-                    }
-                    continue;
-                }
-                gui_page_durations_note_probe(page_index, &info);
-                if (group_songs_album_layout()) gui_album_header_note_probe(pos, &info);
-                apply_group_probe_row(page_index, (unsigned int)(info.duration_seconds + 0.5), info.codec);
+static void apply_group_probe_result(size_t index, const audio_current_format_info_t * info) {
+    if (index >= GROUP_SONGS_PAGE_SIZE) return;
+    int page_index = group_probe_batch_index[index];
+    int pos = group_probe_page_start + page_index;
+    if (pos >= group_songs_count) return;
+    if (!info->valid || !(info->duration_seconds > 0.0 &&
+        info->duration_seconds <= UINT_MAX - 1.0)) {
+        /* Remembered only when the format itself was rejected. */
+        if (!info->valid && track_probe_job_confirmed_failure(group_probe_job, index)) {
+            gui_page_durations_note_failed(page_index);
+            if (group_songs_album_layout()) {
+                duration_info_t failed = { .bit_depth = DURATION_PROBE_REVISION,
+                                           .flags = DURATION_CACHE_FLAG_FAILED };
+                gui_album_header_note_cached(pos, &failed);
             }
         }
-        if (done && (!current || drained)) {
-            track_probe_job_destroy(group_probe_job);
-            group_probe_job = NULL;
-        }
-    }
-
-    if (!visible || group_probe_job || group_probe_requested_generation == group_probe_generation)
         return;
+    }
+    gui_page_durations_note_probe(page_index, info);
+    if (group_songs_album_layout()) gui_album_header_note_probe(pos, info);
+    apply_group_probe_row(page_index, (unsigned int)(info->duration_seconds + 0.5), info->codec);
+}
+
+/* Limit label work per tick; never rebuild the list or reset its scroll position when a probe
+ * completes. True once no results are left. */
+static bool drain_group_probe_results(void) {
+    for (int budget = 0; budget < 4; ++budget) {
+        size_t index;
+        audio_current_format_info_t info;
+        if (!track_probe_job_next(group_probe_job, &index, &info)) {
+            return true;
+        }
+        if (budget == 3) ui_wake_notify(); /* budget spent with results left: come back next pass */
+        apply_group_probe_result(index, &info);
+    }
+    return false;
+}
+
+static void start_group_probe(void) {
     if (group_probe_retry_pending && lv_tick_elaps(group_probe_retry_tick) < 1000) return;
     int count = group_songs_visible_count();
     if (count <= 0) return;
@@ -521,6 +482,43 @@ void gui_library_poll_track_probes(void) {
     group_probe_job_generation = group_probe_generation;
 }
 
+void gui_library_poll_track_probes(void) {
+    bool artist_visible = artist_albums_screen && lv_screen_active() == artist_albums_screen &&
+                          group_probe_storage_available && backlight_screen_is_on();
+    gui_artist_data_poll(artist_visible);
+    if (artist_albums_list && gui_artist_page_poll(artist_albums_list, artist_visible) &&
+        !compact_list_rederive_cached(artist_albums_list, artist_album_rederive_row, NULL))
+        compact_list_refetch(artist_albums_list);
+    bool visible = group_songs_screen && lv_screen_active() == group_songs_screen &&
+                   group_songs_music_submenu && group_probe_storage_available && backlight_screen_is_on();
+    if (!visible && group_probe_job && group_probe_job_generation == group_probe_generation)
+        cancel_group_song_probes();
+    /* The album header's whole-album probe waits for the page's own probe. */
+    if (gui_album_header_poll(visible && group_songs_album_layout(),
+                              visible && group_songs_album_layout() && !group_probe_job &&
+                              group_probe_requested_generation == group_probe_generation)) {
+        group_songs_compact_header_refresh();
+        refresh_group_songs_now_playing_indicator(); /* wrapped chips moved the rows */
+    }
+
+    if (group_probe_job) {
+        bool current = visible && group_probe_job_generation == group_probe_generation;
+        /* Take the completion snapshot before draining results, so a final
+         * result published just after next() returns false is not lost. */
+        bool done = track_probe_job_done(group_probe_job);
+        bool drained = current && drain_group_probe_results();
+        if (done && (!current || drained)) {
+            track_probe_job_destroy(group_probe_job);
+            group_probe_job = NULL;
+        }
+    }
+
+    if (visible && !group_probe_job && group_probe_requested_generation != group_probe_generation)
+        start_group_probe();
+}
+
+static void group_songs_place_now_playing_bar(bool laid_out);
+
 /* Updates the compact pooled marker during browsing and the legacy overlay
  * bar in edit mode, without rebuilding or scrolling the current page. */
 void refresh_group_songs_now_playing_indicator(void) {
@@ -528,7 +526,7 @@ void refresh_group_songs_now_playing_indicator(void) {
 }
 
 /* `laid_out`: the list's layout is already current. */
-void group_songs_place_now_playing_bar(bool laid_out) {
+static void group_songs_place_now_playing_bar(bool laid_out) {
     /* Search results can include songs outside the underlying list's page. */
     refresh_group_songs_search_now_playing();
     int match = group_songs_now_playing_index();
@@ -640,7 +638,7 @@ static void show_group_songs_editable_impl(const char * name, const group_song_e
 }
 
 void show_group_songs_editable(const char * name, const group_song_entry_t * entries, int count,
-                                       const char * editable_m3u_path, bool music_submenu) {
+                               const char * editable_m3u_path, bool music_submenu) {
     show_group_songs_editable_impl(name, entries, count, editable_m3u_path, music_submenu, false);
 }
 
@@ -653,7 +651,7 @@ void show_group_songs(const char * name, const group_song_entry_t * entries, int
 }
 
 void show_music_group_songs_impl(const char * name, const char * album_artist, const char * artist_filter,
-                                        const group_song_entry_t * entries, int count, bool take_ownership) {
+                                 const group_song_entry_t * entries, int count, bool take_ownership) {
     group_songs_refresh_source = GROUP_SONGS_REFRESH_ALBUM;
     snprintf(group_songs_refresh_album, sizeof(group_songs_refresh_album), "%s", name ? name : "");
     snprintf(group_songs_refresh_album_artist, sizeof(group_songs_refresh_album_artist), "%s",
@@ -669,7 +667,7 @@ void show_music_group_songs_impl(const char * name, const char * album_artist, c
  * plain show_group_songs()'s own default. Caller must not free `entries`
  * after this call -- ownership has moved to group_songs_entries. */
 void show_group_songs_take_ownership(const char * name, group_song_entry_t * entries, int count,
-                                            bool push_screen) {
+                                     bool push_screen) {
     char * source_title = strdup(name ? name : "");
     if (!source_title) {
         free_group_song_entries(entries, count);

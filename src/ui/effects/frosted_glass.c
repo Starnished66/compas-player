@@ -17,7 +17,7 @@
  * a contiguous row, `width` for a vertical pass down a column. Edges are
  * clamped (repeats the edge pixel) rather than wrapping or zero-padding,
  * so the blur doesn't darken/lighten near the image boundary. */
-void box_blur_1d(const uint8_t * src, uint8_t * dst, int length, int stride, int radius) {
+static void box_blur_1d(const uint8_t * src, uint8_t * dst, int length, int stride, int radius) {
     if (length <= 0) return;
     int window = radius * 2 + 1;
     int sum = 0;
@@ -370,27 +370,14 @@ uint8_t * frosted_glass_blur_rgb565_layers_cancelable(const uint16_t * source,
     return out;
 }
 
-uint8_t * frosted_glass_blur_rgb565_cancelable(const uint16_t * source,
-                                              int source_width, int source_height,
-                                              int out_width, int out_height,
-                                              int blur_radius, int blur_passes,
-                                              int darken_num, int darken_den,
-                                              bool mirror_y,
-                                              frosted_glass_cancel_fn cancel_cb,
-                                              void * user_data) {
-    return frosted_glass_blur_rgb565_layers_cancelable(source, source_width, source_height,
-        out_width, out_height, blur_radius, blur_passes, darken_num, darken_den, 0, 0, 0, 0,
-        mirror_y, cancel_cb, user_data);
-}
-
 uint8_t * frosted_glass_blur_rgb565(const uint16_t * source,
                                     int source_width, int source_height,
                                     int out_width, int out_height,
                                     int blur_radius, int blur_passes,
                                     int darken_num, int darken_den,
                                     bool mirror_y) {
-    return frosted_glass_blur_rgb565_cancelable(source, source_width, source_height,
-        out_width, out_height, blur_radius, blur_passes, darken_num, darken_den,
+    return frosted_glass_blur_rgb565_layers_cancelable(source, source_width, source_height,
+        out_width, out_height, blur_radius, blur_passes, darken_num, darken_den, 0, 0, 0, 0,
         mirror_y, NULL, NULL);
 }
 

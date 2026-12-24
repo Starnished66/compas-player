@@ -17,7 +17,6 @@ typedef struct {
 
 void lyrics_layout_build(lyrics_layout_t * layout, const lyrics_doc_t * doc, const lv_font_t * font,
                          int32_t row_width, int32_t row_gap, int32_t top_pad);
-void lyrics_layout_destroy(lyrics_layout_t * layout);
 int32_t lyrics_layout_y(const lyrics_layout_t * layout, int index);
 int32_t lyrics_layout_height(const lyrics_layout_t * layout, int index);
 int32_t lyrics_layout_line_space(const lyrics_layout_t * layout, int index);   /* NEW */

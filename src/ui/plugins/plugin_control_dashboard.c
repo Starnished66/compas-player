@@ -258,6 +258,82 @@ static bool dash_finish(plugin_control_dashboard_context_t * context, lv_obj_t *
     return true;
 }
 
+/* The dashboard shows seven rows: the tempo slider second, the others things to tap. */
+static bool dash_rows_valid(const plugin_control_dashboard_row_t * rows) {
+    for (int i = 0; i < 7; i++)
+        if (rows[i].type != (i == 1 ? PLUGIN_SETTINGS_ROW_SLIDER : PLUGIN_SETTINGS_ROW_TAP)) return false;
+    return true;
+}
+
+static void dash_measure_rows(const plugin_control_dashboard_row_t * rows,
+                              const plugin_control_dashboard_options_t * options, int32_t row_heights[3]) {
+    for (int i = 0; i < 6; i++) {
+        int row = dashboard_rows[i];
+        const char * detail = rows[row].detail && rows[row].detail[0] ? rows[row].detail
+                              : (row == 4 && options) ? options->detail : NULL;
+        int32_t height = dash_tile_height(detail && detail[0]);
+        if (height > row_heights[i / 2]) row_heights[i / 2] = height;
+    }
+}
+
+static lv_obj_t * dash_build_arc(lv_obj_t * dial_panel, const plugin_control_dashboard_context_t * context,
+                                 int value) {
+    lv_obj_t * arc = lv_arc_create(dial_panel);
+    lv_obj_set_size(arc, DASH_SCALE(280), DASH_SCALE(280));
+    lv_obj_center(arc);
+    lv_arc_set_rotation(arc, 135);
+    lv_arc_set_bg_angles(arc, 0, 270);
+    lv_arc_set_range(arc, context->tempo_min, context->tempo_max);
+    lv_arc_set_value(arc, value);
+    lv_obj_set_style_arc_width(arc, DASH_SCALE(9), LV_PART_MAIN);
+    lv_color_t arc_muted = lv_color_hex(GUI_COLOR_SECONDARY);
+    lv_style_value_t arc_muted_prop;
+    if (lv_style_get_prop(&style_theme_text_muted, LV_STYLE_TEXT_COLOR, &arc_muted_prop) == LV_STYLE_RES_FOUND)
+        arc_muted = arc_muted_prop.color;
+    lv_obj_set_style_arc_color(arc, arc_muted, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(arc, DASH_SCALE(9), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(arc, accent_lv_color(), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_set_style_border_width(arc, 0, LV_PART_KNOB);
+    return arc;
+}
+
+static void dash_build_value(lv_obj_t * dial_panel, plugin_control_dashboard_context_t * context,
+                             const plugin_control_dashboard_options_t * options, int value) {
+    lv_obj_t * center = lv_obj_create(dial_panel);
+    lv_obj_set_size(center, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_center(center);
+    lv_obj_set_style_bg_opa(center, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(center, 0, 0);
+    lv_obj_set_style_pad_all(center, 0, 0);
+    lv_obj_set_flex_flow(center, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(center, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(center, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    context->value_label = lv_label_create(center);
+    char bpm[12]; snprintf(bpm, sizeof(bpm), "%d", value);
+    const char * value_text = options && options->value_text[0] ? options->value_text : bpm;
+    dash_label(context->value_label, value_text, GUI_FONT_ROLE_TITLE, false);
+    lv_obj_set_style_text_font(context->value_label, &app_font_display, 0);
+    lv_obj_t * unit = lv_label_create(center);
+    dash_label(unit, options && options->unit[0] ? options->unit : "BPM", GUI_FONT_ROLE_STATUS, true);
+}
+
+static void dash_build_nudge_button(lv_obj_t * dial_panel, const char * text, lv_align_t align, int32_t x,
+                                    dash_event_data_t * event, lv_obj_t * arc) {
+    lv_obj_t * button = lv_button_create(dial_panel);
+    lv_obj_set_size(button, DASH_SCALE(42), DASH_SCALE(42));
+    lv_obj_add_style(button, &pill_row_bg_style, 0);
+    lv_obj_add_style(button, &list_row_pressed_style, LV_STATE_PRESSED);
+    lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_shadow_width(button, 0, 0);
+    lv_obj_add_event_cb(button, dash_nudge_event, LV_EVENT_ALL, event);
+    lv_obj_t * label = lv_label_create(button);
+    dash_label(label, text, GUI_FONT_ROLE_TITLE, false);
+    lv_obj_center(label);
+    lv_obj_align(button, align, x, 0);
+    event->arc = arc;
+}
+
 bool plugin_control_dashboard_build(lv_obj_t * parent,
                                     const plugin_control_dashboard_row_t * rows,
                                     int count,
@@ -265,16 +341,8 @@ bool plugin_control_dashboard_build(lv_obj_t * parent,
                                     const plugin_control_dashboard_options_t * options,
                                     const plugin_control_dashboard_callbacks_t * callbacks) {
     if (!parent || !rows || count != 7 || !callbacks) return false;
-    int tempo = -1;
-    for (int i = 0; i < count; i++) {
-        if (rows[i].type == PLUGIN_SETTINGS_ROW_SLIDER) {
-            if (tempo >= 0) return false;
-            tempo = i;
-        }
-    }
-    if (tempo != 1 || rows[0].type != PLUGIN_SETTINGS_ROW_TAP || rows[2].type != PLUGIN_SETTINGS_ROW_TAP)
-        return false;
-    for (int i = 3; i < 7; i++) if (rows[i].type != PLUGIN_SETTINGS_ROW_TAP) return false;
+    if (!dash_rows_valid(rows)) return false;
+    const int tempo = 1;
 
     plugin_control_dashboard_context_t * context = calloc(1, sizeof(*context));
     if (!context) return false;
@@ -298,13 +366,7 @@ bool plugin_control_dashboard_build(lv_obj_t * parent,
     int32_t * grid_rows = lv_malloc(sizeof(int32_t) * 4);
     if (!grid_rows) { free(context); return false; }
     int32_t row_heights[3] = { DASH_SCALE(78), DASH_SCALE(78), DASH_SCALE(78) };
-    for (int i = 0; i < 6; i++) {
-        int row = dashboard_rows[i];
-        const char * detail = rows[row].detail && rows[row].detail[0] ? rows[row].detail
-                              : (row == 4 && options) ? options->detail : NULL;
-        int32_t height = dash_tile_height(detail && detail[0]);
-        if (height > row_heights[i / 2]) row_heights[i / 2] = height;
-    }
+    dash_measure_rows(rows, options, row_heights);
     for (int i = 0; i < 3; i++) grid_rows[i] = row_heights[i];
     grid_rows[3] = LV_GRID_TEMPLATE_LAST;
 
@@ -326,23 +388,7 @@ bool plugin_control_dashboard_build(lv_obj_t * parent,
     lv_obj_t * dial_panel = dash_panel(body, DASH_SCALE(300));
     lv_obj_set_style_bg_opa(dial_panel, LV_OPA_TRANSP, 0);
     lv_obj_set_style_pad_all(dial_panel, 0, 0);
-    lv_obj_t * arc = lv_arc_create(dial_panel);
-    lv_obj_set_size(arc, DASH_SCALE(280), DASH_SCALE(280));
-    lv_obj_center(arc);
-    lv_arc_set_rotation(arc, 135);
-    lv_arc_set_bg_angles(arc, 0, 270);
-    lv_arc_set_range(arc, context->tempo_min, context->tempo_max);
-    lv_arc_set_value(arc, rows[tempo].slider_value);
-    lv_obj_set_style_arc_width(arc, DASH_SCALE(9), LV_PART_MAIN);
-    lv_color_t arc_muted = lv_color_hex(GUI_COLOR_SECONDARY);
-    lv_style_value_t arc_muted_prop;
-    if (lv_style_get_prop(&style_theme_text_muted, LV_STYLE_TEXT_COLOR, &arc_muted_prop) == LV_STYLE_RES_FOUND)
-        arc_muted = arc_muted_prop.color;
-    lv_obj_set_style_arc_color(arc, arc_muted, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(arc, DASH_SCALE(9), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(arc, accent_lv_color(), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
-    lv_obj_set_style_border_width(arc, 0, LV_PART_KNOB);
+    lv_obj_t * arc = dash_build_arc(dial_panel, context, rows[tempo].slider_value);
     bool readonly = options && options->readonly;
     if (readonly) {
         /* Display only: the arc shows the value and the page keeps scrolling. */
@@ -354,49 +400,10 @@ bool plugin_control_dashboard_build(lv_obj_t * parent,
         register_swipe_dead_zone(arc);
     }
 
-    lv_obj_t * center = lv_obj_create(dial_panel);
-    lv_obj_set_size(center, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_center(center);
-    lv_obj_set_style_bg_opa(center, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(center, 0, 0);
-    lv_obj_set_style_pad_all(center, 0, 0);
-    lv_obj_set_flex_flow(center, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(center, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(center, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    context->value_label = lv_label_create(center);
-    char bpm[12]; snprintf(bpm, sizeof(bpm), "%d", rows[tempo].slider_value);
-    const char * value_text = options && options->value_text[0] ? options->value_text : bpm;
-    dash_label(context->value_label, value_text, GUI_FONT_ROLE_TITLE, false);
-    lv_obj_set_style_text_font(context->value_label, &app_font_display, 0);
-    lv_obj_t * unit = lv_label_create(center);
-    dash_label(unit, options && options->unit[0] ? options->unit : "BPM", GUI_FONT_ROLE_STATUS, true);
+    dash_build_value(dial_panel, context, options, rows[tempo].slider_value);
     if (readonly) return dash_finish(context, body, rows, options, row_heights, grid_rows);
 
-    lv_obj_t * down = lv_button_create(dial_panel);
-    lv_obj_set_size(down, DASH_SCALE(42), DASH_SCALE(42));
-    lv_obj_add_style(down, &pill_row_bg_style, 0);
-    lv_obj_add_style(down, &list_row_pressed_style, LV_STATE_PRESSED);
-    lv_obj_set_style_radius(down, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_shadow_width(down, 0, 0);
-    lv_obj_add_event_cb(down, dash_nudge_event, LV_EVENT_ALL, &context->decrement_event);
-    lv_obj_t * down_label = lv_label_create(down);
-    dash_label(down_label, "-", GUI_FONT_ROLE_TITLE, false);
-    lv_obj_center(down_label);
-    lv_obj_align(down, LV_ALIGN_LEFT_MID, DASH_SCALE(10), 0);
-    context->decrement_event.arc = arc;
-
-    lv_obj_t * up = lv_button_create(dial_panel);
-    lv_obj_set_size(up, DASH_SCALE(42), DASH_SCALE(42));
-    lv_obj_add_style(up, &pill_row_bg_style, 0);
-    lv_obj_add_style(up, &list_row_pressed_style, LV_STATE_PRESSED);
-    lv_obj_set_style_radius(up, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_shadow_width(up, 0, 0);
-    lv_obj_add_event_cb(up, dash_nudge_event, LV_EVENT_ALL, &context->increment_event);
-    lv_obj_t * up_label = lv_label_create(up);
-    dash_label(up_label, "+", GUI_FONT_ROLE_TITLE, false);
-    lv_obj_center(up_label);
-    lv_obj_align(up, LV_ALIGN_RIGHT_MID, -DASH_SCALE(10), 0);
-    context->increment_event.arc = arc;
-
+    dash_build_nudge_button(dial_panel, "-", LV_ALIGN_LEFT_MID, DASH_SCALE(10), &context->decrement_event, arc);
+    dash_build_nudge_button(dial_panel, "+", LV_ALIGN_RIGHT_MID, -DASH_SCALE(10), &context->increment_event, arc);
     return dash_finish(context, body, rows, options, row_heights, grid_rows);
 }

@@ -500,10 +500,6 @@ static int az_lower_bound(const az_snapshot_t *snapshot, int group_kind, int cou
     return lo;
 }
 
-void metadata_db_get_az_table(metadata_db_az_kind_t kind, int out_table[27]) {
-    metadata_db_get_az_table_sorted(kind, false, out_table);
-}
-
 static bool az_build(metadata_db_az_kind_t kind, bool reverse, int out_table[27],
                      int32_t *generation, bool *available) {
     az_snapshot_t state;
@@ -562,11 +558,6 @@ bool metadata_db_build_az_table(metadata_db_az_kind_t kind, bool reverse, int ou
 void metadata_db_get_az_table_sorted(metadata_db_az_kind_t kind, bool reverse, int out_table[27]) {
     int32_t generation;
     metadata_db_build_az_table(kind, reverse, out_table, &generation, NULL);
-}
-
-void metadata_db_get_album_az_table_sorted(metadata_db_album_sort_t sort, int out_table[27]) {
-    metadata_db_get_az_table_sorted(METADATA_DB_AZ_ALBUM,
-                                  (sort & METADATA_DB_ALBUM_SORT_REVERSE) != 0, out_table);
 }
 
 int metadata_db_search_names(metadata_db_az_kind_t kind, const char *needle, int max_rows,

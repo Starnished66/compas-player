@@ -8,29 +8,6 @@
 #include <stdint.h>
 #include <string.h>
 
-static inline uint16_t audio_read_u16le(const uint8_t * b) {
-    return (uint16_t) (b[0] | (b[1] << 8));
-}
-static inline uint32_t audio_read_u32le(const uint8_t * b) {
-    return (uint32_t) b[0] | ((uint32_t) b[1] << 8) | ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24);
-}
-static inline uint64_t audio_read_u64le(const uint8_t * b) {
-    uint64_t v = 0;
-    for (int i = 7; i >= 0; i--) v = (v << 8) | b[i];
-    return v;
-}
-static inline uint32_t audio_read_u32be(const uint8_t * b) {
-    return ((uint32_t) b[0] << 24) | ((uint32_t) b[1] << 16) | ((uint32_t) b[2] << 8) | (uint32_t) b[3];
-}
-static inline uint16_t audio_read_u16be(const uint8_t * b) {
-    return (uint16_t) (((uint16_t) b[0] << 8) | b[1]);
-}
-static inline uint64_t audio_read_u64be(const uint8_t * b) {
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v = (v << 8) | b[i];
-    return v;
-}
-
 /* Upper bound on missing end-of-track frames due to container padding,
  * gapless encoder delay, or imprecise duration metadata (e.g. VBR MP3/AAC).
  * 8192 frames is ~0.18s at 44.1kHz. Any termination with more than 8192
@@ -216,6 +193,40 @@ typedef struct {
  * Returns true if the index should be skipped. */
 typedef bool (*is_failed_index_fn)(int index, void * userdata);
 
+/* Finds the next shuffled song that is not known to fail. */
+static inline void plan_from_shuffle(failure_advance_plan_t * plan, int playlist_count, const int * shuffle_order,
+                                     int shuffle_pos, const int * pending_shuffle_order, int orig_failed_index,
+                                     int failed_index, is_failed_index_fn is_failed_fn, void * userdata) {
+    if (!shuffle_order) return;
+    /* Step through shuffle positions. When wrapping into pending_shuffle_order,
+     * we need to examine all remaining entries in the current bag plus all
+     * entries in the pending bag (remaining_current_steps + playlist_count). */
+    int remaining_current_steps = (playlist_count - 1 >= shuffle_pos) ? (playlist_count - 1 - shuffle_pos) : 0;
+    int max_steps = (pending_shuffle_order != NULL) ? (remaining_current_steps + playlist_count) : remaining_current_steps;
+    for (int step = 1; step <= max_steps; step++) {
+        int pos = shuffle_pos + step;
+        int cand = -1;
+        bool wrapped = false;
+        if (pos < playlist_count) {
+            cand = shuffle_order[pos];
+        } else if (pending_shuffle_order) {
+            int wrap_pos = pos - playlist_count;
+            if (wrap_pos < playlist_count) {
+                cand = pending_shuffle_order[wrap_pos];
+                wrapped = true;
+            }
+        }
+        if (cand >= 0 && cand < playlist_count && cand != orig_failed_index && cand != failed_index) {
+            if (!is_failed_fn || !is_failed_fn(cand, userdata)) {
+                plan->target_index = cand;
+                plan->shuffle_steps = step;
+                plan->shuffle_wrapped = wrapped;
+                return;
+            }
+        }
+    }
+}
+
 /* Pure algorithm to compute next playlist index upon fatal decoder failure with full
  * queue/shuffle step tracking and physical file deduplication.
  *
@@ -269,57 +280,14 @@ static inline failure_advance_plan_t compute_decoder_failure_advance_plan(
     }
 
     switch (play_mode) {
-        case 3: /* PLAY_MODE_SHUFFLE */ {
-            if (!shuffle_order) {
-                plan.target_index = -1;
-                return plan;
-            }
-            /* Step through shuffle positions. When wrapping into pending_shuffle_order,
-             * we need to examine all remaining entries in the current bag plus all
-             * entries in the pending bag (remaining_current_steps + playlist_count). */
-            int remaining_current_steps = (playlist_count - 1 >= shuffle_pos) ? (playlist_count - 1 - shuffle_pos) : 0;
-            int max_steps = (pending_shuffle_order != NULL) ? (remaining_current_steps + playlist_count) : remaining_current_steps;
-            for (int step = 1; step <= max_steps; step++) {
-                int pos = shuffle_pos + step;
-                int cand = -1;
-                bool wrapped = false;
-                if (pos < playlist_count) {
-                    cand = shuffle_order[pos];
-                } else if (pending_shuffle_order) {
-                    int wrap_pos = pos - playlist_count;
-                    if (wrap_pos < playlist_count) {
-                        cand = pending_shuffle_order[wrap_pos];
-                        wrapped = true;
-                    }
-                }
-                if (cand >= 0 && cand < playlist_count && cand != orig_failed_index && cand != failed_index) {
-                    if (!is_failed_fn || !is_failed_fn(cand, userdata)) {
-                        plan.target_index = cand;
-                        plan.shuffle_steps = step;
-                        plan.shuffle_wrapped = wrapped;
-                        return plan;
-                    }
-                }
-            }
-            plan.target_index = -1;
+        case 3: /* PLAY_MODE_SHUFFLE */
+            plan_from_shuffle(&plan, playlist_count, shuffle_order, shuffle_pos, pending_shuffle_order,
+                              orig_failed_index, failed_index, is_failed_fn, userdata);
             return plan;
-        }
-        case 4: /* PLAY_MODE_SHUFFLE_ONCE: consume the current bag, never wrap. */ {
-            if (!shuffle_order) return plan;
-            int remaining = (playlist_count - 1 >= shuffle_pos)
-                ? (playlist_count - 1 - shuffle_pos) : 0;
-            for (int step = 1; step <= remaining; step++) {
-                int pos = shuffle_pos + step;
-                int cand = shuffle_order[pos];
-                if (cand >= 0 && cand < playlist_count && cand != orig_failed_index &&
-                    cand != failed_index && (!is_failed_fn || !is_failed_fn(cand, userdata))) {
-                    plan.target_index = cand;
-                    plan.shuffle_steps = step;
-                    return plan;
-                }
-            }
+        case 4: /* PLAY_MODE_SHUFFLE_ONCE: consume the current bag, never wrap. */
+            plan_from_shuffle(&plan, playlist_count, shuffle_order, shuffle_pos, NULL,
+                              orig_failed_index, failed_index, is_failed_fn, userdata);
             return plan;
-        }
         case 2: /* PLAY_MODE_REPEAT_ONE: override repeat one for failure recovery */
         case 1: /* PLAY_MODE_REPEAT_ALL */ {
             for (int step = 1; step < playlist_count; step++) {

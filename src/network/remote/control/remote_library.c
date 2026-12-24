@@ -242,6 +242,90 @@ static unsigned folder_count_of(const file_browser_index_t * index, unsigned cou
 
 #define FOLDER_JSON_CAPACITY (128u * 1024u)
 
+/* One page of a folder: every entry's name, and the library's row for the ones that are tracks. */
+typedef struct {
+    unsigned entries;
+    char (*names)[256];
+    bool * dirs;
+    int * track_at; /* index into track_paths and rows, or -1 */
+    char ** track_paths;
+    song_row_t * rows;
+    int track_count;
+} folder_page_t;
+
+static bool folder_page_alloc(folder_page_t * page, unsigned entries) {
+    memset(page, 0, sizeof(*page));
+    page->entries = entries;
+    if (!entries) return true;
+    page->names = calloc(entries, sizeof(*page->names));
+    page->dirs = calloc(entries, sizeof(*page->dirs));
+    page->track_at = calloc(entries, sizeof(*page->track_at));
+    page->track_paths = calloc(entries, sizeof(*page->track_paths));
+    page->rows = calloc(entries, sizeof(*page->rows));
+    return page->names && page->dirs && page->track_at && page->track_paths && page->rows;
+}
+
+static void folder_page_free(folder_page_t * page) {
+    for (int i = 0; i < page->track_count; i++) free(page->track_paths[i]);
+    free(page->track_paths);
+    free(page->track_at);
+    free(page->names);
+    free(page->dirs);
+    free(page->rows);
+}
+
+static bool folder_page_read(folder_page_t * page, file_browser_index_t * index, unsigned first,
+                             const char * abs_path) {
+    for (unsigned i = 0; i < page->entries; i++) {
+        page->track_at[i] = -1;
+        if (!file_browser_index_entry_name(index, first + i, page->names[i], sizeof(page->names[i]), &page->dirs[i])) return false;
+        if (page->dirs[i] || library_is_m3u_file(page->names[i])) continue;
+        char full[FOLDER_ABS_BYTES + 256];
+        snprintf(full, sizeof(full), "%s/%s", abs_path, page->names[i]);
+        page->track_paths[page->track_count] = strdup(full);
+        if (!page->track_paths[page->track_count]) return false;
+        page->track_at[i] = page->track_count++;
+    }
+    return true;
+}
+
+static void append_folder_header(json_builder_t * json, const storage_root_t * storage, const char * rel,
+                                 unsigned count, unsigned folders, int offset) {
+    char rel_esc[REMOTE_CONTROL_PATH_MAX * 6] = {0}, parent_esc[REMOTE_CONTROL_PATH_MAX * 6] = {0};
+    json_escape_append(rel_esc, sizeof(rel_esc), rel);
+    const char * slash = strrchr(rel, '/');
+    if (slash) {
+        char parent[REMOTE_CONTROL_PATH_MAX];
+        snprintf(parent, sizeof(parent), "%.*s", (int) (slash - rel), rel);
+        json_escape_append(parent_esc, sizeof(parent_esc), parent);
+    }
+    json_builder_appendf(json,
+        "{\"root\":\"%s\",\"path\":\"%s\",\"parent\":%s%s%s,\"total\":%u,"
+        "\"folder_count\":%u,\"offset\":%d,\"entries\":[",
+        storage->id, rel_esc, rel[0] ? "\"" : "null", rel[0] ? parent_esc : "", rel[0] ? "\"" : "",
+        count, folders, offset);
+}
+
+static bool append_folder_entry(json_builder_t * json, const folder_page_t * page, unsigned i) {
+    char row[4096], name_esc[256 * 6] = {0};
+    json_escape_append(name_esc, sizeof(name_esc), page->names[i]);
+    if (page->dirs[i] || page->track_at[i] < 0) {
+        snprintf(row, sizeof(row), "%s{\"type\":\"%s\",\"name\":\"%s\"}", i ? "," : "",
+                 page->dirs[i] ? "folder" : "playlist", name_esc);
+    } else {
+        const song_row_t * song = &page->rows[page->track_at[i]];
+        bool known = song->id >= 0;
+        char title[128] = {0}, title_esc[800] = {0}, artist_esc[800] = {0};
+        if (known) metadata_db_song_display_title(song, title, sizeof(title));
+        json_escape_append(title_esc, sizeof(title_esc), known ? title : page->names[i]);
+        json_escape_append(artist_esc, sizeof(artist_esc), known ? song->tags.artist : "");
+        snprintf(row, sizeof(row),
+                 "%s{\"type\":\"track\",\"name\":\"%s\",\"index\":%lld,\"title\":\"%s\",\"artist\":\"%s\"}",
+                 i ? "," : "", name_esc, known ? (long long) song->id : -1LL, title_esc, artist_esc);
+    }
+    return json_append_row(json, row, 64);
+}
+
 /* GET /api/folders?root=sd&path=REL&offset=N&limit=N -- one page of a
  * folder in the Files view's order (folders, then files by name; hidden
  * entries and symlinks omitted). Tracks carry their library song id, or -1
@@ -276,80 +360,29 @@ void handle_folder_list_request(int cfd, const char * path) {
     }
     unsigned folders = folder_count_of(index, count);
     unsigned first = (unsigned) offset < count ? (unsigned) offset : count;
-    unsigned page = count - first < (unsigned) limit ? count - first : (unsigned) limit;
+    unsigned entries = count - first < (unsigned) limit ? count - first : (unsigned) limit;
 
-    /* Resolve the page's track ids in one batched lookup. */
-    char (*names)[256] = page ? calloc(page, sizeof(*names)) : NULL;
-    bool * dirs = page ? calloc(page, sizeof(*dirs)) : NULL;
-    char ** track_paths = page ? calloc(page, sizeof(*track_paths)) : NULL;
-    song_row_t * rows = page ? calloc(page, sizeof(*rows)) : NULL;
+    folder_page_t page;
     char * json_buf = malloc(FOLDER_JSON_CAPACITY);
-    bool ok = json_buf && (!page || (names && dirs && track_paths && rows));
-    int track_count = 0;
-    int * track_at = page ? calloc(page, sizeof(*track_at)) : NULL;
-    if (page && !track_at) ok = false;
-    for (unsigned i = 0; ok && i < page; i++) {
-        track_at[i] = -1;
-        if (!file_browser_index_entry_name(index, first + i, names[i], sizeof(names[i]), &dirs[i])) { ok = false; break; }
-        if (dirs[i] || library_is_m3u_file(names[i])) continue;
-        char full[FOLDER_ABS_BYTES + 256];
-        snprintf(full, sizeof(full), "%s/%s", abs_path, names[i]);
-        track_paths[track_count] = strdup(full);
-        if (!track_paths[track_count]) { ok = false; break; }
-        track_at[i] = track_count++;
-    }
+    bool ok = folder_page_alloc(&page, entries) && json_buf && folder_page_read(&page, index, first, abs_path);
     file_browser_index_close(index);
-    if (ok && track_count) metadata_db_get_songs_by_paths((const char * const *) track_paths, track_count, rows);
 
-    unsigned emitted = 0;
     if (ok) {
+        /* The track ids of the whole page in one lookup. */
+        if (page.track_count)
+            metadata_db_get_songs_by_paths((const char * const *) page.track_paths, page.track_count, page.rows);
         json_builder_t json;
         json_builder_init(&json, json_buf, FOLDER_JSON_CAPACITY);
-        char rel_esc[REMOTE_CONTROL_PATH_MAX * 6] = {0}, parent_esc[REMOTE_CONTROL_PATH_MAX * 6] = {0};
-        json_escape_append(rel_esc, sizeof(rel_esc), rel);
-        const char * slash = strrchr(rel, '/');
-        if (slash) {
-            char parent[REMOTE_CONTROL_PATH_MAX];
-            snprintf(parent, sizeof(parent), "%.*s", (int) (slash - rel), rel);
-            json_escape_append(parent_esc, sizeof(parent_esc), parent);
-        }
-        json_builder_appendf(&json,
-            "{\"root\":\"%s\",\"path\":\"%s\",\"parent\":%s%s%s,\"total\":%u,"
-            "\"folder_count\":%u,\"offset\":%d,\"entries\":[",
-            storage.id, rel_esc, rel[0] ? "\"" : "null", rel[0] ? parent_esc : "", rel[0] ? "\"" : "",
-            count, folders, offset);
-        for (unsigned i = 0; i < page && !json.truncated; i++) {
-            char row[4096], name_esc[256 * 6] = {0};
-            json_escape_append(name_esc, sizeof(name_esc), names[i]);
-            if (dirs[i] || track_at[i] < 0) {
-                snprintf(row, sizeof(row), "%s{\"type\":\"%s\",\"name\":\"%s\"}", emitted ? "," : "",
-                         dirs[i] ? "folder" : "playlist", name_esc);
-            } else {
-                const song_row_t * song = &rows[track_at[i]];
-                bool known = song->id >= 0;
-                char title[128] = {0}, title_esc[800] = {0}, artist_esc[800] = {0};
-                if (known) metadata_db_song_display_title(song, title, sizeof(title));
-                json_escape_append(title_esc, sizeof(title_esc), known ? title : names[i]);
-                json_escape_append(artist_esc, sizeof(artist_esc), known ? song->tags.artist : "");
-                snprintf(row, sizeof(row),
-                         "%s{\"type\":\"track\",\"name\":\"%s\",\"index\":%lld,\"title\":\"%s\",\"artist\":\"%s\"}",
-                         emitted ? "," : "", name_esc, known ? (long long) song->id : -1LL, title_esc, artist_esc);
-            }
-            if (!json_append_row(&json, row, 64)) break;
-            emitted++;
-        }
+        append_folder_header(&json, &storage, rel, count, folders, offset);
+        unsigned emitted = 0;
+        while (emitted < entries && !json.truncated && append_folder_entry(&json, &page, emitted)) emitted++;
         json.truncated = false;
         json_builder_appendf(&json, "],\"next_offset\":%u}", first + emitted);
         send_response(cfd, "200 OK", "application/json", json_buf);
     } else {
         send_api_error(cfd, "503 Service Unavailable", "folder_error", "temporary_unavailable");
     }
-    for (int i = 0; i < track_count; i++) free(track_paths[i]);
-    free(track_paths);
-    free(track_at);
-    free(names);
-    free(dirs);
-    free(rows);
+    folder_page_free(&page);
     free(json_buf);
 }
 

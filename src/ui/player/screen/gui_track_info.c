@@ -291,20 +291,9 @@ static void add_rating_line(void) {
     add_info_line(TR("Rating"), value);
 }
 
-static void rebuild_info_text(const audio_current_format_info_t * runtime, bool runtime_valid) {
-    if (!info_list) return;
-    lv_obj_clean(info_list);
-    info_line_count = 0;
-
+static void add_format_lines(const audio_current_format_info_t * runtime, bool runtime_valid, audio_codec_t codec) {
     char value[256];
     char rate[48];
-    audio_codec_t codec = runtime_valid && runtime->codec != AUDIO_CODEC_UNKNOWN
-        ? runtime->codec : current_context.declared_codec;
-    if (codec == AUDIO_CODEC_UNKNOWN) codec = codec_from_container(current_context.container);
-    add_info_section(TR("Audio"));
-    add_info_line(TR("Codec"), codec_name(codec));
-    add_info_line(TR("Container"), current_context.container);
-
     unsigned int source_rate = runtime_valid && runtime->source_sample_rate
         ? runtime->source_sample_rate : current_context.declared_sample_rate;
     unsigned int source_depth = runtime_valid && runtime->source_bit_depth
@@ -332,7 +321,10 @@ static void rebuild_info_text(const audio_current_format_info_t * runtime, bool 
                  runtime->output_bit_depth ? runtime->output_bit_depth : 16, rate);
         add_info_line(TR("Output"), value);
     }
+}
 
+static void add_channel_line(const audio_current_format_info_t * runtime, bool runtime_valid) {
+    char value[256];
     unsigned int channels = runtime_valid && runtime->channels
         ? runtime->channels : current_context.declared_channels;
     if (channels == 1) snprintf(value, sizeof(value), "%s", TR("Mono (1 channel)"));
@@ -340,7 +332,10 @@ static void rebuild_info_text(const audio_current_format_info_t * runtime, bool 
     else if (channels > 0) snprintf(value, sizeof(value), TR("%u channels"), channels);
     else value[0] = '\0';
     add_info_line(TR("Channels"), value);
+}
 
+static void add_bitrate_and_duration_lines(const audio_current_format_info_t * runtime, bool runtime_valid) {
+    char value[256];
     unsigned int bitrate = runtime_valid && runtime->bitrate_kbps
         ? runtime->bitrate_kbps : current_context.declared_bitrate_kbps;
     bool bitrate_estimated = false;
@@ -370,7 +365,10 @@ static void rebuild_info_text(const audio_current_format_info_t * runtime, bool 
         ui_format_file_size(local_file_size, value, sizeof(value));
         add_info_line(TR("File size"), value);
     }
+}
 
+static void add_track_section(const audio_current_format_info_t * runtime, bool runtime_valid) {
+    char value[256];
     add_info_section(TR("Track"));
     add_rating_line();
     value[0] = '\0';
@@ -398,7 +396,30 @@ static void rebuild_info_text(const audio_current_format_info_t * runtime, bool 
         }
     }
     add_info_line(TR("ReplayGain"), value);
+}
 
+/* The part of a path below the memory card, or NULL if it is not on the card. */
+static const char * path_on_card(const char * path) {
+    /* Display the card name without changing the path used for I/O. */
+    const char * card_roots[] = { "/data/mnt/sd_0", "/usr/data/mnt/sd_0"
+#ifdef HOST_BUILD
+        , "./music"
+#endif
+    };
+    for (size_t i = 0; i < sizeof(card_roots) / sizeof(card_roots[0]); i++) {
+        size_t len = strlen(card_roots[i]);
+        if (strncmp(path, card_roots[i], len) == 0 &&
+            (path[len] == '/' || path[len] == '\0')) {
+            const char * card_path = path + len;
+            while (*card_path == '/') card_path++;
+            return card_path;
+        }
+    }
+    return NULL;
+}
+
+static void add_source_section(const audio_current_format_info_t * runtime, bool runtime_valid) {
+    char value[256];
     add_info_section(TR("Source"));
     value[0] = '\0';
     if (current_context.source == GUI_TRACK_SOURCE_SUBSONIC) {
@@ -424,22 +445,7 @@ static void rebuild_info_text(const audio_current_format_info_t * runtime, bool 
         if (!local_path[0] && runtime_valid && !runtime->is_stream &&
             !strstr(runtime->path, "://"))
             local_path = runtime->path;
-        /* Display the card name without changing the path used for I/O. */
-        const char * card_path = NULL;
-        const char * card_roots[] = { "/data/mnt/sd_0", "/usr/data/mnt/sd_0"
-#ifdef HOST_BUILD
-            , "./music"
-#endif
-        };
-        for (size_t i = 0; i < sizeof(card_roots) / sizeof(card_roots[0]); i++) {
-            size_t len = strlen(card_roots[i]);
-            if (strncmp(local_path, card_roots[i], len) == 0 &&
-                (local_path[len] == '/' || local_path[len] == '\0')) {
-                card_path = local_path + len;
-                while (*card_path == '/') card_path++;
-                break;
-            }
-        }
+        const char * card_path = path_on_card(local_path);
         if (card_path) {
             char location[sizeof(current_context.path) + 3];
             snprintf(location, sizeof(location), "SD/%s", card_path);
@@ -448,6 +454,25 @@ static void rebuild_info_text(const audio_current_format_info_t * runtime, bool 
             add_info_line(TR("Location"), local_path);
         }
     }
+}
+
+static void rebuild_info_text(const audio_current_format_info_t * runtime, bool runtime_valid) {
+    if (!info_list) return;
+    lv_obj_clean(info_list);
+    info_line_count = 0;
+
+    audio_codec_t codec = runtime_valid && runtime->codec != AUDIO_CODEC_UNKNOWN
+        ? runtime->codec : current_context.declared_codec;
+    if (codec == AUDIO_CODEC_UNKNOWN) codec = codec_from_container(current_context.container);
+    add_info_section(TR("Audio"));
+    add_info_line(TR("Codec"), codec_name(codec));
+    add_info_line(TR("Container"), current_context.container);
+
+    add_format_lines(runtime, runtime_valid, codec);
+    add_channel_line(runtime, runtime_valid);
+    add_bitrate_and_duration_lines(runtime, runtime_valid);
+    add_track_section(runtime, runtime_valid);
+    add_source_section(runtime, runtime_valid);
 
     if (info_line_count == 0) {
         lv_obj_t * label = lv_label_create(info_list);

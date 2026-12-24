@@ -7,6 +7,7 @@
  * are stored under .compas/albumart, next to tagcache. */
 
 #include "albumart.h"
+#include "../../../core/math/byte_order.h"
 #include "../support/library_endian.h"
 #include "../../../core/persistence/storage_paths.h"
 
@@ -508,14 +509,14 @@ static bool bmp_source_mtime(const char * path, int expected_width, int expected
     fclose(f);
     if (!ok || hdr[0] != 'B' || hdr[1] != 'M') return false;
 
-    uint32_t file_size = library_read_u32le(hdr + 2);
-    uint32_t pixel_offset = library_read_u32le(hdr + 10);
-    uint32_t dib_size = library_read_u32le(hdr + 14);
-    uint32_t width = library_read_u32le(hdr + 18);
-    uint32_t height = library_read_u32le(hdr + 22);
-    uint16_t planes = library_read_u16le(hdr + 26);
-    uint16_t bits = library_read_u16le(hdr + 28);
-    uint32_t compression = library_read_u32le(hdr + 30);
+    uint32_t file_size = load_le32(hdr + 2);
+    uint32_t pixel_offset = load_le32(hdr + 10);
+    uint32_t dib_size = load_le32(hdr + 14);
+    uint32_t width = load_le32(hdr + 18);
+    uint32_t height = load_le32(hdr + 22);
+    uint16_t planes = load_le16(hdr + 26);
+    uint16_t bits = load_le16(hdr + 28);
+    uint32_t compression = load_le32(hdr + 30);
     if (file_size != (uint32_t) st.st_size || dib_size < 40 ||
         pixel_offset < 54 || (uint64_t) pixel_offset < 14ULL + dib_size ||
         width != (uint32_t) expected_width || height != (uint32_t) expected_height ||
@@ -527,7 +528,7 @@ static bool bmp_source_mtime(const char * path, int expected_width, int expected
     uint64_t expected_size = (uint64_t) pixel_offset + stride * (uint64_t) height;
     if (expected_size != file_size) return false;
 
-    *out = library_read_u32le(hdr + 6);
+    *out = load_le32(hdr + 6);
     return true;
 }
 

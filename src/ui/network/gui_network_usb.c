@@ -255,7 +255,7 @@ static bool adb_owns_usb_port(void) {
 
 static void finish_usb_mode_switch(void) {
     if (usb_storage_retry_pending) usb_storage_retry_tick = lv_tick_get();
-    /* usb_mode_control_apply() only reports success once the target
+    /* usb_mode_control_apply_with_status() only reports success once the target
      * gadget is actually verified bound, not just "the script ran" -- on
      * failure current_settings.usb_mode is deliberately left untouched
      * (the switch genuinely didn't happen) rather than optimistically
@@ -326,7 +326,7 @@ void poll_usb_mode_switch(void) {
     }
     /* If set to USB DAC mode but the audio bridge is not running, restart it.
      * Skipped while a mode switch is in flight to avoid racing
-     * usb_mode_control_apply(). */
+     * usb_mode_control_apply_with_status(). */
     if (!usb_mode_switch_active && !usb_bridge_restart_active &&
         current_settings.usb_mode == (int) USB_MODE_DAC && !usb_dac_paused) {
         usb_dac_stream_info_t info;

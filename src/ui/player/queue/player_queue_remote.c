@@ -10,6 +10,7 @@
 #include "../../../library/browser/paths/path_cache.h"
 #include "../../../library/metadata/db/metadata_db.h"
 #include "../../../network/remote/control/remote_control.h"
+#include "../../../library/browser/paths/library_paths.h"
 #include <fcntl.h>
 #include <limits.h>
 #include <stdint.h>
@@ -18,12 +19,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#ifdef HOST_BUILD
-#define MUSIC_ROOT_DIR "./music"
-#else
-#define MUSIC_ROOT_DIR "/data/mnt/sd_0"
-#endif
-#define PLAYLISTS_DIR MUSIC_ROOT_DIR "/Playlists"
 
 const char *playlist_path_at(int index) {
     const char *path = player_queue_model_path_at(index);

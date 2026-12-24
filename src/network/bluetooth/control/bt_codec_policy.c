@@ -936,6 +936,55 @@ static bool bt_choose_explicit_ssc_codec(const char * path, const char * info_ou
     return true;
 }
 
+/* Switches the codec and checks that it took. noted: the Automatic policy
+ * follows this switch. False when it is worth trying again. */
+static bool bluealsa_select_codec(const char * path, const char * codec, bool automatic, bool noted,
+                                  unsigned int clears, const atomic_bool * cancel) {
+    char * argv[] = { (char *) BLUEALSA_CTL, (char *) "codec",
+                      (char *) path, (char *) codec, NULL };
+    int exit_code = -1;
+    /* The command itself recreates the PCM: from here the removal watch
+     * holds a disconnect back until the PCM returns (bt_ssc_policy.h). */
+    if (noted) bt_auto_switch_begin(path);
+    if (!subprocess_run_checked(argv, NULL, 0, 5000, &exit_code) || exit_code != 0) {
+        DBG_LOG("bt_control: codec select %s -> %s FAILED (exit %d)\n", path, codec, exit_code);
+        if (noted) bt_auto_switch_abort(path);
+        /* A transient D-Bus error or disappearing PCM is not evidence that
+         * explicit SSC is unsupported. The worker owns the bounded retry. */
+        if (automatic) bt_auto_reject(path, codec);
+        return false;
+    }
+    /* Noted as soon as the command succeeded, before the readback: a codec
+     * that kills the link also kills the readback, and must still be blamed
+     * for the drop that follows (a disconnect confirmed within
+     * BT_AUTO_REJECT_WINDOW_MS, see bt_auto_drop_confirmed). */
+    if (noted) bt_auto_note_switch(path, codec);
+    if (bt_cancelled(cancel)) return true;
+    /* Read back rather than trusting the exit status: the accessory can
+     * refuse a codec it advertised, and the top bar reports the real
+     * transport, so a silent mismatch would look like the original bug.
+     * Only an observed match counts; an unavailable readback is retried,
+     * and the next attempt's state check records it if it did take. */
+    char info_out[2048];
+    char active[32];
+    char * info_argv[] = { (char *) BLUEALSA_CTL, (char *) "info", (char *) path, NULL };
+    if (!subprocess_run(info_argv, info_out, sizeof(info_out)) ||
+        !bluealsa_parse_selected_codec(info_out, active, sizeof(active))) {
+        DBG_LOG("bt_control: codec select %s -> %s: readback unavailable\n", path, codec);
+        return false;
+    }
+    DBG_LOG("bt_control: codec select %s -> %s, now reports %s\n", path, codec, active);
+    if (strcasecmp(active, codec) != 0) {
+        /* A definite mismatch: Automatic and explicit SSC both give this
+         * codec up for the session and settle on the next ranked one rather
+         * than re-selecting it. */
+        if (noted) bt_auto_reject(path, codec);
+        return false;
+    }
+    if (noted) bt_auto_switch_confirmed(path, codec);
+    return bluealsa_codec_latch_commit(path, clears);
+}
+
 /* Returns false only when a selection was attempted and did not take
  * effect (or, for Automatic, the accessory's codecs are not known yet), so
  * the caller can retry; nothing to do counts as success. */
@@ -1012,47 +1061,7 @@ static bool bluealsa_apply_codec_preference_serial(const char * path, const atom
         return false;
     }
 
-    char * argv[] = { (char *) BLUEALSA_CTL, (char *) "codec",
-                      (char *) path, (char *) codec, NULL };
-    int exit_code = -1;
-    bool noted = automatic || explicit_ssc;
-    /* The command itself recreates the PCM: from here the removal watch
-     * holds a disconnect back until the PCM returns (bt_ssc_policy.h). */
-    if (noted) bt_auto_switch_begin(path);
-    if (!subprocess_run_checked(argv, NULL, 0, 5000, &exit_code) || exit_code != 0) {
-        DBG_LOG("bt_control: codec select %s -> %s FAILED (exit %d)\n", path, codec, exit_code);
-        if (noted) bt_auto_switch_abort(path);
-        /* A transient D-Bus error or disappearing PCM is not evidence that
-         * explicit SSC is unsupported. The worker owns the bounded retry. */
-        if (automatic) bt_auto_reject(path, codec);
-        return false;
-    }
-    /* Noted as soon as the command succeeded, before the readback: a codec
-     * that kills the link also kills the readback, and must still be blamed
-     * for the drop that follows (a disconnect confirmed within
-     * BT_AUTO_REJECT_WINDOW_MS, see bt_auto_drop_confirmed). */
-    if (noted) bt_auto_note_switch(path, codec);
-    if (bt_cancelled(cancel)) return true;
-    /* Read back rather than trusting the exit status: the accessory can
-     * refuse a codec it advertised, and the top bar reports the real
-     * transport, so a silent mismatch would look like the original bug.
-     * Only an observed match counts; an unavailable readback is retried,
-     * and the next attempt's state check records it if it did take. */
-    if (!subprocess_run(info_argv, info_out, sizeof(info_out)) ||
-        !bluealsa_parse_selected_codec(info_out, active, sizeof(active))) {
-        DBG_LOG("bt_control: codec select %s -> %s: readback unavailable\n", path, codec);
-        return false;
-    }
-    DBG_LOG("bt_control: codec select %s -> %s, now reports %s\n", path, codec, active);
-    if (strcasecmp(active, codec) != 0) {
-        /* A definite mismatch: Automatic and explicit SSC both give this
-         * codec up for the session and settle on the next ranked one rather
-         * than re-selecting it. */
-        if (automatic || explicit_ssc) bt_auto_reject(path, codec);
-        return false;
-    }
-    if (noted) bt_auto_switch_confirmed(path, codec);
-    return bluealsa_codec_latch_commit(path, clears);
+    return bluealsa_select_codec(path, codec, automatic, automatic || explicit_ssc, clears, cancel);
 }
 
 /* cancel (optional) is checked between subprocesses; a cancelled pass

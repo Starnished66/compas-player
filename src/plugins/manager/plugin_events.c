@@ -54,6 +54,8 @@ static void parse_remote_stream_fields(lua_State * L, int index, remote_track_me
     lua_pop(L, 1);
 }
 
+static bool plugin_remote_resolver_registered(lua_State * L);
+
 /* Reads one remote_track_meta_t out of the Lua table at stack index
  * table_index (a plain {provider=..., track_id=..., stream_url=..., ...}
  * value, not a class/metatable of any kind). provider/track_id/stream_url
@@ -245,7 +247,7 @@ static int plugin_remote_resolver_ref(lua_State * L) {
     return LUA_NOREF;
 }
 
-bool plugin_remote_resolver_registered(lua_State * L) {
+static bool plugin_remote_resolver_registered(lua_State * L) {
     return plugin_remote_resolver_ref(L) != LUA_NOREF;
 }
 
@@ -570,12 +572,12 @@ static void push_network_info(lua_State * L) {
     lua_setfield(L, -2, "wifi_enabled");
 }
 
-int l_plugin_network_status(lua_State * L) {
+static int l_plugin_network_status(lua_State * L) {
     push_network_info(L);
     return 1;
 }
 
-int l_plugin_set_wifi_enabled(lua_State * L) {
+static int l_plugin_set_wifi_enabled(lua_State * L) {
     luaL_checktype(L, 1, LUA_TBOOLEAN);
     lua_pushboolean(L, gui_power_plugin_set_wifi(lua_toboolean(L, 1)));
     return 1;

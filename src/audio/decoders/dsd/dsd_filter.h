@@ -29,8 +29,7 @@ typedef struct dsd_filter_design dsd_filter_design_t;
 const dsd_filter_design_t * dsd_filter_design_acquire(unsigned int multiple, unsigned int base_rate);
 void dsd_filter_design_release(const dsd_filter_design_t * design);
 
-/* Stage A window in bytes, and input bytes per channel per output sample. */
-int dsd_filter_groups(const dsd_filter_design_t * design);
+/* Input bytes per channel per output sample. */
 int dsd_filter_bytes_per_output(const dsd_filter_design_t * design);
 
 /* Output samples after which every stage holds only real input, so a seek

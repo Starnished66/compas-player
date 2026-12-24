@@ -29,11 +29,10 @@
 #include "../home/home_layout.h" /* home_layout_config_t, used by gui_plugin_set_home_layout() below */
 #include "../home/launcher_layout.h"
 #include "../player/layout/player_layout.h"
+#include "../../core/system/runtime/crash_altstack.h"
+#include "../../core/system/logging/boot_checkpoint.h"
 #include <stdint.h>
 
-#ifdef UI_PERF_TRACE
-uint64_t ui_perf_now_us(void);
-#endif
 #include <stddef.h>
 
 /* Initialize the user interface elements and callbacks */
@@ -263,7 +262,6 @@ void gui_plugin_show_text_input(const char * title, const char * initial_text, b
 
 /* gui_font_role_t declared in gui_theme.h */
 
-lv_obj_t * add_section_header(lv_obj_t * parent, const char * text);
 void start_bt_apply_output_settings(bool dac_mode_enabled, bool volume_sync_enabled);
 
 const char * basename_of(const char * path);
@@ -277,14 +275,6 @@ typedef enum {
 } player_source_kind_t;
 
 extern player_source_kind_t player_source_kind;
-extern int player_source_all_songs_index;
-extern int player_source_recently_added_index;
-extern group_song_entry_t * player_source_group_entries;
-extern int player_source_group_count;
-extern int player_source_group_pos;
-extern char * player_source_group_title;
-extern char player_source_file_browser_dir[];
-extern int player_source_file_browser_row;
 
 extern char now_playing_path[600];
 
@@ -300,34 +290,18 @@ void library_scan_once(void);
 void library_load_from_cache_only(void);
 
 void get_display_names(const char * path, char * out_title, size_t title_sz, char * out_folder, size_t folder_sz);
-void row_label_enable_marquee(lv_obj_t * label);
-void ui_marquee_init(void);
 
 const char * play_mode_icon_asset(play_mode_t mode);
-
-void boot_checkpoint(const char * msg);
-/* See its own doc comment (main.c) -- call once, at the very start of any
- * thread whose own crash needs to be loggable even if the crash IS the
- * thread's own stack being exhausted. */
-void install_thread_crash_altstack(void);
-
-/* ---- Shared GUI and Screen Builders Helpers ---- */
-lv_obj_t * add_pill_chevron_row(lv_obj_t * list, const char * text, lv_event_cb_t cb);
-lv_obj_t * add_pill_toggle_row(lv_obj_t * parent, const char * label_text, bool checked, lv_event_cb_t on_click);
-lv_obj_t * add_pill_row_base(lv_obj_t * list, const char * text);
-void reserve_title_width_before(lv_obj_t * title, lv_obj_t * right_icon);
 
 /* ---- Busy Indicator & Notifications ---- */
 /* Notifications and Accent declared in gui_notifications.h and gui_theme.h */
 void crossfade_switch_event_cb(lv_event_t * e);
 void gapless_switch_event_cb(lv_event_t * e);
-void clock_24h_switch_event_cb(lv_event_t * e);
 void resume_mode_settings_row_cb(lv_event_t * e);
 void replaygain_mode_settings_row_cb(lv_event_t * e);
 void font_size_settings_row_cb(lv_event_t * e);
 void usb_mode_settings_row_cb(lv_event_t * e);
 void update_music_database_row_cb(lv_event_t * e);
-void firmware_update_row_cb(lv_event_t * e);
 void bt_dac_settings_row_cb(lv_event_t * e);
 
 #define BT_MAX_RESULTS 32

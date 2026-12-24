@@ -117,27 +117,6 @@ bool queue_resume_rewrite_header_at(int dirfd, const char * name, const queue_re
     return ok;
 }
 
-bool queue_resume_write(const char * path, const queue_resume_t * s) {
-    if (!path || !path[0]) return false;
-    char dir[PATH_MAX], name[NAME_MAX];
-    const char * slash = strrchr(path, '/');
-    if (slash) {
-        size_t n = (size_t) (slash - path);
-        if (n >= sizeof(dir)) return false;
-        if (n == 0) { dir[0] = '/'; dir[1] = 0; }
-        else { memcpy(dir, path, n); dir[n] = 0; }
-        if (snprintf(name, sizeof(name), "%s", slash + 1) >= (int) sizeof(name)) return false;
-    } else {
-        snprintf(dir, sizeof(dir), ".");
-        if (snprintf(name, sizeof(name), "%s", path) >= (int) sizeof(name)) return false;
-    }
-    int dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dirfd < 0) return false;
-    bool ok = queue_resume_write_at(dirfd, name, s);
-    close(dirfd);
-    return ok;
-}
-
 bool queue_resume_read(const char * path, queue_resume_t * s) {
     memset(s, 0, sizeof(*s));
     FILE * f = fopen(path, "rb");

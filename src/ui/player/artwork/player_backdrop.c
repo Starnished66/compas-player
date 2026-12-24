@@ -426,10 +426,7 @@ void gui_player_refresh_frosted_background(void) {
     /* TRANSP, not COVER -- player_background_img (the frosted image, about
      * to be shown) fully covers this panel; keeping the panel's own paint
      * opaque underneath it forces LVGL to composite two full-screen opaque
-     * layers every frame for no visible benefit. The lyrics screen's own
-     * analogous wrapper (dark_overlay in gui_lyrics.c) is deliberately kept
-     * transparent for exactly this reason -- its own comment explains
-     * darkness is already baked into its backdrop image. */
+     * layers every frame for no visible benefit. */
     if (current_reflection_bytes) player_panel_show_reflection();
 
     attach_current_reflection();

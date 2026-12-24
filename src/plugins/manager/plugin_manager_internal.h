@@ -10,33 +10,21 @@
 #include "../../core/themes/ui_customization.h"
 #include "lua.h"
 #include "lauxlib.h"
+#include "../../library/browser/paths/library_paths.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
 
-extern player_settings_t current_settings;
 
-#ifdef HOST_BUILD
-  #define MUSIC_ROOT_DIR "./music"
-#else
-  /* SD card mount point -- see gui.c's own MUSIC_ROOT_DIR comment; each
-   * file that needs it defines its own copy rather than sharing a header,
-   * matching gui.c/remote_control.c/metadata_db.c already doing the same. */
-  #define MUSIC_ROOT_DIR "/data/mnt/sd_0"
-
+#ifndef HOST_BUILD
   /* Same override root assets.c's own asset_path() checks (see its own
-   * comment there) -- duplicated here rather than shared via a header,
-   * same convention as MUSIC_ROOT_DIR above. Only defined on target:
+   * comment there). Only defined on target:
    * asset_path() never checks any override root on HOST_BUILD, so
    * plugin.set_icon() is a no-op there (see its own comment below) rather
    * than writing files nothing would ever read. */
   #define PLUGIN_THEME_OVERRIDE_ROOT "/usr/data/theme_overrides/"
 #endif
-
-/* Same "each file defines its own derived-path macro" convention as
- * MUSIC_ROOT_DIR above -- matches gui.c's own PLAYLISTS_DIR exactly. */
-#define PLAYLISTS_DIR MUSIC_ROOT_DIR "/Playlists"
 
 /* Concurrently loaded plugins. Each keeps its own lua_State for the whole
  * session and runs its top-level code at boot, so this bounds resident
@@ -263,7 +251,6 @@ bool plugin_push_callback(lua_State * L, int ref);
 void register_plugin_lib(lua_State * L, const luaL_Reg * regs);
 void sandbox_plugin_lua_state(lua_State * L);
 int plugin_call(lua_State * L, int nargs, int nresults, int errfunc);
-int plugin_call_user_action(lua_State * L, int nargs, int nresults, int errfunc);
 void plugin_lib_add(lua_State * L, const luaL_Reg * regs);
 
 /* plugin_scan.c */
@@ -303,7 +290,6 @@ extern lua_State * eq_lock_owner;
 extern lua_State * mseb_owner;
 extern const char * const plugin_route_names[];
 plugin_battery_info_t plugin_battery_info_from(const battery_status_t * status);
-plugin_battery_info_t plugin_read_battery_info(void);
 void push_battery_info(lua_State * L, const plugin_battery_info_t * info);
 int current_volume_percent(void);
 extern const luaL_Reg plugin_now_playing_funcs[];
@@ -347,7 +333,6 @@ extern const luaL_Reg plugin_list_screens_funcs[];
 
 /* plugin_events.c */
 extern int plugin_event_subscriber_count[PLUGIN_EVENT_COUNT];
-bool plugin_remote_resolver_registered(lua_State * L);
 void plugin_remote_stream_poll(void);
 extern int plugin_last_volume_percent;
 extern bool plugin_output_snapshot_valid;
@@ -355,8 +340,6 @@ void plugin_output_poll(void);
 extern plugin_interval_t plugin_intervals[PLUGIN_MAX_INTERVALS];
 void discard_failed_plugin_events(lua_State * L, bool aborted);
 void discard_failed_plugin_intervals(lua_State * L, bool aborted);
-int l_plugin_network_status(lua_State * L);
-int l_plugin_set_wifi_enabled(lua_State * L);
 extern const luaL_Reg plugin_events_funcs[];
 
 /* plugin_layout.c */

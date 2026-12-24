@@ -14,10 +14,6 @@
  * into ./assets/theme2 (best-effort, gitignored) purely so the simulator
  * has something to show. */
 
-/* Registers the PNG decoder and POSIX filesystem driver LVGL needs to load
- * images by path. Call once, before any screen references an asset. */
-void assets_init(void);
-
 /* Resolves a path like "launcher/music.png" to a stable interned LVGL image
  * source string (drive letter + theme root + relative path). The caller
  * does not free it. Repeated calls/reloads reuse the same resolved string;
@@ -53,13 +49,6 @@ const char * asset_path_plain(const char * relative_path);
  * first by asset_path(), and NULL on host where no override exists. */
 const char * asset_stock_root(void);
 const char * asset_override_root(void);
-
-/* Loads a small PNG into an owned image descriptor. This avoids reopening
- * immutable slider artwork on every redraw. Falls back to NULL if the asset
- * cannot be read; release a successful result with asset_png_memory_free()
- * after every LVGL object referencing it has been deleted. */
-const lv_image_dsc_t * asset_png_memory(const char * relative_path);
-void asset_png_memory_free(const lv_image_dsc_t * image);
 
 /* Keeps one PNG decoded as an LVGL draw buffer until close. Use for large,
  * immutable artwork that is redrawn on every animation/drag frame; unlike

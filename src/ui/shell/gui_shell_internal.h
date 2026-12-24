@@ -19,7 +19,6 @@
 #include "../plugins/gui_plugins.h"
 #include "../settings/gui_settings.h"
 #include "../network/gui_network.h"
-#include "../player/screen/gui_lyrics.h"
 #include "../player/screen/gui_track_info.h"
 #include "../text/rendering/gui_text_input.h"
 #include "../text/rendering/gui_text_view.h"
@@ -219,13 +218,6 @@ static inline void shell_job_cancel(shell_job_t * job) {
     job->active = false;
 }
 
-/* External declarations */
-extern player_settings_t current_settings;
-extern void player_transition_cache_async_cb(void * user_data);
-extern void toggle_play_pause(void);
-
-/* Declarations */
-
 /* Forward declarations -- defined later in this file with player screen transport buttons. */
 void prev_btn_event_cb(lv_event_t * e);
 void play_btn_event_cb(lv_event_t * e);
@@ -319,10 +311,9 @@ extern lv_obj_t * a2dp_status_icon;
 extern lv_obj_t * usb_audio_status_icon;
 extern lv_obj_t * play_pause_status_icon;
 extern lv_obj_t * bt_codec_status_icon;
-extern lv_style_t shell_drawer_bg_style, shell_drawer_panel_style, shell_drawer_row_style,
-    shell_drawer_card_style, shell_drawer_handle_style, shell_topbar_glyph_style, shell_drawer_slider_glyph_style;
+extern lv_style_t shell_drawer_bg_style, shell_drawer_panel_style, shell_drawer_card_style, shell_drawer_handle_style;
 extern bool shell_theme_native;
-extern lv_color_t shell_bar_color, shell_bar_glyph_color, shell_drawer_surface;
+extern lv_color_t shell_bar_color, shell_bar_glyph_color;
 #if defined(BOARD_TEMPOTEC_V1)
 extern int32_t topbar_v1_art_scale_percent;
 extern bool topbar_v1_layout_signature_valid;
@@ -449,12 +440,8 @@ void gui_shell_gestures_reset_expansion_flags(void);
  * gui_shell_gestures.c's raw-touch timer. */
 /* Swipe-up-to-Home tracking -- same live per-tick overlay as player_swipe_*
  * below, but vertical and sliding up from the bottom edge. Eligibility
- * (band/overlay/lyrics/lock-screen exclusions) is still gesture_detector.h's
- * gesture_home_state_is_eligible() -- gui_lock_screen.c's own independent
- * swipe-up-to-dismiss still uses gesture_home_state_poll()/state_t directly,
- * so that machinery stays in place; this only replaces how gui_shell_gestures.c
- * itself consumes eligibility, trading a fixed post-threshold instant cut
- * for the same candidate/tracking live-drag shape as the other two gestures. */
+ * (band/overlay/lock-screen exclusions) is still gesture_detector.h's
+ * gesture_home_state_is_eligible(). */
 typedef struct {
     bool candidate;
     bool tracking;
@@ -470,7 +457,6 @@ typedef struct {
     slide_transition_ctx_t * ctx;
 } swipe_state_t;
 extern swipe_state_t home_swipe, player_swipe, back_swipe;
-extern bool back_swipe_owns_press;
 /* Drawer-drag press state owned by gui_shell_gestures.c, read by the swipes. */
 extern bool quick_drawer_drag_tracking;
 extern bool quick_drawer_was_pressed;

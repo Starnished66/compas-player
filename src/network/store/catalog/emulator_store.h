@@ -72,18 +72,10 @@ bool emulator_store_busy(void);
 bool emulator_store_sd_usable(void);
 void emulator_store_reset(void);
 
-/* Pure helpers and local filesystem hooks for the no-network host test.
- * Index parsing allocates exactly the validated entry count; caller frees. */
-bool emulator_store_parse_index(const char * json, size_t length, emulator_store_entry_t ** out,
-                                size_t * out_count, char tag[64], char * error, size_t error_size);
-emulator_store_entry_state_t emulator_store_compute_state(const emulator_store_entry_t * entry,
-                                                          const char * installed_version);
 /* Validates the staged folder as an emulator with the given id and renames
  * it over root/<id>, restoring the old folder if the rename fails. Files in
  * the installed folder that the update does not ship, such as settings and
  * saves, are moved into the new folder. */
 bool emulator_store_commit_staged(const char * root, const char * stage, const char * id);
-/* Removes root/<id> (renamed aside first, so it vanishes in one step). */
-bool emulator_store_remove(const char * root, const char * id);
 
 #endif

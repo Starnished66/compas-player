@@ -67,19 +67,10 @@ bool fallback_font_apply_custom(const char * custom_filename);
 /* Called when an SD card mount is detected to retry staging/applying configured custom font */
 void fallback_font_on_sd_mounted(void);
 
-/* Validates whether a file is a supported TrueType outline font with printable Latin ASCII across all required sizes */
-bool fallback_font_validate_file(const char * path);
-
 /* Gets currently active custom font name ("Default" if built-in Montserrat) */
 const char * fallback_font_get_custom_name(void);
 
 /* Invalidates active screens, layers, lyrics, virtual lists, quick drawer, and transition snapshots */
 void fallback_font_refresh_ui(void);
-
-/* Safely truncates a UTF-8 string at a valid character boundary */
-size_t utf8_truncate_safe(char * dst, const char * src, size_t max_bytes);
-
-/* Validates and sanitizes a UTF-8 string, replacing invalid bytes with '?' */
-void utf8_sanitize(char * str);
 
 #endif /* FALLBACK_FONT_H */

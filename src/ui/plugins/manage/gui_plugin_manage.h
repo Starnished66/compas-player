@@ -6,7 +6,6 @@
 /* Settings -> System -> Plugins screen: lists all *.lua files in <SD>/.plugins/ with immediate-persist toggles
  * and a "Refresh plugins" action. Leaving the screen coalesces any toggle changes into one UI/plugin reload;
  * "Refresh plugins" triggers that reload immediately to pick up newly added files. */
-lv_obj_t * gui_plugin_manage_build_screen(void);
 lv_obj_t * gui_plugin_manage_get_screen(void);
 
 /* Builds/tears down this module's one screen -- called alongside

@@ -1,4 +1,5 @@
 #include "transition_compositor.h"
+#include "../../core/time/monotonic.h"
 #include "../diagnostics/ui_frame_trace.h"
 #include "../widgets/builders/screen_builders.h"
 #include "src/draw/lv_draw_buf.h"
@@ -13,7 +14,7 @@
  * compositor needs) are only ever DECLARED when LV_USE_LINUX_FBDEV is set
  * (lv_conf.h -- 0 on HOST_BUILD, which uses SDL instead) -- guard the
  * include and every call site so the host/SDL build still compiles,
- * always taking the fbdev-unavailable path (transition_compositor_begin()
+ * always taking the fbdev-unavailable path (transition_compositor_begin_ex()
  * returns false, gui.c's existing LVGL-object overlay is used unmodified
  * there, same as on real hardware if this driver ever changes to not
  * support pan-based double buffering). */
@@ -95,6 +96,31 @@ void transition_compositor_blend_argb8888_over_rgb565(uint8_t * dst, uint32_t ds
     }
 }
 
+bool transition_compositor_frame_is_opaque(const lv_draw_buf_t * frame) {
+    if (!frame || !frame->data || frame->header.cf != LV_COLOR_FORMAT_ARGB8888 ||
+        frame->header.stride < (uint64_t) frame->header.w * 4U ||
+        (uint64_t) frame->header.stride * frame->header.h > frame->data_size) return false;
+    for (uint32_t y = 0; y < frame->header.h; ++y) {
+        const uint8_t * row = frame->data + (size_t) y * frame->header.stride;
+        for (uint32_t x = 0; x < frame->header.w; ++x)
+            if (row[(size_t) x * 4U + 3U] != LV_OPA_COVER) return false;
+    }
+    return true;
+}
+
+bool transition_compositor_pack_opaque(lv_draw_buf_t * frame) {
+    if (!transition_compositor_frame_is_opaque(frame)) return false;
+    uint32_t width = frame->header.w, height = frame->header.h;
+    uint32_t stride = lv_draw_buf_width_to_stride(width, LV_COLOR_FORMAT_RGB565);
+    /* Forward conversion is safe in place: each output row is
+     * shorter than its input row, and reads precede writes. */
+    transition_compositor_blend_argb8888_over_rgb565(frame->data, stride, frame->data, frame->header.stride,
+                                                     (int32_t) width, (int32_t) height);
+    if (!lv_draw_buf_reshape(frame, LV_COLOR_FORMAT_RGB565, width, height, stride)) return false;
+    lv_draw_buf_clear_flag(frame, LV_IMAGE_FLAGS_PREMULTIPLIED);
+    return true;
+}
+
 bool transition_compositor_compose_rgb565(uint8_t * dst, uint32_t dst_stride,
                                           const uint8_t * from, uint32_t from_stride,
                                           const uint8_t * to, uint32_t to_stride,
@@ -156,11 +182,6 @@ bool transition_compositor_compose_rgb565(uint8_t * dst, uint32_t dst_stride,
 }
 
 #ifdef UI_PERF_TRACE
-static uint64_t compositor_perf_now_us(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000000ULL + (uint64_t) ts.tv_nsec / 1000ULL;
-}
 #if LV_USE_LINUX_FBDEV
 static uint64_t compositor_perf_frame_total_us;
 static uint64_t compositor_perf_frame_max_us;
@@ -208,7 +229,7 @@ static bool compositor_present_page(lv_display_t * disp) {
         ui_frame_trace_event(UI_FRAME_TRACE_EVENT_COMPOSITOR_PRESENT, 0, 0);
         return false;
     }
-    uint64_t work_us = compositor_perf_now_us() - compositor_trace_frame_start_us;
+    uint64_t work_us = monotonic_us() - compositor_trace_frame_start_us;
     ui_frame_trace_compositor_present(work_us);
     ui_frame_trace_event(UI_FRAME_TRACE_EVENT_COMPOSITOR_PRESENT,
                          (uint32_t) work_us, 0);
@@ -248,10 +269,6 @@ static bool compositor_bands_match(const lv_draw_buf_t * a, const lv_draw_buf_t 
     return true;
 }
 #endif
-
-bool transition_compositor_begin(const lv_draw_buf_t * from, const lv_draw_buf_t * to, int32_t to_offset, bool reveal) {
-    return transition_compositor_begin_ex(from, to, to_offset, false, reveal);
-}
 
 bool transition_compositor_begin_ex(const lv_draw_buf_t * from, const lv_draw_buf_t * to,
                                     int32_t to_offset, bool vertical, bool reveal) {
@@ -353,9 +370,118 @@ bool transition_compositor_begin_ex(const lv_draw_buf_t * from, const lv_draw_bu
 #endif /* COMPOSITOR_DISABLED || !LV_USE_LINUX_FBDEV */
 }
 
+#if !COMPOSITOR_DISABLED && LV_USE_LINUX_FBDEV
+/* Start time of this frame; also notes the gap since the last one, which shows uneven pacing
+ * even when each frame's own work is short. 0 in builds without the trace. */
+static uint64_t compositor_frame_started(void) {
+#ifdef UI_PERF_TRACE
+    uint64_t now_us = monotonic_us();
+    uint64_t gap_us = compositor_perf_frame_count ? now_us - compositor_perf_last_frame_start_us : 0;
+    compositor_perf_last_frame_start_us = now_us;
+    if (gap_us > compositor_perf_gap_max_us) compositor_perf_gap_max_us = gap_us;
+    return now_us;
+#else
+    return 0;
+#endif
+}
+
+/* Commit the page only after all rows are written. On present failure, end the session immediately to restore
+ * LVGL invalidation/buf_act and return false so the caller aborts the navigation commit instead of diverging from the screen. */
+static bool compositor_present_frame(lv_display_t * disp, uint64_t frame_start_us) {
+#ifdef UI_PERF_TRACE
+    uint64_t compose_end_us = monotonic_us();
+#else
+    (void) frame_start_us;
+#endif
+    if (!compositor_present_page(disp)) {
+#ifdef UI_PERF_TRACE
+        compositor_perf_present_failures++;
+#endif
+        transition_compositor_end();
+        return false;
+    }
+#ifdef UI_PERF_TRACE
+    uint64_t present_end_us = monotonic_us();
+    compositor_perf_record(compose_end_us - frame_start_us, present_end_us - compose_end_us,
+                           present_end_us - frame_start_us);
+#endif
+    return true;
+}
+
+static void compositor_compose_horizontal(uint8_t * dest_page, int32_t v) {
+    int32_t w = compositor_width;
+    int32_t from_x = v;
+    int32_t to_x = compositor_reveal ? 0 : (v + compositor_to_offset);
+
+    /* Clamp each source's on-screen x span to [0, w) to handle all offsets and overshoot uniformly.
+     * Non-reveal spans are adjacent and disjoint (to_offset is +-w); in reveal mode they overlap,
+     * so copy `to` first and `from` second so the moving outgoing frame stays on top. */
+    int32_t from_start = from_x < 0 ? 0 : from_x;
+    int32_t from_end = (from_x + w > w) ? w : from_x + w;
+    if (from_end < from_start) from_end = from_start;
+    int32_t to_start = to_x < 0 ? 0 : to_x;
+    int32_t to_end = (to_x + w > w) ? w : to_x + w;
+    if (to_end < to_start) to_end = to_start;
+
+    /* RGB565 was validated in begin(), so every pixel is exactly two bytes
+     * and neither source has an indexed-color palette prefix. Compute each
+     * visible span's first-row address once and walk all three buffers by
+     * their independent strides. The old loop called lv_draw_buf_goto_xy()
+     * for each visible source on every scanline, repeating format-size and
+     * y*stride calculations up to twice per row even though only y changed. */
+    const size_t from_copy_bytes = (size_t) (from_end - from_start) * 2U;
+    const size_t to_copy_bytes = (size_t) (to_end - to_start) * 2U;
+    const uint8_t * from_row = (const uint8_t *) compositor_from->data;
+    const uint8_t * to_row = (const uint8_t *) compositor_to->data;
+    if (from_copy_bytes) from_row += (size_t) (from_start - from_x) * 2U;
+    if (to_copy_bytes) to_row += (size_t) (to_start - to_x) * 2U;
+    uint8_t * dest_row = dest_page;
+
+#ifdef UI_PERF_TRACE
+    /* begin() already proves stride*height is inside data_size. These
+     * tighter frame-specific checks document that the selected horizontal
+     * spans also end within every row before the raw-pointer fast path is
+     * entered. */
+    LV_ASSERT(!from_copy_bytes ||
+              ((uint64_t) (uint32_t) (from_start - from_x) * 2ULL + from_copy_bytes <=
+               compositor_from->header.stride));
+    LV_ASSERT(!to_copy_bytes ||
+              ((uint64_t) (uint32_t) (to_start - to_x) * 2ULL + to_copy_bytes <=
+               compositor_to->header.stride));
+    LV_ASSERT(!from_copy_bytes ||
+              ((uint64_t) (uint32_t) from_start * 2ULL + from_copy_bytes <= compositor_fb_stride));
+    LV_ASSERT(!to_copy_bytes ||
+              ((uint64_t) (uint32_t) to_start * 2ULL + to_copy_bytes <= compositor_fb_stride));
+#endif
+
+    /* Both `from` and `to` are complete full-screen frames with the
+     * persistent status bar/home-indicator content baked in, so every row
+     * is composited from them. Only a back slide whose two frames show a
+     * matching status band holds those top rows still (see begin_ex): the
+     * band is then copied in place from the destination frame. */
+    const uint8_t * fixed_row = (const uint8_t *) compositor_to->data;
+    for (int32_t y = 0; y < compositor_fixed_top; y++) {
+        memcpy(dest_row, fixed_row, (size_t) w * 2U);
+        fixed_row += compositor_to->header.stride;
+        from_row += compositor_from->header.stride;
+        to_row += compositor_to->header.stride;
+        dest_row += compositor_fb_stride;
+    }
+    for (int32_t y = compositor_fixed_top; y < compositor_height; y++) {
+        if (to_copy_bytes)
+            memcpy(dest_row + (size_t) to_start * 2U, to_row, to_copy_bytes);
+        if (from_copy_bytes)
+            memcpy(dest_row + (size_t) from_start * 2U, from_row, from_copy_bytes);
+        from_row += compositor_from->header.stride;
+        to_row += compositor_to->header.stride;
+        dest_row += compositor_fb_stride;
+    }
+}
+#endif
+
 bool transition_compositor_frame(int32_t v) {
 #ifdef UI_PERF_TRACE
-    compositor_trace_frame_start_us = compositor_perf_now_us();
+    compositor_trace_frame_start_us = monotonic_us();
 #endif
     if (!compositor_active) return false; /* always false when disabled/unavailable -- begin() above never sets it */
 #if COMPOSITOR_DISABLED || !LV_USE_LINUX_FBDEV
@@ -364,19 +490,7 @@ bool transition_compositor_frame(int32_t v) {
 #else
     if (compositor_mode != COMPOSITOR_MODE_HORIZONTAL &&
         compositor_mode != COMPOSITOR_MODE_VERTICAL) return false;
-#ifdef UI_PERF_TRACE
-    uint64_t perf_frame_start_us = compositor_perf_now_us();
-    /* Gap since the PREVIOUS frame's own start -- the metric that actually
-     * shows pacing unevenness (a frame whose own compose+present took a
-     * normal ~16ms can still have been DELIVERED late if something else
-     * ran in the same lv_timer_handler() tick before this callback fired,
-     * or if the previous tick's own call overran). 0 for this session's
-     * first frame (nothing to compare against yet). */
-    uint64_t perf_gap_us = compositor_perf_frame_count ?
-                            (perf_frame_start_us - compositor_perf_last_frame_start_us) : 0;
-    compositor_perf_last_frame_start_us = perf_frame_start_us;
-    if (perf_gap_us > compositor_perf_gap_max_us) compositor_perf_gap_max_us = perf_gap_us;
-#endif
+    uint64_t frame_start_us = compositor_frame_started();
     lv_display_t * disp = lv_display_get_default();
     /* Re-queried every frame, not cached at begin() -- the inactive half
      * flips every time a frame is presented below, and writing into
@@ -405,96 +519,10 @@ bool transition_compositor_frame(int32_t v) {
             return false;
         }
     } else {
-        int32_t w = compositor_width;
-        int32_t from_x = v;
-        int32_t to_x = compositor_reveal ? 0 : (v + compositor_to_offset);
-
-        /* Clamp each source's on-screen x span to [0, w) to handle all offsets and overshoot uniformly.
-         * Non-reveal spans are adjacent and disjoint (to_offset is +-w); in reveal mode they overlap,
-         * so copy `to` first and `from` second so the moving outgoing frame stays on top. */
-        int32_t from_start = from_x < 0 ? 0 : from_x;
-        int32_t from_end = (from_x + w > w) ? w : from_x + w;
-        if (from_end < from_start) from_end = from_start;
-        int32_t to_start = to_x < 0 ? 0 : to_x;
-        int32_t to_end = (to_x + w > w) ? w : to_x + w;
-        if (to_end < to_start) to_end = to_start;
-
-        /* RGB565 was validated in begin(), so every pixel is exactly two bytes
-         * and neither source has an indexed-color palette prefix. Compute each
-         * visible span's first-row address once and walk all three buffers by
-         * their independent strides. The old loop called lv_draw_buf_goto_xy()
-         * for each visible source on every scanline, repeating format-size and
-         * y*stride calculations up to twice per row even though only y changed. */
-        const size_t from_copy_bytes = (size_t) (from_end - from_start) * 2U;
-        const size_t to_copy_bytes = (size_t) (to_end - to_start) * 2U;
-        const uint8_t * from_row = (const uint8_t *) compositor_from->data;
-        const uint8_t * to_row = (const uint8_t *) compositor_to->data;
-        if (from_copy_bytes) from_row += (size_t) (from_start - from_x) * 2U;
-        if (to_copy_bytes) to_row += (size_t) (to_start - to_x) * 2U;
-        uint8_t * dest_row = dest_page;
-
-#ifdef UI_PERF_TRACE
-        /* begin() already proves stride*height is inside data_size. These
-         * tighter frame-specific checks document that the selected horizontal
-         * spans also end within every row before the raw-pointer fast path is
-         * entered. */
-        LV_ASSERT(!from_copy_bytes ||
-                  ((uint64_t) (uint32_t) (from_start - from_x) * 2ULL + from_copy_bytes <=
-                   compositor_from->header.stride));
-        LV_ASSERT(!to_copy_bytes ||
-                  ((uint64_t) (uint32_t) (to_start - to_x) * 2ULL + to_copy_bytes <=
-                   compositor_to->header.stride));
-        LV_ASSERT(!from_copy_bytes ||
-                  ((uint64_t) (uint32_t) from_start * 2ULL + from_copy_bytes <= compositor_fb_stride));
-        LV_ASSERT(!to_copy_bytes ||
-                  ((uint64_t) (uint32_t) to_start * 2ULL + to_copy_bytes <= compositor_fb_stride));
-#endif
-
-        /* Both `from` and `to` are complete full-screen frames with the
-         * persistent status bar/home-indicator content baked in, so every row
-         * is composited from them. Only a back slide whose two frames show a
-         * matching status band holds those top rows still (see begin_ex): the
-         * band is then copied in place from the destination frame. */
-        const uint8_t * fixed_row = (const uint8_t *) compositor_to->data;
-        for (int32_t y = 0; y < compositor_fixed_top; y++) {
-            memcpy(dest_row, fixed_row, (size_t) w * 2U);
-            fixed_row += compositor_to->header.stride;
-            from_row += compositor_from->header.stride;
-            to_row += compositor_to->header.stride;
-            dest_row += compositor_fb_stride;
-        }
-        for (int32_t y = compositor_fixed_top; y < compositor_height; y++) {
-            if (to_copy_bytes)
-                memcpy(dest_row + (size_t) to_start * 2U, to_row, to_copy_bytes);
-            if (from_copy_bytes)
-                memcpy(dest_row + (size_t) from_start * 2U, from_row, from_copy_bytes);
-            from_row += compositor_from->header.stride;
-            to_row += compositor_to->header.stride;
-            dest_row += compositor_fb_stride;
-        }
+        compositor_compose_horizontal(dest_page, v);
     }
 
-#ifdef UI_PERF_TRACE
-    uint64_t perf_compose_end_us = compositor_perf_now_us();
-#endif
-
-    /* Commit the page only after all rows are written. On present failure, end the session immediately to restore
-     * LVGL invalidation/buf_act and return false so the caller aborts the navigation commit instead of diverging from the screen. */
-    if (!compositor_present_page(disp)) {
-#ifdef UI_PERF_TRACE
-        compositor_perf_present_failures++;
-#endif
-        transition_compositor_end();
-        return false;
-    }
-#ifdef UI_PERF_TRACE
-    uint64_t perf_present_end_us = compositor_perf_now_us();
-    uint64_t perf_compose_us = perf_compose_end_us - perf_frame_start_us;
-    uint64_t perf_present_us = perf_present_end_us - perf_compose_end_us;
-    uint64_t perf_frame_us = perf_present_end_us - perf_frame_start_us;
-    compositor_perf_record(perf_compose_us, perf_present_us, perf_frame_us);
-#endif
-    return true;
+    return compositor_present_frame(disp, frame_start_us);
 #endif /* COMPOSITOR_DISABLED || !LV_USE_LINUX_FBDEV */
 }
 
@@ -591,7 +619,7 @@ bool transition_compositor_begin_vertical_reveal(const lv_draw_buf_t * base,
 #ifdef UI_PERF_TRACE
     compositor_trace_suppress_begin = true;
 #endif
-    bool begun = transition_compositor_begin(base, expanded, w, false);
+    bool begun = transition_compositor_begin_ex(base, expanded, w, false, false);
 #ifdef UI_PERF_TRACE
     compositor_trace_suppress_begin = false;
 #endif
@@ -640,20 +668,14 @@ bool transition_compositor_begin_vertical_reveal(const lv_draw_buf_t * base,
 
 bool transition_compositor_vertical_reveal_frame(int32_t revealed) {
 #ifdef UI_PERF_TRACE
-    compositor_trace_frame_start_us = compositor_perf_now_us();
+    compositor_trace_frame_start_us = monotonic_us();
 #endif
 #if COMPOSITOR_DISABLED || !LV_USE_LINUX_FBDEV
     (void) revealed;
     return false;
 #else
     if (!compositor_active || compositor_mode != COMPOSITOR_MODE_VERTICAL_REVEAL) return false;
-#ifdef UI_PERF_TRACE
-    uint64_t perf_frame_start_us = compositor_perf_now_us();
-    uint64_t perf_gap_us = compositor_perf_frame_count ?
-        perf_frame_start_us - compositor_perf_last_frame_start_us : 0;
-    compositor_perf_last_frame_start_us = perf_frame_start_us;
-    if (perf_gap_us > compositor_perf_gap_max_us) compositor_perf_gap_max_us = perf_gap_us;
-#endif
+    uint64_t frame_start_us = compositor_frame_started();
     lv_display_t * disp = lv_display_get_default();
     uint8_t * dest = (uint8_t *) lv_linux_fbdev_get_inactive_page(disp);
     if (!dest) {
@@ -671,24 +693,7 @@ bool transition_compositor_vertical_reveal_frame(int32_t revealed) {
         transition_compositor_end();
         return false;
     }
-#ifdef UI_PERF_TRACE
-    uint64_t perf_compose_end_us = compositor_perf_now_us();
-#endif
-    if (!compositor_present_page(disp)) {
-#ifdef UI_PERF_TRACE
-        compositor_perf_present_failures++;
-#endif
-        transition_compositor_end();
-        return false;
-    }
-#ifdef UI_PERF_TRACE
-    uint64_t perf_present_end_us = compositor_perf_now_us();
-    uint64_t perf_compose_us = perf_compose_end_us - perf_frame_start_us;
-    uint64_t perf_present_us = perf_present_end_us - perf_compose_end_us;
-    uint64_t perf_frame_us = perf_present_end_us - perf_frame_start_us;
-    compositor_perf_record(perf_compose_us, perf_present_us, perf_frame_us);
-#endif
-    return true;
+    return compositor_present_frame(disp, frame_start_us);
 #endif
 }
 
@@ -796,29 +801,8 @@ void transition_compositor_discard_vertical_base(void) {
 #endif
 }
 
-bool transition_compositor_vertical_overlay_frame(int32_t y) {
-#ifdef UI_PERF_TRACE
-    compositor_trace_frame_start_us = compositor_perf_now_us();
-#endif
-#if COMPOSITOR_DISABLED || !LV_USE_LINUX_FBDEV
-    (void) y;
-    return false;
-#else
-    if (!compositor_active || compositor_mode != COMPOSITOR_MODE_VERTICAL_OVERLAY) return false;
-#ifdef UI_PERF_TRACE
-    uint64_t perf_frame_start_us = compositor_perf_now_us();
-    uint64_t perf_gap_us = compositor_perf_frame_count ?
-        perf_frame_start_us - compositor_perf_last_frame_start_us : 0;
-    compositor_perf_last_frame_start_us = perf_frame_start_us;
-    if (perf_gap_us > compositor_perf_gap_max_us) compositor_perf_gap_max_us = perf_gap_us;
-#endif
-    lv_display_t * disp = lv_display_get_default();
-    uint8_t * dest = (uint8_t *) lv_linux_fbdev_get_inactive_page(disp);
-    if (!dest) {
-        transition_compositor_end();
-        return false;
-    }
-
+#if !COMPOSITOR_DISABLED && LV_USE_LINUX_FBDEV
+static void compositor_compose_overlay(uint8_t * dest, int32_t y) {
     int32_t h = compositor_height;
     if (y > 0) y = 0;
     if (y < -h) y = -h;
@@ -881,26 +865,28 @@ bool transition_compositor_vertical_overlay_frame(int32_t y) {
             base_row += compositor_fb_stride;
         }
     }
-
-#ifdef UI_PERF_TRACE
-    uint64_t perf_compose_end_us = compositor_perf_now_us();
+}
 #endif
 
-    if (!compositor_present_page(disp)) {
+bool transition_compositor_vertical_overlay_frame(int32_t y) {
 #ifdef UI_PERF_TRACE
-        compositor_perf_present_failures++;
+    compositor_trace_frame_start_us = monotonic_us();
 #endif
+#if COMPOSITOR_DISABLED || !LV_USE_LINUX_FBDEV
+    (void) y;
+    return false;
+#else
+    if (!compositor_active || compositor_mode != COMPOSITOR_MODE_VERTICAL_OVERLAY) return false;
+    uint64_t frame_start_us = compositor_frame_started();
+    lv_display_t * disp = lv_display_get_default();
+    uint8_t * dest = (uint8_t *) lv_linux_fbdev_get_inactive_page(disp);
+    if (!dest) {
         transition_compositor_end();
         return false;
     }
-#ifdef UI_PERF_TRACE
-    uint64_t perf_present_end_us = compositor_perf_now_us();
-    uint64_t perf_compose_us = perf_compose_end_us - perf_frame_start_us;
-    uint64_t perf_present_us = perf_present_end_us - perf_compose_end_us;
-    uint64_t frame_us = perf_present_end_us - perf_frame_start_us;
-    compositor_perf_record(perf_compose_us, perf_present_us, frame_us);
-#endif
-    return true;
+
+    compositor_compose_overlay(dest, y);
+    return compositor_present_frame(disp, frame_start_us);
 #endif
 }
 
@@ -1043,20 +1029,14 @@ bool transition_compositor_begin_bottom_sheet(const lv_draw_buf_t * sheet) {
 
 bool transition_compositor_bottom_sheet_frame(int32_t y) {
 #ifdef UI_PERF_TRACE
-    compositor_trace_frame_start_us = compositor_perf_now_us();
+    compositor_trace_frame_start_us = monotonic_us();
 #endif
 #if COMPOSITOR_DISABLED || !LV_USE_LINUX_FBDEV
     (void) y;
     return false;
 #else
     if (!compositor_active || compositor_mode != COMPOSITOR_MODE_BOTTOM_SHEET) return false;
-#ifdef UI_PERF_TRACE
-    uint64_t perf_frame_start_us = compositor_perf_now_us();
-    uint64_t perf_gap_us = compositor_perf_frame_count ?
-        perf_frame_start_us - compositor_perf_last_frame_start_us : 0;
-    compositor_perf_last_frame_start_us = perf_frame_start_us;
-    if (perf_gap_us > compositor_perf_gap_max_us) compositor_perf_gap_max_us = perf_gap_us;
-#endif
+    uint64_t frame_start_us = compositor_frame_started();
     lv_display_t * disp = lv_display_get_default();
     uint8_t * dest = (uint8_t *) lv_linux_fbdev_get_inactive_page(disp);
     if (!dest) { transition_compositor_end(); return false; }
@@ -1071,24 +1051,7 @@ bool transition_compositor_bottom_sheet_frame(int32_t y) {
         transition_compositor_end();
         return false;
     }
-#ifdef UI_PERF_TRACE
-    uint64_t perf_compose_end_us = compositor_perf_now_us();
-#endif
-    if (!compositor_present_page(disp)) {
-#ifdef UI_PERF_TRACE
-        compositor_perf_present_failures++;
-#endif
-        transition_compositor_end();
-        return false;
-    }
-#ifdef UI_PERF_TRACE
-    uint64_t perf_present_end_us = compositor_perf_now_us();
-    uint64_t compose_us = perf_compose_end_us - perf_frame_start_us;
-    uint64_t present_us = perf_present_end_us - perf_compose_end_us;
-    uint64_t frame_us = perf_present_end_us - perf_frame_start_us;
-    compositor_perf_record(compose_us, present_us, frame_us);
-#endif
-    return true;
+    return compositor_present_frame(disp, frame_start_us);
 #endif
 }
 

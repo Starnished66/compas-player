@@ -1,4 +1,5 @@
 #include "cover_decode.h"
+#include "../../../core/math/byte_order.h"
 #include "../support/library_endian.h"
 
 #include "lvgl/src/libs/tjpgd/tjpgd.h"
@@ -336,6 +337,34 @@ static bool jpeg_read_rgb_row(struct jpeg_decompress_struct * cinfo, uint8_t * r
  * of whether a given file turns out to be multiscan, so admission already
  * accounts for the worst case and no separate rejection is needed here. */
 
+static cover_decode_result_t jpeg_give_up(struct jpeg_decompress_struct * cinfo, uint8_t * raw_buf,
+                                          uint8_t * cmyk_row, cover_decode_result_t why) {
+    free(raw_buf);
+    free(cmyk_row);
+    jpeg_destroy_decompress(cinfo);
+    return why;
+}
+
+static void jpeg_choose_output(struct jpeg_decompress_struct * cinfo, int target_w, int target_h, bool * is_cmyk,
+                               bool * inverted_cmyk) {
+    /* Scaling: mirror baseline tjpgd policy for consistency across decoders */
+    uint8_t n = jpeg_scale_for_target((int) cinfo->image_width, (int) cinfo->image_height,
+                                      target_w, target_h);
+    cinfo->scale_num = 1;
+    cinfo->scale_denom = 1U << n;
+
+    /* libjpeg cannot convert 4-component input (Adobe CMYK / YCCK) to RGB;
+     * decode it as CMYK and fold K in per row below. */
+    *is_cmyk = cinfo->jpeg_color_space == JCS_CMYK || cinfo->jpeg_color_space == JCS_YCCK;
+    *inverted_cmyk = cinfo->saw_Adobe_marker || cinfo->jpeg_color_space == JCS_YCCK;
+    cinfo->out_color_space = *is_cmyk ? JCS_CMYK : JCS_RGB;
+    cinfo->do_fancy_upsampling = FALSE;
+    cinfo->do_block_smoothing = FALSE;
+    cinfo->dct_method = JDCT_ISLOW;
+
+    jpeg_calc_output_dimensions(cinfo);
+}
+
 static cover_decode_result_t decode_jpeg_libjpeg_rgb888(const uint8_t * data, uint32_t size, size_t max_side,
                                                          int target_w, int target_h,
                                                          uint8_t ** out_buf, int * out_w, int * out_h) {
@@ -361,61 +390,36 @@ static cover_decode_result_t decode_jpeg_libjpeg_rgb888(const uint8_t * data, ui
     jerr.fail_code = COVER_DECODE_FAIL_UNSUPPORTED;
 
     if (setjmp(jerr.setjmp_buffer)) {
-        if (raw_buf) {
-            free(raw_buf);
-            raw_buf = NULL;
-        }
-        free(cmyk_row);
-        jpeg_destroy_decompress(&cinfo);
-        return jerr.fail_code;
+        return jpeg_give_up(&cinfo, raw_buf, cmyk_row, jerr.fail_code);
     }
 
     jpeg_create_decompress(&cinfo);
     jpeg_mem_src(&cinfo, data, (size_t) size);
 
     if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK) {
-        jpeg_destroy_decompress(&cinfo);
-        return COVER_DECODE_FAIL_UNSUPPORTED;
+        return jpeg_give_up(&cinfo, raw_buf, cmyk_row, COVER_DECODE_FAIL_UNSUPPORTED);
     }
 
-    /* Scaling: mirror baseline tjpgd policy for consistency across decoders */
-    uint8_t n = jpeg_scale_for_target((int) cinfo.image_width, (int) cinfo.image_height,
-                                      target_w, target_h);
-    cinfo.scale_num = 1;
-    cinfo.scale_denom = 1U << n;
-
-    /* libjpeg cannot convert 4-component input (Adobe CMYK / YCCK) to RGB;
-     * decode it as CMYK and fold K in per row below. */
-    bool is_cmyk = cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK;
-    bool inverted_cmyk = cinfo.saw_Adobe_marker || cinfo.jpeg_color_space == JCS_YCCK;
-    cinfo.out_color_space = is_cmyk ? JCS_CMYK : JCS_RGB;
-    cinfo.do_fancy_upsampling = FALSE;
-    cinfo.do_block_smoothing = FALSE;
-    cinfo.dct_method = JDCT_ISLOW;
-
-    jpeg_calc_output_dimensions(&cinfo);
+    bool is_cmyk, inverted_cmyk;
+    jpeg_choose_output(&cinfo, target_w, target_h, &is_cmyk, &inverted_cmyk);
 
     int out_width = (int) cinfo.output_width;
     int out_height = (int) cinfo.output_height;
 
     size_t needed_bytes = 0;
     if (!rgb888_size_ok((size_t) out_width, (size_t) out_height, max_side, &needed_bytes)) {
-        jpeg_destroy_decompress(&cinfo);
-        return COVER_DECODE_FAIL_OVERSIZED;
+        return jpeg_give_up(&cinfo, raw_buf, cmyk_row, COVER_DECODE_FAIL_OVERSIZED);
     }
 
     raw_buf = malloc(needed_bytes);
     if (!raw_buf) {
-        jpeg_destroy_decompress(&cinfo);
-        return COVER_DECODE_FAIL_ALLOC;
+        return jpeg_give_up(&cinfo, raw_buf, cmyk_row, COVER_DECODE_FAIL_ALLOC);
     }
 
     if (is_cmyk) {
         cmyk_row = malloc((size_t) out_width * 4U);
         if (!cmyk_row) {
-            free(raw_buf);
-            jpeg_destroy_decompress(&cinfo);
-            return COVER_DECODE_FAIL_ALLOC;
+            return jpeg_give_up(&cinfo, raw_buf, cmyk_row, COVER_DECODE_FAIL_ALLOC);
         }
     }
 
@@ -425,10 +429,7 @@ static cover_decode_result_t decode_jpeg_libjpeg_rgb888(const uint8_t * data, ui
     while (cinfo.output_scanline < cinfo.output_height) {
         uint8_t * rgb_row = raw_buf + (size_t) cinfo.output_scanline * (size_t) out_width * 3U;
         if (!jpeg_read_rgb_row(&cinfo, rgb_row, cmyk_row, out_width, is_cmyk, inverted_cmyk)) {
-            free(raw_buf);
-            free(cmyk_row);
-            jpeg_destroy_decompress(&cinfo);
-            return COVER_DECODE_FAIL_UNSUPPORTED;
+            return jpeg_give_up(&cinfo, raw_buf, cmyk_row, COVER_DECODE_FAIL_UNSUPPORTED);
         }
     }
     free(cmyk_row);
@@ -446,9 +447,7 @@ static cover_decode_result_t decode_jpeg_libjpeg_rgb888(const uint8_t * data, ui
      * this check ("the surrounding application can check for bad data by
      * seeing if num_warnings is nonzero at the end of processing"). */
     if (jerr.pub.num_warnings > 0) {
-        free(raw_buf);
-        jpeg_destroy_decompress(&cinfo);
-        return COVER_DECODE_FAIL_UNSUPPORTED;
+        return jpeg_give_up(&cinfo, raw_buf, cmyk_row, COVER_DECODE_FAIL_UNSUPPORTED);
     }
 
     jpeg_destroy_decompress(&cinfo);
@@ -752,7 +751,7 @@ uint16_t * cover_resize_rgb565(const uint16_t * src, int src_w, int src_h, int d
 }
 
 static int32_t le32s(const uint8_t * p) {
-    return (int32_t) library_read_u32le(p);
+    return (int32_t) load_le32(p);
 }
 
 static bool inspect_bmp(const uint8_t * data, uint32_t size, int * out_w, int * out_h) {
@@ -773,12 +772,12 @@ static bool inspect_bmp(const uint8_t * data, uint32_t size, int * out_w, int * 
 static bool cache_bmp_layout(const uint8_t * d, uint32_t size, int n, int w, int h) {
     size_t stride = ((size_t) n * 3 + 3) & ~(size_t) 3;
     return n > w && w == h && le32s(d + 22) == n &&
-        library_read_u32le(d + 2) == size && library_read_u32le(d + 10) == 54 &&
-        library_read_u32le(d + 14) == 40 && library_read_u32le(d + 26) == 0x180001 &&
-        library_read_u32le(d + 30) == 0 && size == 54 + stride * n &&
-        library_read_u32le(d + 34) == 0 && library_read_u32le(d + 38) == 0 &&
-        library_read_u32le(d + 42) == 0 && library_read_u32le(d + 46) == 0 &&
-        library_read_u32le(d + 50) == 0;
+        load_le32(d + 2) == size && load_le32(d + 10) == 54 &&
+        load_le32(d + 14) == 40 && load_le32(d + 26) == 0x180001 &&
+        load_le32(d + 30) == 0 && size == 54 + stride * n &&
+        load_le32(d + 34) == 0 && load_le32(d + 38) == 0 &&
+        load_le32(d + 42) == 0 && load_le32(d + 46) == 0 &&
+        load_le32(d + 50) == 0;
 }
 
 static cover_decode_result_t cache_bmp_downscale(const uint8_t * data, int n, int w,
@@ -824,8 +823,8 @@ static cover_decode_result_t cache_bmp_downscale(const uint8_t * data, int n, in
 static cover_decode_result_t decode_bmp_rgb888(const uint8_t * data, uint32_t size, size_t max_side,
                                                uint8_t ** out_buf, int * out_w, int * out_h) {
     if (size < 54 || data[0] != 'B' || data[1] != 'M') return COVER_DECODE_FAIL_UNSUPPORTED;
-    uint32_t off = library_read_u32le(data + 10);
-    uint32_t dib = library_read_u32le(data + 14);
+    uint32_t off = load_le32(data + 10);
+    uint32_t dib = load_le32(data + 14);
     /* uint64_t, not uint32_t: "14 + dib" wraps for dib near UINT32_MAX
      * (e.g. dib=0xFFFFFFFF wraps to 13), which would falsely satisfy
      * "off < 14+dib" for a small, otherwise-plausible off and defeat this
@@ -840,9 +839,9 @@ static cover_decode_result_t decode_bmp_rgb888(const uint8_t * data, uint32_t si
     if (height_raw == INT32_MIN) return COVER_DECODE_FAIL_UNSUPPORTED;
     bool top_down = height_raw < 0;
     int height = top_down ? -height_raw : height_raw;
-    uint16_t planes = library_read_u16le(data + 26);
-    uint16_t bits = library_read_u16le(data + 28);
-    uint32_t compression = library_read_u32le(data + 30);
+    uint16_t planes = load_le16(data + 26);
+    uint16_t bits = load_le16(data + 28);
+    uint32_t compression = load_le32(data + 30);
     if (width <= 0 || height <= 0 || planes != 1 || compression != 0) return COVER_DECODE_FAIL_UNSUPPORTED;
     if (bits != 24 && bits != 32) return COVER_DECODE_FAIL_UNSUPPORTED;
     size_t need;
@@ -883,7 +882,6 @@ static void jpeg_libjpeg_scaled_dims(int native_w, int native_h, int target_w, i
     *out_w = (native_w + denom - 1) / denom;
     *out_h = (native_h + denom - 1) / denom;
 }
-
 
 /* Standard CRC-32/ISO-HDLC (the same algorithm PNG, zlib, and gzip all use),
  * computed bit-by-bit rather than via a lookup table -- this only ever runs
@@ -960,10 +958,6 @@ typedef struct {
     uint8_t palette[256 * 3]; /* RGB; entries a short PLTE does not cover stay black */
 } png_stream_info_t;
 
-static uint32_t read_be32(const uint8_t * p) {
-    return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) | ((uint32_t) p[2] << 8) | p[3];
-}
-
 /* Checks the chunks and fills *info. The bounds checks subtract from the bytes
  * left, never add to the untrusted length, which could wrap. A second IHDR is
  * rejected: admission upstream only saw the first one's size. IEND is required,
@@ -975,7 +969,7 @@ static bool png_stream_parse(const uint8_t * data, uint32_t size, png_stream_inf
     bool found_ihdr = false, found_plte = false, found_iend = false;
     uint32_t pos = 8;
     while (!found_iend && size - pos >= 8) {
-        uint32_t len = read_be32(data + pos);
+        uint32_t len = load_be32(data + pos);
         uint32_t remaining = size - pos - 8;
         if (remaining < 4 || len > remaining - 4) return false;
         const uint8_t * type = data + pos + 4;
@@ -983,8 +977,8 @@ static bool png_stream_parse(const uint8_t * data, uint32_t size, png_stream_inf
 
         if (memcmp(type, "IHDR", 4) == 0) {
             if (pos != 8 || len < 13 || !png_chunk_crc_ok(data, pos, len)) return false;
-            info->width = (int) read_be32(body);
-            info->height = (int) read_be32(body + 4);
+            info->width = (int) load_be32(body);
+            info->height = (int) load_be32(body + 4);
             info->bit_depth = body[8];
             info->color_type = body[9];
             compression = body[10];
@@ -1016,7 +1010,7 @@ static bool png_stream_parse(const uint8_t * data, uint32_t size, png_stream_inf
 static void png_stream_join_idat(const uint8_t * data, uint32_t size, uint8_t * out) {
     uint32_t pos = 8;
     while (size - pos >= 8) {
-        uint32_t len = read_be32(data + pos);
+        uint32_t len = load_be32(data + pos);
         const uint8_t * type = data + pos + 4;
         if (memcmp(type, "IEND", 4) == 0) return;
         if (memcmp(type, "IDAT", 4) == 0) {

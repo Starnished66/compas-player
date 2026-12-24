@@ -12,20 +12,17 @@
  * framebuffer, since pages ping-pong every frame). to_offset is the incoming
  * frame's +/-width offset; reveal keeps it fixed at (0, 0). On success, takes
  * fbdev page ownership and disables LVGL invalidation until _end() is called.
- * Returns false (no state changed) if unavailable, active, or buffers mismatch. */
-bool transition_compositor_begin(const lv_draw_buf_t * from, const lv_draw_buf_t * to, int32_t to_offset, bool reveal);
-/* Extended full-frame compositor. Vertical mode uses +/-screen height for
- * to_offset and frame offsets; horizontal mode retains +/-screen width.
- * The legacy begin() entry point is horizontal for compatibility. */
+ * Returns false (no state changed) if unavailable, active, or buffers mismatch. Vertical mode uses
+ * +/-screen height for to_offset and frame offsets, horizontal +/-width. */
 bool transition_compositor_begin_ex(const lv_draw_buf_t * from, const lv_draw_buf_t * to,
                                     int32_t to_offset, bool vertical, bool reveal);
 
 /* True if this display could potentially use the compositor at all (pan-
  * based double buffering active) -- doesn't guarantee a later
- * transition_compositor_begin() call will actually succeed (buffer shape is
+ * transition_compositor_begin_ex() call will actually succeed (buffer shape is
  * still checked there), but is cheap and stable enough to call earlier, so
  * gui.c can decide whether its transition source buffers need to be owned
- * copies (see transition_compositor_begin()'s own comment on why a live
+ * copies (see transition_compositor_begin_ex()'s own comment on why a live
  * alias isn't safe here) before it has them in hand yet. */
 bool transition_compositor_available(void);
 
@@ -97,6 +94,10 @@ bool transition_compositor_compose_vertical_reveal_rgb565(uint8_t * dst, uint32_
 void transition_compositor_blend_argb8888_over_rgb565(uint8_t * dst, uint32_t dst_stride,
                                                        const uint8_t * src, uint32_t src_stride,
                                                        int32_t width, int32_t height);
+
+bool transition_compositor_frame_is_opaque(const lv_draw_buf_t * frame);
+/* Turns an ARGB8888 frame whose pixels are all opaque into RGB565 in place. False leaves it unusable as RGB565. */
+bool transition_compositor_pack_opaque(lv_draw_buf_t * frame);
 /* Releases the retained drawer underlay once the drawer is fully closed. */
 void transition_compositor_discard_vertical_base(void);
 

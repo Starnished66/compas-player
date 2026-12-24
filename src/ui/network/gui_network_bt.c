@@ -10,9 +10,7 @@
 #include <string.h>
 #include <pthread.h>
 #include "gui_network_internal.h"
-
-extern bt_device_t bt_scan_results[];
-extern int bt_scan_result_count;
+#include "../shell/gui_shell.h"
 
 static lv_obj_t * bt_screen;
 static lv_obj_t * bt_codec_screen;

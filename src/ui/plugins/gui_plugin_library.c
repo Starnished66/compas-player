@@ -1,4 +1,5 @@
 #include "gui_plugin_library.h"
+#include "../../core/text/string_list.h"
 #include "../../library/parsers/cue/cue_parser.h"
 #include "../../library/artwork/support/library_player_art.h"
 #include "../../library/metadata/db/metadata_db.h"
@@ -59,7 +60,7 @@ static char ** load_plugin_album_group_paths(const char * album, const char * al
             if (!tracks) goto fail;
             char ** grown = loaded <= INT_MAX - count ?
                 realloc(paths, ((size_t) loaded + count) * sizeof(*paths)) : NULL;
-            if (!grown) { gui_plugin_free_string_array(tracks, count); goto fail; }
+            if (!grown) { string_list_free(tracks, count); goto fail; }
             paths = grown;
             memcpy(paths + loaded, tracks, (size_t) count * sizeof(*tracks));
             free(tracks);
@@ -71,7 +72,7 @@ static char ** load_plugin_album_group_paths(const char * album, const char * al
     *out_count = loaded;
     return paths;
 fail:
-    gui_plugin_free_string_array(paths, loaded);
+    string_list_free(paths, loaded);
     return NULL;
 }
 
@@ -114,7 +115,7 @@ static char ** next_artist_album_tracks(const char * artist, metadata_db_album_s
         if (metadata_db_get_albums_for_group_sorted(METADATA_DB_GROUP_ARTIST, next.name, sort, 0, 1, &first) != 1) continue;
         char ** tracks = load_plugin_album_group_paths(first.name, first.album_artist, out_count);
         if (tracks && *out_count > 0) return tracks;
-        gui_plugin_free_string_array(tracks, *out_count);
+        string_list_free(tracks, *out_count);
         *out_count = 0;
     }
     return NULL;
@@ -152,11 +153,6 @@ char ** gui_plugin_get_next_album_tracks_sorted(const char * artist, const char 
         if (got < want) break;
     }
     return NULL;
-}
-
-void gui_plugin_free_string_array(char ** array, int count) {
-    for (int i = 0; i < count; i++) free(array[i]);
-    free(array);
 }
 
 /* ---- plugin.library_* -- see gui.h's own comment for the design intent.

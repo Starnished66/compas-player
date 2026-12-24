@@ -1,4 +1,5 @@
 #include "gui_shell_internal.h"
+#include "../player/transport/player_transport_images.h"
 
 lv_obj_t * quick_drawer_wifi_icon = NULL;
 lv_obj_t * quick_drawer_bt_icon = NULL;
@@ -815,6 +816,151 @@ static void quick_drawer_place_widget(lv_obj_t * obj, lv_obj_t * parent,
 /* Keep the first four tiles visible and reveal additional four-column rows. */
 _Static_assert(UI_DRAWER_COUNT + PLUGIN_QUICK_TOGGLE_CAPACITY <= UI_ORDER_MAX,
                "Quick Drawer order cannot hold every plugin toggle");
+/* The tiles to show, in the order the user chose. */
+static int quick_drawer_collect_tiles(const ui_customization_t * customization,
+                                      quick_drawer_layout_item_t items[QUICK_DRAWER_TOGGLE_SLOTS]) {
+    int count = 0;
+    for (unsigned i = 0; i < customization->drawer.count && i < UI_ORDER_MAX && count < UI_DRAWER_MAX_TILES; ++i) {
+        unsigned id = customization->drawer.ids[i];
+        int index;
+        if (id < QD_TOGGLE_COUNT) index = (int) id;
+        /* The final native order key marks where new plugins go. */
+        else if (id >= UI_DRAWER_COUNT && id - UI_DRAWER_COUNT < (unsigned) quick_drawer_plugin_toggle_count)
+            index = QD_TOGGLE_COUNT + (int) (id - UI_DRAWER_COUNT);
+        else continue;
+        if (!quick_drawer_toggle_icon[index] || !quick_drawer_toggle_name[index] ||
+            !quick_drawer_toggle_state[index]) continue;
+        items[count++] = (quick_drawer_layout_item_t) {
+            quick_drawer_toggle_icon[index], quick_drawer_toggle_name[index], quick_drawer_toggle_state[index], index
+        };
+    }
+    return count;
+}
+
+static void quick_drawer_place_tile(const quick_drawer_layout_item_t * item, int i, int count, int32_t row_pitch) {
+#if !defined(BOARD_TEMPOTEC_V1)
+    (void) count;
+#endif
+#if defined(BOARD_TEMPOTEC_V1)
+    int row = i < 4 ? 0 : 1 + (i - 4) / 4;
+    int column = i < 4 ? i : (i - 4) % 4;
+    int row_count = i < 4 ? (count < 4 ? count : 4)
+                          : (count - 4 - (row - 1) * 4 < 4
+                             ? count - 4 - (row - 1) * 4 : 4);
+    int32_t x = quick_drawer_toggle_column_x(column, row_count);
+    /* Expanded captions are single-line, so later rows can sit closer. */
+    int32_t y = row == 0 ? quick_drawer_row1_top()
+                         : (row - 1) * row_pitch;
+#else
+    int row = i / 4, column = i % 4;
+    int32_t x = quick_drawer_toggle_column_x(column, 4);
+    int32_t y = row == 0 ? quick_drawer_row1_top() :
+                (row - 1) * row_pitch;
+#endif
+    lv_obj_t * parent = row == 0 ? quick_drawer : quick_drawer_expansion_box;
+    int32_t caption_y = y + QUICK_DRAWER_TOGGLE_ICON_PX + QUICK_DRAWER_TOGGLE_CAPTION_GAP;
+    int32_t state_y = quick_drawer_toggle_state_y(y);
+#if defined(BOARD_TEMPOTEC_V1)
+    int32_t compact_label_w = QUICK_DRAWER_TOGGLE_CELL_W - BOARD_SCALE_PX(10);
+    int32_t label_inset = (QUICK_DRAWER_TOGGLE_CELL_W - compact_label_w) / 2;
+    lv_obj_set_style_text_font(item->name, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
+    lv_obj_set_style_text_letter_space(item->name, -1, 0);
+    lv_obj_set_width(item->name, row > 0 ? compact_label_w : QUICK_DRAWER_TOGGLE_CELL_W);
+    /* One scrolling caption and, in expanded rows, a close status line
+     * without reserving an empty second caption line. */
+    int32_t caption_h = lv_font_get_line_height(
+        lv_obj_get_style_text_font(item->name, LV_PART_MAIN));
+    lv_obj_set_height(item->name, caption_h);
+    row_label_enable_marquee(item->name);
+    if (row > 0) state_y = caption_y + caption_h + BOARD_SCALE_PY(5);
+    lv_obj_set_width(item->state, compact_label_w);
+    lv_obj_set_height(item->state, lv_font_get_line_height(&lv_font_montserrat_12));
+    lv_label_set_long_mode(item->state, LV_LABEL_LONG_DOT);
+    int32_t label_x = x + label_inset;
+#elif BOARD_COMPACT_UI
+    int32_t compact_label_w = QUICK_DRAWER_TOGGLE_CELL_W;
+    int32_t label_x = x - (compact_label_w - QUICK_DRAWER_TOGGLE_ICON_PX) / 2;
+    lv_obj_set_width(item->name, compact_label_w);
+    lv_obj_set_width(item->state, compact_label_w);
+    quick_drawer_size_toggle_caption(item->name);
+    lv_obj_set_height(item->state,
+        lv_font_get_line_height(lv_obj_get_style_text_font(item->state, LV_PART_MAIN)));
+    lv_label_set_long_mode(item->state, LV_LABEL_LONG_DOT);
+#endif
+#if defined(BOARD_TEMPOTEC_V1)
+    int32_t icon_x = x + (QUICK_DRAWER_TOGGLE_CELL_W - QUICK_DRAWER_TOGGLE_ICON_PX) / 2;
+    quick_drawer_place_widget(item->icon, parent, icon_x, y, true);
+    quick_drawer_place_widget(item->name, parent, row > 0 ? label_x : x, caption_y, true);
+    quick_drawer_place_widget(item->state, parent, label_x, state_y, QUICK_DRAWER_SHOW_STATE);
+#elif BOARD_COMPACT_UI
+    quick_drawer_place_widget(item->icon, parent, x, y, true);
+    quick_drawer_place_widget(item->name, parent, label_x, caption_y, true);
+    quick_drawer_place_widget(item->state, parent, label_x, state_y, QUICK_DRAWER_SHOW_STATE);
+#else
+    quick_drawer_place_widget(item->icon, parent, x, y, true);
+    quick_drawer_place_widget(item->name, parent, x, caption_y, true);
+    quick_drawer_place_widget(item->state, parent, x, state_y, QUICK_DRAWER_SHOW_STATE);
+#endif
+}
+
+/* With this many tiles the last row and the handle may not fit: move the rows closer, or let them scroll. */
+static void quick_drawer_fit_rows(const quick_drawer_layout_item_t * items, int count, int32_t row_pitch,
+                                  int expansion_rows) {
+    lv_obj_update_layout(quick_drawer);
+    int32_t row_content_height = 0;
+    for (int i = 4; i < count; ++i) {
+        int32_t bottom = LV_MAX(lv_obj_get_y(items[i].name) + lv_obj_get_height(items[i].name),
+                                lv_obj_get_y(items[i].state) + lv_obj_get_height(items[i].state));
+        row_content_height = LV_MAX(row_content_height, bottom - lv_obj_get_y(items[i].icon));
+    }
+#if defined(BOARD_TEMPOTEC_V1)
+    /* Four full-size rows cannot fit this panel. Keep its scroll viewport
+     * and enough pitch for the actual font, without shrinking the icons. */
+    int32_t fitted_pitch = LV_MAX(row_pitch, row_content_height + BOARD_SCALE_PY(5));
+    quick_drawer_expansion_full = LV_MIN(fitted_pitch * expansion_rows,
+        BOARD_SCALE_PY(59) + BOARD_SCALE_PY(726) - BOARD_SCALE_PY(272) -
+        lv_obj_get_height(quick_drawer_expansion_handle));
+#else
+    /* Spend trailing padding first. Only shorten the pitch when the
+     * last caption and the handle cannot fit inside this board's panel. */
+    int32_t available = BOARD_SCALE_PY(59) + BOARD_SCALE_PY(726) -
+                        BOARD_SCALE_PY(219) - lv_obj_get_height(quick_drawer_expansion_handle);
+    int32_t fitted_pitch = row_pitch;
+    if (expansion_rows > 1)
+        fitted_pitch = LV_MIN(row_pitch, (available - row_content_height) / (expansion_rows - 1));
+    if (fitted_pitch < row_content_height) {
+        /* A shorter pitch would overlap captions with the next icon.
+         * Reuse the compact drawer's scroll fallback for this font/board. */
+        fitted_pitch = LV_MAX(row_pitch, row_content_height + BOARD_SCALE_PY(5));
+        lv_obj_add_flag(quick_drawer_expansion_box, LV_OBJ_FLAG_SCROLLABLE);
+    }
+    quick_drawer_expansion_full = LV_MIN(row_pitch * expansion_rows, available);
+#endif
+    for (int i = 4; i < count; ++i) {
+        int32_t shift = ((i - 4) / 4) * (row_pitch - fitted_pitch);
+        lv_obj_set_y(items[i].icon, lv_obj_get_y(items[i].icon) - shift);
+        lv_obj_set_y(items[i].name, lv_obj_get_y(items[i].name) - shift);
+        lv_obj_set_y(items[i].state, lv_obj_get_y(items[i].state) - shift);
+    }
+}
+
+static void quick_drawer_hide_omitted_tiles(const quick_drawer_layout_item_t * items, int count) {
+    /* Keep omitted toggles hidden even if a timer or a state refresh updates
+     * their image or caption later. */
+    for (int i = 0; i < QD_TOGGLE_COUNT + quick_drawer_plugin_toggle_count; ++i) {
+        bool visible = false;
+        for (int j = 0; j < count; ++j)
+            if (items[j].id == i) { visible = true; break; }
+        if (!visible) {
+            lv_obj_t * parent = i < 4 ? quick_drawer : quick_drawer_expansion_box;
+            quick_drawer_place_widget(quick_drawer_toggle_icon[i], parent, 0, 0, false);
+            quick_drawer_place_widget(quick_drawer_toggle_name[i], parent, 0, 0, false);
+            if (i < QUICK_DRAWER_TOGGLE_SLOTS)
+                quick_drawer_place_widget(quick_drawer_toggle_state[i], parent, 0, 0, false);
+        }
+    }
+}
+
 void quick_drawer_reflow_customization(void) {
     if (!quick_drawer || !quick_drawer_expansion_box) return;
 
@@ -822,31 +968,7 @@ void quick_drawer_reflow_customization(void) {
     quick_drawer_reset_expansion();
 
     quick_drawer_layout_item_t items[QUICK_DRAWER_TOGGLE_SLOTS];
-    int count = 0;
-    for (unsigned i = 0; i < customization.drawer.count && i < UI_ORDER_MAX && count < UI_DRAWER_MAX_TILES; ++i) {
-        unsigned id = customization.drawer.ids[i];
-        if (id < QD_TOGGLE_COUNT) {
-            if (quick_drawer_toggle_icon[id] && quick_drawer_toggle_name[id] &&
-                quick_drawer_toggle_state[id]) {
-                items[count++] = (quick_drawer_layout_item_t){
-                    quick_drawer_toggle_icon[id], quick_drawer_toggle_name[id],
-                    quick_drawer_toggle_state[id], (int)id
-                };
-            }
-        } else if (id >= UI_DRAWER_COUNT) {
-            /* The final native order key marks where new plugins go. */
-            int index = QD_TOGGLE_COUNT + (int)(id - UI_DRAWER_COUNT);
-            int state_index = QD_TOGGLE_COUNT + (int)(id - UI_DRAWER_COUNT);
-            if (id - UI_DRAWER_COUNT < (unsigned)quick_drawer_plugin_toggle_count &&
-                quick_drawer_toggle_icon[index] && quick_drawer_toggle_name[index] &&
-                quick_drawer_toggle_state[state_index]) {
-                items[count++] = (quick_drawer_layout_item_t){
-                    quick_drawer_toggle_icon[index], quick_drawer_toggle_name[index],
-                    quick_drawer_toggle_state[state_index], index
-                };
-            }
-        }
-    }
+    int count = quick_drawer_collect_tiles(&customization, items);
 
     quick_drawer_many_tiles = count > 12;
 #if !defined(BOARD_TEMPOTEC_V1)
@@ -865,121 +987,9 @@ void quick_drawer_reflow_customization(void) {
     if (quick_drawer_expansion_handle)
         lv_obj_set_flag(quick_drawer_expansion_handle, LV_OBJ_FLAG_HIDDEN, !expansion_rows);
 
-    for (int i = 0; i < count; ++i) {
-#if defined(BOARD_TEMPOTEC_V1)
-        int row = i < 4 ? 0 : 1 + (i - 4) / 4;
-        int column = i < 4 ? i : (i - 4) % 4;
-        int row_count = i < 4 ? (count < 4 ? count : 4)
-                              : (count - 4 - (row - 1) * 4 < 4
-                                 ? count - 4 - (row - 1) * 4 : 4);
-        int32_t x = quick_drawer_toggle_column_x(column, row_count);
-        /* Expanded captions are single-line, so later rows can sit closer. */
-        int32_t y = row == 0 ? quick_drawer_row1_top()
-                             : (row - 1) * row_pitch;
-#else
-        int row = i / 4, column = i % 4;
-        int32_t x = quick_drawer_toggle_column_x(column, 4);
-        int32_t y = row == 0 ? quick_drawer_row1_top() :
-                    (row - 1) * row_pitch;
-#endif
-        lv_obj_t * parent = row == 0 ? quick_drawer : quick_drawer_expansion_box;
-        int32_t caption_y = y + QUICK_DRAWER_TOGGLE_ICON_PX + QUICK_DRAWER_TOGGLE_CAPTION_GAP;
-        int32_t state_y = quick_drawer_toggle_state_y(y);
-#if defined(BOARD_TEMPOTEC_V1)
-        int32_t compact_label_w = QUICK_DRAWER_TOGGLE_CELL_W - BOARD_SCALE_PX(10);
-        int32_t label_inset = (QUICK_DRAWER_TOGGLE_CELL_W - compact_label_w) / 2;
-        lv_obj_set_style_text_font(items[i].name, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-        lv_obj_set_style_text_letter_space(items[i].name, -1, 0);
-        lv_obj_set_width(items[i].name, row > 0 ? compact_label_w : QUICK_DRAWER_TOGGLE_CELL_W);
-        /* One scrolling caption and, in expanded rows, a close status line
-         * without reserving an empty second caption line. */
-        int32_t caption_h = lv_font_get_line_height(
-            lv_obj_get_style_text_font(items[i].name, LV_PART_MAIN));
-        lv_obj_set_height(items[i].name, caption_h);
-        row_label_enable_marquee(items[i].name);
-        if (row > 0) state_y = caption_y + caption_h + BOARD_SCALE_PY(5);
-        lv_obj_set_width(items[i].state, compact_label_w);
-        lv_obj_set_height(items[i].state, lv_font_get_line_height(&lv_font_montserrat_12));
-        lv_label_set_long_mode(items[i].state, LV_LABEL_LONG_DOT);
-        int32_t label_x = x + label_inset;
-#elif BOARD_COMPACT_UI
-        int32_t compact_label_w = QUICK_DRAWER_TOGGLE_CELL_W;
-        int32_t label_x = x - (compact_label_w - QUICK_DRAWER_TOGGLE_ICON_PX) / 2;
-        lv_obj_set_width(items[i].name, compact_label_w);
-        lv_obj_set_width(items[i].state, compact_label_w);
-        quick_drawer_size_toggle_caption(items[i].name);
-        lv_obj_set_height(items[i].state,
-            lv_font_get_line_height(lv_obj_get_style_text_font(items[i].state, LV_PART_MAIN)));
-        lv_label_set_long_mode(items[i].state, LV_LABEL_LONG_DOT);
-#endif
-#if defined(BOARD_TEMPOTEC_V1)
-        int32_t icon_x = x + (QUICK_DRAWER_TOGGLE_CELL_W - QUICK_DRAWER_TOGGLE_ICON_PX) / 2;
-        quick_drawer_place_widget(items[i].icon, parent, icon_x, y, true);
-        quick_drawer_place_widget(items[i].name, parent, row > 0 ? label_x : x, caption_y, true);
-        quick_drawer_place_widget(items[i].state, parent, label_x, state_y, QUICK_DRAWER_SHOW_STATE);
-#elif BOARD_COMPACT_UI
-        quick_drawer_place_widget(items[i].icon, parent, x, y, true);
-        quick_drawer_place_widget(items[i].name, parent, label_x, caption_y, true);
-        quick_drawer_place_widget(items[i].state, parent, label_x, state_y, QUICK_DRAWER_SHOW_STATE);
-#else
-        quick_drawer_place_widget(items[i].icon, parent, x, y, true);
-        quick_drawer_place_widget(items[i].name, parent, x, caption_y, true);
-        quick_drawer_place_widget(items[i].state, parent, x, state_y, QUICK_DRAWER_SHOW_STATE);
-#endif
-    }
-    if (quick_drawer_many_tiles) {
-        lv_obj_update_layout(quick_drawer);
-        int32_t row_content_height = 0;
-        for (int i = 4; i < count; ++i) {
-            int32_t bottom = LV_MAX(lv_obj_get_y(items[i].name) + lv_obj_get_height(items[i].name),
-                                    lv_obj_get_y(items[i].state) + lv_obj_get_height(items[i].state));
-            row_content_height = LV_MAX(row_content_height, bottom - lv_obj_get_y(items[i].icon));
-        }
-#if defined(BOARD_TEMPOTEC_V1)
-        /* Four full-size rows cannot fit this panel. Keep its scroll viewport
-         * and enough pitch for the actual font, without shrinking the icons. */
-        int32_t fitted_pitch = LV_MAX(row_pitch, row_content_height + BOARD_SCALE_PY(5));
-        quick_drawer_expansion_full = LV_MIN(fitted_pitch * expansion_rows,
-            BOARD_SCALE_PY(59) + BOARD_SCALE_PY(726) - BOARD_SCALE_PY(272) -
-            lv_obj_get_height(quick_drawer_expansion_handle));
-#else
-        /* Spend trailing padding first. Only shorten the pitch when the
-         * last caption and the handle cannot fit inside this board's panel. */
-        int32_t available = BOARD_SCALE_PY(59) + BOARD_SCALE_PY(726) -
-                            BOARD_SCALE_PY(219) - lv_obj_get_height(quick_drawer_expansion_handle);
-        int32_t fitted_pitch = row_pitch;
-        if (expansion_rows > 1)
-            fitted_pitch = LV_MIN(row_pitch, (available - row_content_height) / (expansion_rows - 1));
-        if (fitted_pitch < row_content_height) {
-            /* A shorter pitch would overlap captions with the next icon.
-             * Reuse the compact drawer's scroll fallback for this font/board. */
-            fitted_pitch = LV_MAX(row_pitch, row_content_height + BOARD_SCALE_PY(5));
-            lv_obj_add_flag(quick_drawer_expansion_box, LV_OBJ_FLAG_SCROLLABLE);
-        }
-        quick_drawer_expansion_full = LV_MIN(row_pitch * expansion_rows, available);
-#endif
-        for (int i = 4; i < count; ++i) {
-            int32_t shift = ((i - 4) / 4) * (row_pitch - fitted_pitch);
-            lv_obj_set_y(items[i].icon, lv_obj_get_y(items[i].icon) - shift);
-            lv_obj_set_y(items[i].name, lv_obj_get_y(items[i].name) - shift);
-            lv_obj_set_y(items[i].state, lv_obj_get_y(items[i].state) - shift);
-        }
-    }
-    /* Keep omitted toggles hidden even if a timer or a state refresh updates
-     * their image or caption later. */
-    for (int i = 0; i < QD_TOGGLE_COUNT + quick_drawer_plugin_toggle_count; ++i) {
-        bool visible = false;
-        for (int j = 0; j < count; ++j)
-            if (items[j].id == i) { visible = true; break; }
-        if (!visible) {
-            lv_obj_t * parent = i < 4 ? quick_drawer : quick_drawer_expansion_box;
-            quick_drawer_place_widget(quick_drawer_toggle_icon[i], parent, 0, 0, false);
-            quick_drawer_place_widget(quick_drawer_toggle_name[i], parent, 0, 0, false);
-            int state_index = i;
-            if (state_index < QUICK_DRAWER_TOGGLE_SLOTS)
-                quick_drawer_place_widget(quick_drawer_toggle_state[state_index], parent, 0, 0, false);
-        }
-    }
+    for (int i = 0; i < count; ++i) quick_drawer_place_tile(&items[i], i, count, row_pitch);
+    if (quick_drawer_many_tiles) quick_drawer_fit_rows(items, count, row_pitch, expansion_rows);
+    quick_drawer_hide_omitted_tiles(items, count);
 #if defined(BOARD_TEMPOTEC_V1)
     /* Resolve the new order before measuring icon centers for captions. */
     lv_obj_update_layout(quick_drawer);
@@ -1037,10 +1047,7 @@ void quick_drawer_volume_teardown_flush(void) {
     hw_volume_coalesce_teardown(&quick_drawer_volume_hv);
 }
 void quick_drawer_teardown_widgets(void) {
-    if (quick_drawer) {
-        lv_obj_delete(quick_drawer);
-        quick_drawer = NULL;
-    }
+    ui_delete(&quick_drawer);
     quick_drawer_brightness_icon = NULL;
 #if defined(BOARD_TEMPOTEC_V1)
     quick_drawer_brightness_container = NULL;

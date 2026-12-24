@@ -10,7 +10,6 @@
 
 /* Selects the regular image with this board's expected filename at the SD
  * root. Other root .upt files are moved aside before recovery. */
-bool firmware_update_scan(char * out_path, size_t out_size);
 bool firmware_update_scan_checked(char * out_path, size_t out_size, char * error, size_t error_size);
 
 typedef enum {
@@ -44,13 +43,6 @@ bool firmware_update_enter_ota_recovery_for_path(const char * path);
  * All diagnostics are persisted at
  * SD/.compas/ota/update.log. */
 bool firmware_update_start(const char * path, char * error, size_t error_size);
-/* Synchronous worker/early-boot entry. Rechecks the selected SD filename and
- * file identity, checks erase/write and verifies the recovery flag before
- * flushing and rebooting. Host builds only check the handoff path. Returns
- * false on failure; runtime success schedules the UI persistence/reboot gate. NAND helpers are never killed by a UI deadline; delayed status
- * remains busy until they finish, preventing unsafe retries. */
-bool firmware_update_enter_recovery_for_path(const char * path);
-void firmware_update_enter_recovery(void);
 
 /* Checks live key bitmap via EVIOCGKEY (not fresh press events) for Power +
  * Volume Up (Power + Play/Pause on R3II 2025) plus a present *.upt file.

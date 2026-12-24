@@ -382,9 +382,9 @@ void gui_subsonic_connect_build(void) {
 }
 
 void gui_subsonic_connect_delete(void) {
-    if (subsonic_entry_screen) { lv_obj_delete(subsonic_entry_screen); subsonic_entry_screen = NULL; }
-    if (subsonic_saved_servers_screen) { lv_obj_delete(subsonic_saved_servers_screen); subsonic_saved_servers_screen = NULL; }
-    if (subsonic_new_connection_screen) { lv_obj_delete(subsonic_new_connection_screen); subsonic_new_connection_screen = NULL; }
+    ui_delete(&subsonic_entry_screen);
+    ui_delete(&subsonic_saved_servers_screen);
+    ui_delete(&subsonic_new_connection_screen);
 }
 
 void gui_subsonic_connect_cancel(void) {

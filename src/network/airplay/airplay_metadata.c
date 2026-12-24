@@ -1,5 +1,6 @@
 #include "airplay_metadata.h"
 #include "../../library/artwork/decode/cover_decode.h"
+#include "../../core/system/runtime/crash_altstack.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -119,13 +120,41 @@ static void publish_pending(char * title, char * artist, char * album, char * ar
 #endif
 
 #ifndef HOST_BUILD
-static void run_session(void) {
-    char title[AIRPLAY_META_TITLE_MAX] = "";
-    char artist[AIRPLAY_META_ARTIST_MAX] = "";
-    char album[AIRPLAY_META_ALBUM_MAX] = "";
-    char artwork_file[ARTWORK_FILENAME_MAX] = "";
-    bool have_any_field = false;
+/* The fields received so far of one "key=value" record. */
+typedef struct {
+    char title[AIRPLAY_META_TITLE_MAX];
+    char artist[AIRPLAY_META_ARTIST_MAX];
+    char album[AIRPLAY_META_ALBUM_MAX];
+    char artwork_file[ARTWORK_FILENAME_MAX];
+    bool have_any_field;
+} record_t;
 
+/* A blank line completes the record. */
+static void take_line(record_t * record, char * line) {
+    if (!line[0]) {
+        if (!record->have_any_field) return;
+        publish_pending(record->title, record->artist, record->album, record->artwork_file);
+        memset(record, 0, sizeof(*record));
+        return;
+    }
+
+    char * val = strchr(line, '=');
+    if (!val) return;
+    *val++ = '\0';
+    if (strcmp(line, "artwork") == 0) {
+        snprintf(record->artwork_file, sizeof(record->artwork_file), "%s", val);
+        return;
+    }
+    /* genre, comment and other keys are not shown anywhere. */
+    if (strcmp(line, "title") == 0) snprintf(record->title, sizeof(record->title), "%s", val);
+    else if (strcmp(line, "artist") == 0) snprintf(record->artist, sizeof(record->artist), "%s", val);
+    else if (strcmp(line, "album") == 0) snprintf(record->album, sizeof(record->album), "%s", val);
+    else return;
+    record->have_any_field = true;
+}
+
+static void run_session(void) {
+    record_t record = { 0 };
     char line[LINE_MAX_LEN];
     size_t line_len = 0;
 
@@ -142,8 +171,7 @@ static void run_session(void) {
         }
 
         line_len = 0;
-        have_any_field = false;
-        title[0] = artist[0] = album[0] = artwork_file[0] = '\0';
+        memset(&record, 0, sizeof(record));
 
         while (!stop_requested) {
             struct pollfd pfd = { .fd = fd, .events = POLLIN };
@@ -160,26 +188,7 @@ static void run_session(void) {
 
             if (c == '\n') {
                 line[line_len] = '\0';
-                if (line_len == 0) {
-                    /* Blank line -- record complete. */
-                    if (have_any_field) {
-                        publish_pending(title, artist, album, artwork_file);
-                        have_any_field = false;
-                        title[0] = artist[0] = album[0] = artwork_file[0] = '\0';
-                    }
-                } else {
-                    char * eq = strchr(line, '=');
-                    if (eq) {
-                        *eq = '\0';
-                        const char * key = line;
-                        const char * val = eq + 1;
-                        if (strcmp(key, "title") == 0) { snprintf(title, sizeof(title), "%s", val); have_any_field = true; }
-                        else if (strcmp(key, "artist") == 0) { snprintf(artist, sizeof(artist), "%s", val); have_any_field = true; }
-                        else if (strcmp(key, "album") == 0) { snprintf(album, sizeof(album), "%s", val); have_any_field = true; }
-                        else if (strcmp(key, "artwork") == 0) { snprintf(artwork_file, sizeof(artwork_file), "%s", val); }
-                        /* genre/comment/other keys: ignored, not surfaced anywhere in this app's UI. */
-                    }
-                }
+                take_line(&record, line);
                 line_len = 0;
             } else if (line_len + 1 < sizeof(line)) {
                 line[line_len++] = c;
@@ -194,9 +203,6 @@ static void run_session(void) {
         /* Otherwise: writer disconnected normally -- loop back and wait for the next one. */
     }
 }
-
-/* Declared in gui.h. Not included here: that header pulls the UI. */
-void install_thread_crash_altstack(void);
 
 static void * metadata_thread_func(void * arg) {
     (void) arg;

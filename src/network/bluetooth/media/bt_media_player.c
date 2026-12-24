@@ -278,20 +278,6 @@ static const char * const * properties_for_interface(const char * interface) {
     return NULL;
 }
 
-static void send_empty_reply(DBusConnection * c, DBusMessage * msg) {
-    DBusMessage * reply = dbus_message_new_method_return(msg);
-    if (!reply) return;
-    dbus_connection_send(c, reply, NULL);
-    dbus_message_unref(reply);
-}
-
-static void send_error_reply(DBusConnection * c, DBusMessage * msg, const char * error_name, const char * error_msg) {
-    DBusMessage * reply = dbus_message_new_error(msg, error_name, error_msg);
-    if (!reply) return;
-    dbus_connection_send(c, reply, NULL);
-    dbus_message_unref(reply);
-}
-
 static DBusHandlerResult handle_properties_get(DBusConnection * c, DBusMessage * msg) {
     const char * interface = "";
     const char * property = "";
@@ -299,7 +285,7 @@ static DBusHandlerResult handle_properties_get(DBusConnection * c, DBusMessage *
     dbus_error_init(&err);
     if (!dbus_message_get_args(msg, &err, DBUS_TYPE_STRING, &interface, DBUS_TYPE_STRING, &property, DBUS_TYPE_INVALID)) {
         dbus_error_free(&err);
-        send_error_reply(c, msg, DBUS_ERROR_INVALID_ARGS, "Expected (interface, property)");
+        bt_dbus_reply_error(c, msg, DBUS_ERROR_INVALID_ARGS, "Expected (interface, property)");
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -309,7 +295,7 @@ static DBusHandlerResult handle_properties_get(DBusConnection * c, DBusMessage *
     dbus_message_iter_init_append(reply, &iter);
     if (!append_property_value(&iter, interface, property)) {
         dbus_message_unref(reply);
-        send_error_reply(c, msg, "org.freedesktop.DBus.Error.UnknownProperty", property);
+        bt_dbus_reply_error(c, msg, "org.freedesktop.DBus.Error.UnknownProperty", property);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
     dbus_connection_send(c, reply, NULL);
@@ -323,7 +309,7 @@ static DBusHandlerResult handle_properties_get_all(DBusConnection * c, DBusMessa
     dbus_error_init(&err);
     if (!dbus_message_get_args(msg, &err, DBUS_TYPE_STRING, &interface, DBUS_TYPE_INVALID)) {
         dbus_error_free(&err);
-        send_error_reply(c, msg, DBUS_ERROR_INVALID_ARGS, "Expected (interface)");
+        bt_dbus_reply_error(c, msg, DBUS_ERROR_INVALID_ARGS, "Expected (interface)");
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -354,7 +340,7 @@ static DBusHandlerResult handle_properties_get_all(DBusConnection * c, DBusMessa
  * client doesn't get an unexpected failure for a property it expects to be
  * settable. */
 static DBusHandlerResult handle_properties_set(DBusConnection * c, DBusMessage * msg) {
-    send_empty_reply(c, msg);
+    bt_dbus_reply_empty(c, msg);
     return DBUS_HANDLER_RESULT_HANDLED;
 }
 
@@ -433,7 +419,7 @@ static DBusHandlerResult message_handler(DBusConnection * c, DBusMessage * msg, 
             return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
         }
         pthread_mutex_unlock(&state_mutex);
-        send_empty_reply(c, msg);
+        bt_dbus_reply_empty(c, msg);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
 
@@ -607,6 +593,25 @@ static bool send_track_changed(bool metadata_changed, bool position_changed,
     return ok;
 }
 
+static double seconds_between(const struct timespec * from, const struct timespec * to) {
+    return (double) (to->tv_sec - from->tv_sec) + (double) (to->tv_nsec - from->tv_nsec) / 1000000000.0;
+}
+
+static void report_settled_track(const track_snapshot_t * current) {
+#ifdef BOARD_R3PROII
+    (void) current;
+#else
+    /* The GUI's immediate legacy report can precede async decoder
+     * startup, when duration is still unknown. Report this
+     * settled canonical snapshot once per generation so the
+     * legacy AVRCP bridge receives the resolved duration too. */
+    hiby_sys_server_report_metadata(current->title, current->artist,
+                                    current->album, current->genre,
+                                    seconds_to_milliseconds(current->duration_seconds));
+    hiby_sys_server_report_position(seconds_to_milliseconds(current->position_seconds));
+#endif
+}
+
 static void * dispatch_thread_func(void * arg) {
     (void) prctl(PR_SET_NAME, "bt_media");
     (void) arg;
@@ -634,8 +639,7 @@ static void * dispatch_thread_func(void * arg) {
         bool more_phone_commands = bt_media_player_dispatch_phone_command();
         struct timespec iteration_time;
         clock_gettime(CLOCK_MONOTONIC, &iteration_time);
-        double elapsed_seconds = (double) (iteration_time.tv_sec - previous_iteration.tv_sec) +
-                                 (double) (iteration_time.tv_nsec - previous_iteration.tv_nsec) / 1000000000.0;
+        double elapsed_seconds = seconds_between(&previous_iteration, &iteration_time);
         previous_iteration = iteration_time;
         pthread_mutex_lock(&state_mutex);
         bool current_playing = playing_state;
@@ -653,8 +657,7 @@ static void * dispatch_thread_func(void * arg) {
             last_seen_generation = current.generation;
             metadata_change_time = iteration_time;
         }
-        double metadata_stable_seconds = (double) (iteration_time.tv_sec - metadata_change_time.tv_sec) +
-                                        (double) (iteration_time.tv_nsec - metadata_change_time.tv_nsec) / 1000000000.0;
+        double metadata_stable_seconds = seconds_between(&metadata_change_time, &iteration_time);
         bool metadata_pending = initial_metadata_pending || current.generation != last_emitted_generation;
         bool metadata_settled = metadata_stable_seconds >= (BT_MEDIA_PLAYER_METADATA_SETTLE_MS / 1000.0);
         bool emit_metadata = metadata_pending && metadata_settled;
@@ -667,16 +670,7 @@ static void * dispatch_thread_func(void * arg) {
         if (emit_metadata || (!metadata_pending && seek_detected)) {
             bool sent = send_track_changed(emit_metadata, position_changed, &current);
             if (emit_metadata) {
-#ifndef BOARD_R3PROII
-                /* The GUI's immediate legacy report can precede async decoder
-                 * startup, when duration is still unknown. Report this
-                 * settled canonical snapshot once per generation so the
-                 * legacy AVRCP bridge receives the resolved duration too. */
-                hiby_sys_server_report_metadata(current.title, current.artist,
-                                                current.album, current.genre,
-                                                seconds_to_milliseconds(current.duration_seconds));
-                hiby_sys_server_report_position(seconds_to_milliseconds(current.position_seconds));
-#endif
+                report_settled_track(&current);
                 if (sent) {
                     last_emitted_generation = current.generation;
                     initial_metadata_pending = false;

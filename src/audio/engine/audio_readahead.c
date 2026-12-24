@@ -426,7 +426,9 @@ int ra_seek(ra_reader_t * r, int64_t offset, int whence) {
 
 int64_t ra_tell(const ra_reader_t * r) { return r->pos; }
 
-int ra_error(const ra_reader_t * r) { return r->err; }
+/* Whether the last ra_read stopped short on a read error rather than the end
+ * of the file. */
+static int ra_error(const ra_reader_t * r) { return r->err; }
 
 /* --- stdio view --- */
 

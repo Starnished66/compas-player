@@ -70,7 +70,7 @@ static void swipe_settle(slide_transition_ctx_t * ctx, int32_t from, int32_t to)
 /* Swipe-right-to-go-back mirrors player_swipe with provisional deadzone tracking.
  * Fast swipes can trigger LVGL's LV_EVENT_GESTURE before the poll confirms, so
  * back_swipe_owns_press latches at press-down to suppress screen_gesture_event_cb. */
-bool back_swipe_owns_press = false;
+static bool back_swipe_owns_press = false;
 static lv_obj_t * back_swipe_target_scr = NULL;
 bool gui_shell_back_swipe_owns_press(void) {
     return back_swipe_owns_press;
@@ -108,7 +108,6 @@ static void swipe_begin_tracking(swipe_state_t * s) {
 static void home_swipe_fill_config(gesture_home_config_t * home_cfg, int32_t h) {
     home_cfg->swipe_up_home_enabled = current_settings.swipe_up_home_enabled;
     home_cfg->quick_drawer_open = quick_drawer_open;
-    home_cfg->is_lyrics_screen = (lv_screen_active() == gui_lyrics_get_screen());
     home_cfg->is_lock_screen = (lv_screen_active() == gui_lock_screen_get_screen());
     home_cfg->has_background_work = gui_library_navigation_blocked();
     home_cfg->screen_height = h;
@@ -131,14 +130,13 @@ static bool home_swipe_candidate_at(lv_point_t p, int32_t h) {
 
 /* Player-swipe: eligible unless claimed by the drawer drag, the drawer is
  * open, the player screen is already active, or the press started on a
- * drag-adjust widget/dead-zone. Excluded on lyrics, track info, lock screen,
+ * drag-adjust widget/dead-zone. Excluded on track info, lock screen,
  * both DAC mode overlays (leaving them is only by closing DAC mode), and
  * while library navigation is blocked. Candidate only until sufficient
  * displacement accumulates to determine gesture direction. */
 static bool player_swipe_candidate_at(lv_point_t p) {
     return !quick_drawer_drag_tracking && !quick_drawer_open && !gui_popup_backdrop_visible() &&
            lv_screen_active() != gui_player_get_screen() &&
-           lv_screen_active() != gui_lyrics_get_screen() &&
            lv_screen_active() != gui_track_info_get_screen() &&
            lv_screen_active() != gui_lock_screen_get_screen() &&
            lv_screen_active() != gui_text_view_get_screen() &&
@@ -396,11 +394,6 @@ static void back_swipe_poll_release(bool pressed) {
              * slide_transition_done_cb(). Cancel leaves the stack
              * untouched, matching player-swipe's own cancel path. */
             nav_pop_stack_only();
-            /* Lyrics' own timer/backdrop teardown, normally done by
-             * close_lyrics_screen() -- skipped entirely on cancel, since a
-             * cancelled swipe leaves the user back on Lyrics with both
-             * still needed. */
-            if (back_swipe.ctx->from_scr == gui_lyrics_get_screen()) gui_lyrics_prepare_exit();
         }
         swipe_settle(back_swipe.ctx, current_v, commit ? w : 0);
         back_swipe.ctx = NULL;

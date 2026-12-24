@@ -30,7 +30,9 @@ static size_t escape_json(const char *text, char *out, size_t size) {
     return length;
 }
 
-size_t device_info_format(char *out, size_t size) {
+/* Formats the file's content (one line, newline-terminated) into out. Returns
+ * the length, or 0 if it does not fit. */
+static size_t device_info_format(char *out, size_t size) {
     char version[128];
     if (!escape_json(app_version_label(), version, sizeof(version))) return 0;
     int length = snprintf(out, size,

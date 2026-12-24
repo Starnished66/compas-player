@@ -128,8 +128,6 @@ void bt_ssc_memory_import(const bt_ssc_memory_t * entries, int count);
 /* Copies the table out when it changed since the last export or import. */
 bool bt_ssc_memory_export_if_dirty(bt_ssc_memory_t * out, int * count);
 bool bt_ssc_memory_worked(const char * mac);
-/* A copy of one device's entry, false when it has none. */
-bool bt_ssc_memory_get(const char * mac, bt_ssc_memory_t * out);
 /* Start of a connection that would try SSC: true when the persisted backoff
  * skips it. Least recently used entries are evicted, never-worked first. */
 bool bt_ssc_memory_connection_begin(const char * mac);
@@ -137,6 +135,5 @@ void bt_ssc_memory_note_worked(const char * mac);
 void bt_ssc_memory_note_failure(const char * mac);
 /* A successful SSC session ends repeated failures. */
 void bt_ssc_memory_note_session_ok(const char * mac);
-void bt_ssc_memory_reset(void);
 
 #endif /* BT_SSC_POLICY_H */

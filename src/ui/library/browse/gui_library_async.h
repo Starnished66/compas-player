@@ -9,9 +9,6 @@
  * artist songs). The UI thread never joins a read that is still running: it
  * hands the request over to the worker, which frees it when it finishes. */
 
-/* Called once by the worker as its last touch of the request, and once by the
- * owner that gives the request up. Whichever comes second gets true and frees. */
-bool library_async_handoff(atomic_int * fin);
 /* Owner side: counts the request as an orphan (overall, and in the kind's own counter) until
  * its worker has freed it. Returns true if the worker was already done and the caller must
  * free now. */

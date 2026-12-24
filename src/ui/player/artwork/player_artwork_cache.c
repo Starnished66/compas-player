@@ -52,9 +52,6 @@ typedef struct {
 static player_reflection_cache_entry_t player_reflection_cache[PLAYER_REFLECTION_CACHE_ENTRIES];
 static unsigned player_reflection_cache_next;
 static pthread_mutex_t player_reflection_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
-size_t player_reflection_bytes(void) {
-    return (size_t) REFLECTION_WIDTH * BOARD_SCREEN_HEIGHT * 2;
-}
 
 void player_reflection_cache_clear(void) {
     pthread_mutex_lock(&player_reflection_cache_mutex);

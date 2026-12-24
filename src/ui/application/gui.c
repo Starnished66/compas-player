@@ -45,7 +45,6 @@
 #endif
 
 lv_obj_t * stream_media_screen;
-int now_playing_stars = 0;
 
 /* Set when gui_release_memory_for_external_session() dropped the snapshots,
  * so the resume rebuilds them only after a session that freed them. */
@@ -85,7 +84,6 @@ void gui_release_memory_for_external_session(void) {
     gui_player_release_memory_for_external_session();
     gui_library_release_memory_for_external_session();
     gui_lock_screen_release_memory_for_external_session();
-    gui_lyrics_release_memory_for_external_session();
     /* Last, once no widget points at a descriptor that may be cached. */
     lv_image_cache_drop(NULL);
     if (db_log_enabled()) {
@@ -216,10 +214,7 @@ static lv_obj_t * build_stream_media_screen(void) {
  * screen gui_init() below builds once at boot) goes through these two
  * wrappers instead of calling it directly. */
 void gui_stream_media_teardown(void) {
-    if (stream_media_screen) {
-        lv_obj_delete(stream_media_screen);
-        stream_media_screen = NULL;
-    }
+    ui_delete(&stream_media_screen);
 }
 
 void gui_stream_media_rebuild(void) {

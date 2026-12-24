@@ -110,6 +110,99 @@ static bool script_dest(const char * dest) {
     size_t n = strlen(dest + 9);
     return n > 4 && strcasecmp(dest + 9 + n - 4, ".lua") == 0;
 }
+static bool parse_plugin_file(const cJSON * f, plugin_store_file_t * df) {
+    const char * asset = store_json_string(f, "asset");
+    const char * dest = store_json_string(f, "dest");
+    const char * sha = store_json_string(f, "sha256");
+    uint32_t size;
+    const cJSON * keep = store_json_field(f, "keep");
+    if (!cJSON_IsObject(f) || !store_token_valid(asset, 127, true) ||
+        !plugin_store_dest_valid(dest) || !store_sha_valid(sha) ||
+        !store_json_uint(f, "size", 1, STORE_FILE_LIMIT, &size) ||
+        (keep && !cJSON_IsBool(keep))) {
+        return false;
+    }
+    snprintf(df->asset, sizeof(df->asset), "%s", asset);
+    snprintf(df->dest, sizeof(df->dest), "%s", dest);
+    snprintf(df->sha256, sizeof(df->sha256), "%s", sha);
+    df->size = size;
+    df->keep = cJSON_IsTrue(keep);
+    return true;
+}
+
+/* Reads plugin i. Its id and files must not clash with those of the ones before it. */
+static bool parse_plugin(const cJSON * p, plugin_store_plugin_t * parsed, int i) {
+    plugin_store_plugin_t * d = &parsed[i];
+
+    const char * id = store_json_string(p, "id");
+    const char * name = store_json_string(p, "name");
+    const char * ver = store_json_string(p, "version");
+    const char * desc = store_json_string(p, "description");
+    const char * cat = store_json_string(p, "category");
+    const char * author = store_json_string(p, "author");
+    if (!cJSON_IsObject(p) || !ps_regex_id(id) || !store_safe_text(name,64,false) || !store_version_valid(ver) ||
+        !store_safe_text(desc,400,true) || !store_safe_text(cat,32,true) || !store_safe_text(author,64,true) ||
+        !store_json_uint(p, "api_min", 1, UINT32_MAX, &d->api_min) ||
+        !store_json_uint(p, "size", 0, UINT32_MAX, &d->size)) {
+        return false;
+    }
+    snprintf(d->id, sizeof(d->id), "%s", id);
+    snprintf(d->name, sizeof(d->name), "%s", name);
+    snprintf(d->version, sizeof(d->version), "%s", ver);
+    snprintf(d->description, sizeof(d->description), "%s", desc);
+    snprintf(d->category, sizeof(d->category), "%s", cat);
+    snprintf(d->author, sizeof(d->author), "%s", author);
+
+    const cJSON * preview = store_json_field(p, "preview");
+    if (preview && !parse_plugin_preview(preview, &d->preview)) {
+        return false;
+    }
+
+    const cJSON * files = store_json_field(p, "files");
+    int file_count = cJSON_GetArraySize(files);
+    if (!cJSON_IsArray(files) || file_count < 1 || file_count > PLUGIN_STORE_MAX_FILES) {
+        return false;
+    }
+    d->file_count = file_count;
+    bool has_script = false;
+    uint64_t total = 0;
+    for (int j = 0; j < file_count; j++) {
+        plugin_store_file_t * df = &d->files[j];
+        if (!parse_plugin_file(cJSON_GetArrayItem(files, j), df)) {
+            return false;
+        }
+        total += df->size;
+
+        if (script_dest(df->dest)) {
+            if (has_script) {
+                return false;
+            }
+            has_script = true;
+        }
+        for (int k = 0; k < j; k++) {
+            if (store_dests_collide(df->dest, d->files[k].dest)) {
+                return false;
+            }
+        }
+        for (int a = 0; a < i; a++) {
+            for (int b = 0; b < parsed[a].file_count; b++) {
+                if (store_dests_collide(df->dest, parsed[a].files[b].dest)) {
+                    return false;
+                }
+            }
+        }
+    }
+    if (!has_script || total != d->size) {
+        return false;
+    }
+    for (int x = 0; x < i; x++) {
+        if (strcmp(parsed[x].id, d->id) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool plugin_store_parse_index(const char * json, size_t length, plugin_store_plugin_t ** out,
                               size_t * out_count, char tag_out[64], char * error,
                               size_t error_size) {
@@ -144,88 +237,8 @@ bool plugin_store_parse_index(const char * json, size_t length, plugin_store_plu
         goto fail;
     }
     for (int i = 0; i < (int) plugin_count; i++) {
-        const cJSON * p = cJSON_GetArrayItem(plugins, i);
-        plugin_store_plugin_t * d = &parsed[i];
-
-        const char * id = store_json_string(p, "id");
-        const char * name = store_json_string(p, "name");
-        const char * ver = store_json_string(p, "version");
-        const char * desc = store_json_string(p, "description");
-        const char * cat = store_json_string(p, "category");
-        const char * author = store_json_string(p, "author");
-        if (!cJSON_IsObject(p) || !ps_regex_id(id) || !store_safe_text(name,64,false) || !store_version_valid(ver) ||
-            !store_safe_text(desc,400,true) || !store_safe_text(cat,32,true) || !store_safe_text(author,64,true) ||
-            !store_json_uint(p, "api_min", 1, UINT32_MAX, &d->api_min) ||
-            !store_json_uint(p, "size", 0, UINT32_MAX, &d->size)) {
+        if (!parse_plugin(cJSON_GetArrayItem(plugins, i), parsed, i)) {
             goto fail;
-        }
-        snprintf(d->id, sizeof(d->id), "%s", id);
-        snprintf(d->name, sizeof(d->name), "%s", name);
-        snprintf(d->version, sizeof(d->version), "%s", ver);
-        snprintf(d->description, sizeof(d->description), "%s", desc);
-        snprintf(d->category, sizeof(d->category), "%s", cat);
-        snprintf(d->author, sizeof(d->author), "%s", author);
-
-        const cJSON * preview = store_json_field(p, "preview");
-        if (preview && !parse_plugin_preview(preview, &d->preview)) {
-            goto fail;
-        }
-
-        const cJSON * files = store_json_field(p, "files");
-        int file_count = cJSON_GetArraySize(files);
-        if (!cJSON_IsArray(files) || file_count < 1 || file_count > PLUGIN_STORE_MAX_FILES) {
-            goto fail;
-        }
-        d->file_count = file_count;
-        bool has_script = false;
-        uint64_t total = 0;
-        for (int j = 0; j < file_count; j++) {
-            const cJSON * f = cJSON_GetArrayItem(files, j);
-            plugin_store_file_t * df = &d->files[j];
-            const char * asset = store_json_string(f, "asset");
-            const char * dest = store_json_string(f, "dest");
-            const char * sha = store_json_string(f, "sha256");
-            uint32_t size;
-            const cJSON * keep = store_json_field(f, "keep");
-            if (!cJSON_IsObject(f) || !store_token_valid(asset, 127, true) ||
-                !plugin_store_dest_valid(dest) || !store_sha_valid(sha) ||
-                !store_json_uint(f, "size", 1, STORE_FILE_LIMIT, &size) ||
-                (keep && !cJSON_IsBool(keep))) {
-                goto fail;
-            }
-            snprintf(df->asset, sizeof(df->asset), "%s", asset);
-            snprintf(df->dest, sizeof(df->dest), "%s", dest);
-            snprintf(df->sha256, sizeof(df->sha256), "%s", sha);
-            df->size = size;
-            df->keep = cJSON_IsTrue(keep);
-            total += size;
-
-            if (script_dest(dest)) {
-                if (has_script) {
-                    goto fail;
-                }
-                has_script = true;
-            }
-            for (int k = 0; k < j; k++) {
-                if (store_dests_collide(df->dest, d->files[k].dest)) {
-                    goto fail;
-                }
-            }
-            for (int a = 0; a < i; a++) {
-                for (int b = 0; b < parsed[a].file_count; b++) {
-                    if (store_dests_collide(df->dest, parsed[a].files[b].dest)) {
-                        goto fail;
-                    }
-                }
-            }
-        }
-        if (!has_script || total != d->size) {
-            goto fail;
-        }
-        for (int x = 0; x < i; x++) {
-            if (strcmp(parsed[x].id, d->id) == 0) {
-                goto fail;
-            }
         }
     }
     if (out_count) {

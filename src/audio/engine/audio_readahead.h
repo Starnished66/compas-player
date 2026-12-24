@@ -26,9 +26,6 @@ size_t ra_read(ra_reader_t * reader, void * buffer, size_t bytes);
 int ra_seek(ra_reader_t * reader, int64_t offset, int whence);
 int64_t ra_size(const ra_reader_t * reader);
 int64_t ra_tell(const ra_reader_t * reader);
-/* Whether the last ra_read stopped short on a read error rather than the end
- * of the file. */
-int ra_error(const ra_reader_t * reader);
 
 /* A buffered stdio view of the reader for decoders written against FILE.
  * Seeks are 64-bit, fileno() does not work on it (use ra_size). fclose it

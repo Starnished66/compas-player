@@ -1,4 +1,5 @@
 #include "battery.h"
+#include "../../core/time/monotonic.h"
 #include "../../core/system/runtime/board_config.h"
 
 #include <dirent.h>
@@ -123,20 +124,6 @@ static long elapsed_ms(struct timespec now, struct timespec then) {
     return (now.tv_sec - then.tv_sec) * 1000L + (now.tv_nsec - then.tv_nsec) / 1000000L;
 }
 
-/* Uses CLOCK_BOOTTIME (probed once, falling back to CLOCK_MONOTONIC) so
- * elapsed_ms() advances across Linux suspend-to-RAM and triggers immediate
- * post-wake resync instead of smoothing stale pre-suspend readings. */
-static clockid_t battery_clock_id(void) {
-    static clockid_t cached = CLOCK_MONOTONIC;
-    static bool probed = false;
-    if (!probed) {
-        struct timespec ts;
-        cached = (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) ? CLOCK_BOOTTIME : CLOCK_MONOTONIC;
-        probed = true;
-    }
-    return cached;
-}
-
 /* Sysfs node name used to build a path. Reject a name that does not fit
  * instead of opening a truncated, different node. */
 static bool copy_sysfs_name(char * out, size_t out_size, const char * name) {
@@ -219,7 +206,7 @@ battery_external_power_state_t battery_get_external_power_state(void) {
 
 static bool refresh_battery_cache_locked(void) {
     struct timespec now;
-    clock_gettime(battery_clock_id(), &now);
+    clock_gettime(boottime_clock_id(), &now);
     long age_ms = (now.tv_sec - cached_at.tv_sec) * 1000L + (now.tv_nsec - cached_at.tv_nsec) / 1000000L;
     if (cache_valid && age_ms >= 0 && age_ms < BATTERY_CACHE_TTL_MS) return true;
 
@@ -279,7 +266,7 @@ int battery_get_display_percent(void) {
     if (raw > 100) raw = 100;
     bool powered = strcmp(cached_status, "Charging") == 0 || strcmp(cached_status, "Full") == 0;
     struct timespec now;
-    clock_gettime(battery_clock_id(), &now);
+    clock_gettime(boottime_clock_id(), &now);
 
     /* If there is a large gap since the last poll (e.g. waking from suspend),
      * accept the raw value immediately without smoothing lag. */

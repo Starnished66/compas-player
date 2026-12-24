@@ -309,11 +309,13 @@ static bool finish_open(aac_decoder_t * dec, uint64_t total_frame_count) {
     return true;
 }
 
+static aac_decoder_t * aac_open_adts_file_stream(FILE * f);
+
 aac_decoder_t * aac_open_file(const char * path) {
     return aac_open_adts_file_stream(fopen(path, "rb"));
 }
 
-aac_decoder_t * aac_open_adts_file_stream(FILE * f) {
+static aac_decoder_t * aac_open_adts_file_stream(FILE * f) {
     if (!f) return NULL;
 
     uint64_t * offsets;

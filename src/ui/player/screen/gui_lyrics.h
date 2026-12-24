@@ -5,23 +5,18 @@
 #include "../../../network/services/subsonic_client.h"
 
 void gui_lyrics_init(void);
-/* Deletes both screens this module owns so gui_reload.c's in-process UI
+/* Deletes everything this module owns so gui_reload.c's in-process UI
  * reload can call gui_lyrics_init() again from a clean slate. */
 void gui_lyrics_teardown(void);
-lv_obj_t * gui_lyrics_get_screen(void);
-/* True only while fullscreen lyrics or an embedded lyrics pane is visible
- * on the active screen. */
+/* True only while the lyrics pane is visible on the active screen. */
 bool gui_lyrics_is_visible(void);
 /* Includes released scroll momentum, rebound, and automatic line following. */
 bool gui_lyrics_is_scrolling(void);
 
 void gui_lyrics_poll_load(void);
-void gui_lyrics_poll_backdrop(void);
-void gui_lyrics_on_cover_changed(int current_playlist_index);
 void gui_lyrics_load_track(int index, const char * path);
 void gui_lyrics_load_subsonic(int index, const subsonic_server_t * server,
                              const char * song_id, const char * artist, const char * title);
-void gui_lyrics_open_screen(void);
 /* Precomputes or updates line geometry without changing list visibility,
  * parenting, scroll position, or row-pool state. */
 void gui_lyrics_prepare_layout(void);
@@ -58,13 +53,5 @@ void lyrics_font_size_settings_row_cb(lv_event_t * e);
 bool gui_lyrics_has_background_work(void);
 void gui_lyrics_cancel_background_work(void);
 void gui_lyrics_refresh_layout(void);
-/* Pauses the per-tick timer and hides the backdrop -- everything this
- * screen needs done before its own nav-stack entry is popped, whether via
- * close_lyrics_screen()'s own nav_pop() or gui_shell_gestures.c's live back-swipe
- * (which does its own stack-only pop and defers the actual screen load to
- * the settle animation's completion). */
-void gui_lyrics_prepare_exit(void);
-/* Frees the cached backdrop before an external session; the next open decodes it again. */
-void gui_lyrics_release_memory_for_external_session(void);
 
 #endif

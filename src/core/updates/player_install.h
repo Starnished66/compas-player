@@ -38,7 +38,4 @@ bool player_install_online_fd(int fd, uint64_t size, const char *expected_sha256
 bool player_install_sd_fd(int fd, const char *sd_path, const struct stat *snapshot,
                           char *error, size_t error_size);
 
-/* Hash a pinned descriptor, bounded to PLAYER_INSTALL_MAX_BYTES. */
-bool player_install_sha256_fd(int fd, uint64_t max_size, uint64_t *size_out, char hex[65]);
-
 #endif

@@ -1,5 +1,5 @@
 #include "artwork_coordinator.h"
-#include "artwork_clock.h"
+#include "../../../core/time/monotonic.h"
 
 #include <pthread.h>
 #include <time.h>
@@ -46,7 +46,7 @@ artwork_acquire_result_t artwork_coordinator_acquire(artwork_priority_t prio, si
     if (prio == ARTWORK_PRIO_PLAYER) pending_player_count++;
     else if (prio == ARTWORK_PRIO_THUMBNAIL) pending_thumb_count++;
 
-    uint64_t start_ms = artwork_monotonic_ms();
+    uint64_t start_ms = monotonic_ms();
     uint64_t deadline_ms = start_ms + (uint64_t) timeout_ms;
 
     /* Strict priority predicate: lower priorities must wait while higher priorities are pending */
@@ -66,7 +66,7 @@ artwork_acquire_result_t artwork_coordinator_acquire(artwork_priority_t prio, si
             pthread_cond_broadcast(&coord_cond);
         }
 
-        uint64_t now = artwork_monotonic_ms();
+        uint64_t now = monotonic_ms();
         if (now >= deadline_ms) {
             if (prio == ARTWORK_PRIO_PLAYER) pending_player_count--;
             else if (prio == ARTWORK_PRIO_THUMBNAIL) pending_thumb_count--;

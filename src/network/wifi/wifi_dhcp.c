@@ -1,4 +1,5 @@
 #include "wifi_dhcp.h"
+#include "wifi_internal.h"
 #include "wifi_status.h"
 #include "../../core/device/hostname_apply.h"
 #include "../../core/process/subprocess.h"
@@ -19,7 +20,6 @@
 #include <unistd.h>
 #include <sys/prctl.h>
 
-#define WIFI_INTERFACE "wlan0"
 #define DHCP_PIDFILE "/var/run/udhcpc." WIFI_INTERFACE ".pid"
 #define LOOP_MS 500
 #define PING_TICKS 4   /* liveness check after 2 s of silence */

@@ -1,6 +1,7 @@
 #define _FILE_OFFSET_BITS 64
 
 #include "cue_parser.h"
+#include "../../../core/math/byte_order.h"
 #include "../../sacd/sacd_iso.h"
 #include "../../metadata/parsing/metadata.h"
 #include <ctype.h>
@@ -104,195 +105,188 @@ static bool resolve_name(const char *base, const char *name, char out[600]) {
     return true;
 }
 
-static bool append_track(cue_track_t **a, int *n, int *cap, int number, int file_id) {
-    if (*n >= CUE_TRACK_MAX)
-        return false;
-    if (*n == *cap) {
-        int nc = *cap ? *cap * 2 : 8;
-        cue_track_t *p = realloc(*a, (size_t)nc * sizeof(**a));
+/* A sheet while its lines are being read. */
+typedef struct {
+    const char *base_path;
+    bool embedded; /* describes the file it is stored in, with or without a FILE line */
+    cue_file_t *files;
+    int file_count, file_capacity;
+    int file; /* the FILE in effect, -1 before the first */
+    cue_track_t *tracks;
+    int track_count, track_capacity;
+    int track; /* the TRACK in effect, -1 outside one */
+    char title[128];
+    char performer[128];
+} cue_build_t;
+
+static cue_track_t *append_track(cue_track_t **tracks, int *count, int *capacity, int number) {
+    if (*count >= CUE_TRACK_MAX)
+        return NULL;
+    if (*count == *capacity) {
+        int grown = *capacity ? *capacity * 2 : 8;
+        cue_track_t *p = realloc(*tracks, (size_t)grown * sizeof(*p));
         if (!p)
-            return false;
-        *a = p;
-        *cap = nc;
+            return NULL;
+        *tracks = p;
+        *capacity = grown;
     }
-    cue_track_t *t = &(*a)[(*n)++];
+    cue_track_t *t = &(*tracks)[(*count)++];
     memset(t, 0, sizeof(*t));
     t->number = number;
     t->end_seconds = -1;
-    (void)file_id;
-    return true;
+    return t;
 }
 
 /* The single file an embedded sheet refers to: the tagged file itself. */
-static cue_file_t *embedded_file_list(const char *path, int *nf, int *cf, int *current_file) {
-    cue_file_t *files = calloc(1, sizeof(*files));
-    if (!files)
-        return NULL;
-    if (strlen(path) >= sizeof(files[0].name)) {
-        free(files);
-        return NULL;
+static bool use_embedding_file(cue_build_t *b) {
+    if (strlen(b->base_path) >= sizeof(b->files[0].name))
+        return false;
+    b->files = calloc(1, sizeof(*b->files));
+    if (!b->files)
+        return false;
+    strcpy(b->files[0].name, b->base_path);
+    b->file_count = b->file_capacity = 1;
+    b->file = 0;
+    return true;
+}
+
+/* The line readers return false if the sheet cannot be used. */
+static bool read_file_line(cue_build_t *b, const char *arg) {
+    b->track = -1;
+    if (b->embedded) {
+        while (*arg == ' ' || *arg == '\t')
+            arg++;
+        return *arg != '\0';
     }
-    strcpy(files[0].name, path);
-    *nf = *cf = 1;
-    *current_file = 0;
-    return files;
+    char name[600];
+    if (b->file_count >= CUE_FILE_MAX || !copy_text_arg(arg, name, sizeof(name)))
+        return false;
+    if (b->file_count == b->file_capacity) {
+        int capacity = b->file_capacity ? b->file_capacity * 2 : 4;
+        cue_file_t *p = realloc(b->files, (size_t)capacity * sizeof(*p));
+        if (!p)
+            return false;
+        b->files = p;
+        b->file_capacity = capacity;
+    }
+    char *resolved = b->files[b->file_count].name;
+    if (!resolve_name(b->base_path, name, resolved) || cue_reference_is(resolved))
+        return false;
+    b->file = b->file_count++;
+    return true;
+}
+
+static bool read_track_line(cue_build_t *b, const char *arg) {
+    int number = 0;
+    char type[16] = "";
+    b->track = -1;
+    if (sscanf(arg, "%d %15s", &number, type) != 2 || strcasecmp(type, "AUDIO"))
+        return true;
+    cue_track_t *t = b->file < 0 ? NULL : append_track(&b->tracks, &b->track_count, &b->track_capacity, number);
+    if (!t)
+        return false;
+    strcpy(t->audio_path, b->files[b->file].name);
+    b->track = b->track_count - 1;
+    return true;
+}
+
+static bool read_index_line(cue_track_t *track, const char *arg) {
+    int index = -1;
+    char time[64] = "";
+    if (sscanf(arg, "%d %63s", &index, time) != 2 || index != 1)
+        return true;
+    double seconds;
+    if (!parse_time(time, &seconds))
+        return false;
+    track->start_seconds = seconds;
+    track->has_index_01 = true;
+    return true;
+}
+
+static bool read_line(cue_build_t *b, const char *line) {
+    if (strlen(line) >= 3 && (unsigned char)line[0] == 0xef && (unsigned char)line[1] == 0xbb &&
+        (unsigned char)line[2] == 0xbf)
+        line += 3;
+    while (*line == ' ' || *line == '\t' || *line == '\r')
+        line++;
+    cue_track_t *track = b->track >= 0 ? &b->tracks[b->track] : NULL;
+    char value[128];
+    const char *arg;
+    if ((arg = keyword(line, "FILE")))
+        return read_file_line(b, arg);
+    if ((arg = keyword(line, "TRACK")))
+        return read_track_line(b, arg);
+    if (track && (arg = keyword(line, "INDEX")))
+        return read_index_line(track, arg);
+    if ((arg = keyword(line, "TITLE"))) {
+        if (copy_text_arg(arg, value, sizeof(value)))
+            strcpy(track ? track->title : b->title, value);
+    } else if ((arg = keyword(line, "PERFORMER"))) {
+        if (copy_text_arg(arg, value, sizeof(value)))
+            strcpy(track ? track->performer : b->performer, value);
+    }
+    return true;
+}
+
+/* Every track needs a start, later than the previous ones in its file.
+ * Fills in missing names. */
+static bool complete_tracks(cue_build_t *b) {
+    if (b->track_count < 1 || (!b->embedded && b->file_count < 1))
+        return false;
+    cue_track_t *tracks = b->tracks;
+    for (int i = 0; i < b->track_count; i++) {
+        if (!tracks[i].has_index_01 || !tracks[i].audio_path[0])
+            return false;
+        if (!tracks[i].title[0])
+            snprintf(tracks[i].title, sizeof(tracks[i].title), "Track %02d", tracks[i].number);
+        if (!tracks[i].performer[0])
+            snprintf(tracks[i].performer, sizeof(tracks[i].performer), "%s", b->performer);
+        for (int j = 0; j < i; j++)
+            if (!strcmp(tracks[i].audio_path, tracks[j].audio_path) &&
+                tracks[i].start_seconds <= tracks[j].start_seconds)
+                return false;
+    }
+    return true;
+}
+
+/* A track ends where the next one of the same file starts. */
+static void set_track_ends(cue_track_t *tracks, int count) {
+    for (int i = 0; i < count; i++)
+        for (int j = i + 1; j < count; j++)
+            if (!strcmp(tracks[i].audio_path, tracks[j].audio_path) &&
+                tracks[j].start_seconds > tracks[i].start_seconds &&
+                (tracks[i].end_seconds < 0 || tracks[j].start_seconds < tracks[i].end_seconds))
+                tracks[i].end_seconds = tracks[j].start_seconds;
 }
 
 static bool parse_text(const char *text, size_t len, const char *base_path, bool embedded,
                        cue_sheet_t *out) {
     if (len > CUE_TEXT_MAX || memchr(text, '\0', len))
         return false;
-    cue_file_t *files = NULL;
-    int nf = 0, cf = 0, current_file = -1;
-    cue_track_t *tracks = NULL;
-    int nt = 0, ct = 0, current = -1;
-    char global_title[128] = "", global_performer[128] = "";
-    bool bad = false;
     char *copy = malloc(len + 1);
     if (!copy)
         return false;
     memcpy(copy, text, len);
     copy[len] = 0;
-    /* An embedded sheet describes this one file, with or without a FILE line. */
-    if (embedded && !(files = embedded_file_list(base_path, &nf, &cf, &current_file))) {
-        free(copy);
-        return false;
-    }
+    cue_build_t b = {.base_path = base_path, .embedded = embedded, .file = -1, .track = -1};
+    bool ok = !embedded || use_embedding_file(&b);
     char *save = NULL;
-    for (char *line = strtok_r(copy, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-        if (strlen(line) >= 3 && (unsigned char)line[0] == 0xef && (unsigned char)line[1] == 0xbb &&
-            (unsigned char)line[2] == 0xbf)
-            line += 3;
-        while (*line == ' ' || *line == '\t' || *line == '\r')
-            line++;
-        const char *a;
-        if ((a = keyword(line, "FILE"))) {
-            char name[600];
-            if (embedded) {
-                while (*a == ' ' || *a == '\t')
-                    a++;
-                if (!*a) {
-                    bad = true;
-                    break;
-                }
-            } else {
-                if (nf >= CUE_FILE_MAX) {
-                    bad = true;
-                    break;
-                }
-                if (!copy_text_arg(a, name, sizeof(name))) {
-                    bad = true;
-                    break;
-                }
-                if (nf == cf) {
-                    int nc = cf ? cf * 2 : 4;
-                    cue_file_t *p = realloc(files, (size_t)nc * sizeof(*p));
-                    if (!p) {
-                        bad = true;
-                        break;
-                    }
-                    files = p;
-                    cf = nc;
-                }
-                if (!resolve_name(base_path, name, files[nf].name)) {
-                    bad = true;
-                    break;
-                }
-                if (cue_reference_is(files[nf].name)) {
-                    bad = true;
-                    break;
-                }
-                current_file = nf++;
-            }
-            current = -1;
-        } else if ((a = keyword(line, "TITLE"))) {
-            char val[128];
-            if (copy_text_arg(a, val, sizeof(val))) {
-                if (current >= 0)
-                    strcpy(tracks[current].title, val);
-                else
-                    strcpy(global_title, val);
-            }
-        } else if ((a = keyword(line, "PERFORMER"))) {
-            char val[128];
-            if (copy_text_arg(a, val, sizeof(val))) {
-                if (current >= 0)
-                    strcpy(tracks[current].performer, val);
-                else
-                    strcpy(global_performer, val);
-            }
-        } else if ((a = keyword(line, "TRACK"))) {
-            int no = 0;
-            char type[16] = "";
-            if (sscanf(a, "%d %15s", &no, type) != 2) {
-                current = -1;
-                continue;
-            }
-            current = -1;
-            if (!strcasecmp(type, "AUDIO")) {
-                if (current_file < 0 || !append_track(&tracks, &nt, &ct, no, current_file)) {
-                    bad = true;
-                    break;
-                }
-                current = nt - 1;
-                tracks[current].audio_path[0] = 0;
-            }
-        } else if (current >= 0 && (a = keyword(line, "INDEX"))) {
-            int ix = -1;
-            char time[64] = "";
-            if (sscanf(a, "%d %63s", &ix, time) != 2)
-                continue;
-            if (ix == 1) {
-                double sec;
-                if (!parse_time(time, &sec)) {
-                    bad = true;
-                    break;
-                }
-                tracks[current].start_seconds = sec;
-                tracks[current].has_index_01 = true;
-            }
-        }
-        if (current >= 0 && current_file >= 0 && !tracks[current].audio_path[0])
-            strcpy(tracks[current].audio_path, files[current_file].name);
+    for (char *line = strtok_r(copy, "\n", &save); ok && line; line = strtok_r(NULL, "\n", &save))
+        ok = read_line(&b, line);
+    ok = ok && complete_tracks(&b);
+    if (ok) {
+        set_track_ends(b.tracks, b.track_count);
+        snprintf(out->audio_path, sizeof(out->audio_path), "%s", b.tracks[0].audio_path);
+        snprintf(out->title, sizeof(out->title), "%s", b.title);
+        snprintf(out->performer, sizeof(out->performer), "%s", b.performer);
+        out->tracks = b.tracks;
+        out->track_count = b.track_count;
+    } else {
+        free(b.tracks);
     }
-    if (!embedded && nf < 1)
-        bad = true;
-    if (nt < 1)
-        bad = true;
-    for (int i = 0; i < nt && !bad; i++) {
-        if (!tracks[i].has_index_01 || !tracks[i].audio_path[0]) {
-            bad = true;
-            break;
-        }
-        if (!tracks[i].title[0])
-            snprintf(tracks[i].title, sizeof(tracks[i].title), "Track %02d", tracks[i].number);
-        if (!tracks[i].performer[0])
-            snprintf(tracks[i].performer, sizeof(tracks[i].performer), "%s", global_performer);
-        for (int j = 0; j < i; j++)
-            if (!strcmp(tracks[i].audio_path, tracks[j].audio_path) &&
-                tracks[i].start_seconds <= tracks[j].start_seconds) {
-                bad = true;
-                break;
-            }
-    }
-    for (int i = 0; i < nt; i++)
-        for (int j = i + 1; j < nt; j++)
-            if (!strcmp(tracks[i].audio_path, tracks[j].audio_path) &&
-                tracks[j].start_seconds > tracks[i].start_seconds &&
-                (tracks[i].end_seconds < 0 || tracks[j].start_seconds < tracks[i].end_seconds))
-                tracks[i].end_seconds = tracks[j].start_seconds;
-    if (!bad) {
-        snprintf(out->audio_path, sizeof(out->audio_path), "%s", tracks[0].audio_path);
-        snprintf(out->title, sizeof(out->title), "%s", global_title);
-        snprintf(out->performer, sizeof(out->performer), "%s", global_performer);
-        out->tracks = tracks;
-        out->track_count = nt;
-        tracks = NULL;
-    }
-    free(tracks);
-    free(files);
+    free(b.files);
     free(copy);
-    return !bad;
+    return ok;
 }
 
 bool cue_parse_file(const char *path, cue_sheet_t *out) {
@@ -332,19 +326,10 @@ bool cue_parse_file(const char *path, cue_sheet_t *out) {
 static uint32_t be24(const unsigned char *p) {
     return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
 }
-static uint32_t le32(const unsigned char *p) {
-    return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-static uint64_t be64(const unsigned char *p) {
-    uint64_t x = 0;
-    for (int i = 0; i < 8; i++)
-        x = (x << 8) | p[i];
-    return x;
-}
 static bool parse_vorbis(const unsigned char *p, size_t n, char **cue) {
     if (n < 8)
         return false;
-    uint32_t vendor = le32(p);
+    uint32_t vendor = load_le32(p);
     p += 4;
     n -= 4;
     if (vendor > n)
@@ -353,7 +338,7 @@ static bool parse_vorbis(const unsigned char *p, size_t n, char **cue) {
     n -= vendor;
     if (n < 4)
         return false;
-    uint32_t count = le32(p);
+    uint32_t count = load_le32(p);
     p += 4;
     n -= 4;
     if (count > 100000)
@@ -364,7 +349,7 @@ static bool parse_vorbis(const unsigned char *p, size_t n, char **cue) {
             free(candidate);
             return false;
         }
-        uint32_t l = le32(p);
+        uint32_t l = load_le32(p);
         p += 4;
         n -= 4;
         if (l > n) {
@@ -404,7 +389,7 @@ static bool parse_native_cuesheet(const unsigned char *sheet, size_t sheet_n, ui
             failed = true;
             break;
         }
-        uint64_t track_offset = be64(sheet + pos);
+        uint64_t track_offset = load_be64(sheet + pos);
         unsigned number = sheet[pos + 8];
         unsigned flags = sheet[pos + 21];
         unsigned index_count = sheet[pos + 35];
@@ -435,7 +420,7 @@ static bool parse_native_cuesheet(const unsigned char *sheet, size_t sheet_n, ui
         bool has_index_01 = false;
         uint64_t sample = track_offset;
         for (unsigned j = 0; j < index_count; j++) {
-            uint64_t index_offset = be64(sheet + pos);
+            uint64_t index_offset = load_be64(sheet + pos);
             unsigned index_number = sheet[pos + 8];
             pos += 12;
             if (index_number == 1) {
@@ -451,12 +436,12 @@ static bool parse_native_cuesheet(const unsigned char *sheet, size_t sheet_n, ui
             break;
         if (flags & 0x80)
             continue;
-        if (!has_index_01 ||
-            !append_track(&tracks, &track_count, &track_capacity, (int)number, 0)) {
+        cue_track_t *track = has_index_01
+            ? append_track(&tracks, &track_count, &track_capacity, (int)number) : NULL;
+        if (!track) {
             failed = true;
             break;
         }
-        cue_track_t *track = &tracks[track_count - 1];
         track->start_seconds = (double)sample / rate;
         track->has_index_01 = true;
         memcpy(track->audio_path, path, strlen(path) + 1);
@@ -511,163 +496,152 @@ static bool flac_stream_start(FILE *f) {
     return false;
 }
 
+/* A SACD image lists its tracks in its own table of contents. */
+static bool cue_from_sacd(const char *path, cue_sheet_t *out) {
+    FILE *file = fopen(path, "rb");
+    sacd_toc_t *toc = calloc(1, sizeof(*toc));
+    bool ok = file && toc && sacd_read_toc(file, toc);
+    if (file) fclose(file);
+    if (!ok) { free(toc); return false; }
+    out->tracks = calloc(toc->track_count, sizeof(*out->tracks));
+    if (!out->tracks) { free(toc); return false; }
+    out->track_count = (int)toc->track_count;
+    snprintf(out->audio_path, sizeof(out->audio_path), "%s", path);
+    snprintf(out->title, sizeof(out->title), "%s", toc->title);
+    snprintf(out->performer, sizeof(out->performer), "%s", toc->artist);
+    for (unsigned i = 0; i < toc->track_count; ++i) {
+        cue_track_t *track = &out->tracks[i];
+        track->number = (int)i + 1;
+        snprintf(track->title, sizeof(track->title), "%s", toc->tracks[i].title);
+        snprintf(track->performer, sizeof(track->performer), "%s", toc->tracks[i].artist);
+        snprintf(track->audio_path, sizeof(track->audio_path), "%s", path);
+        track->start_seconds = (double)toc->tracks[i].start_frame / 75.0;
+        uint32_t end_frame = i + 1 < toc->track_count
+            ? toc->tracks[i + 1].start_frame
+            : toc->tracks[i].start_frame + toc->tracks[i].frame_count;
+        track->end_seconds = (double)end_frame / 75.0;
+        track->has_index_01 = true;
+    }
+    free(toc);
+    return true;
+}
+
+/* An embedded sheet always plays the file it is in. */
+static void point_tracks_at(cue_sheet_t *out, const char *path) {
+    strncpy(out->audio_path, path, sizeof(out->audio_path) - 1);
+    for (int i = 0; i < out->track_count; i++)
+        strncpy(out->tracks[i].audio_path, path, sizeof(out->tracks[i].audio_path) - 1);
+}
+
+/* WavPack and APE both keep the sheet as an APEv2 item, whatever the codec inside. */
+static bool cue_from_ape_tag(const char *path, cue_sheet_t *out) {
+    struct ape_cue ac = {0};
+    metadata_ape_text_items(path, ape_cue_item, &ac);
+    if (!ac.text)
+        return false;
+    ac.text[ac.len] = 0;
+    bool ok = parse_text(ac.text, ac.len, path, true, out);
+    free(ac.text);
+    if (ok)
+        point_tracks_at(out, path);
+    return ok;
+}
+
+/* The parts of a FLAC file's metadata that can hold a sheet. */
+typedef struct {
+    char *comment;
+    unsigned char *sheet;
+    size_t sheet_size;
+    uint32_t rate;
+    size_t bytes_read;
+} flac_cue_blocks_t;
+
+/* Reads one metadata block, or skips it if a sheet cannot be there. */
+static bool read_flac_cue_block(FILE *f, off_t file_end, flac_cue_blocks_t *blocks, bool *last) {
+    unsigned char h[4];
+    if (fread(h, 1, 4, f) != 4)
+        return false;
+    *last = !!(h[0] & 128);
+    unsigned type = h[0] & 127;
+    uint32_t n = be24(h + 1);
+    off_t data_start = ftello(f);
+    if (data_start < 0 || data_start > file_end || (uintmax_t)n > (uintmax_t)(file_end - data_start))
+        return false;
+    if (type != 0 && type != 4 && type != 5)
+        return fseeko(f, (off_t)n, SEEK_CUR) == 0;
+    if (type == 0 ? n != 34 : n > CUE_TEXT_MAX)
+        return false;
+    if (blocks->bytes_read > CUE_TEXT_MAX - n)
+        return false;
+    blocks->bytes_read += n;
+    unsigned char *b = malloc(n ? n : 1);
+    if (!b)
+        return false;
+    bool ok = fread(b, 1, n, f) == n;
+    if (ok && type == 0) {
+        blocks->rate = (uint32_t)((load_be64(b + 10) >> 44) & 0xfffff);
+    } else if (ok && type == 4) {
+        parse_vorbis(b, n, &blocks->comment);
+    } else if (ok) {
+        free(blocks->sheet);
+        blocks->sheet = b;
+        blocks->sheet_size = n;
+        b = NULL;
+    }
+    free(b);
+    return ok;
+}
+
+static bool read_flac_cue_blocks(FILE *f, flac_cue_blocks_t *blocks) {
+    if (!flac_stream_start(f))
+        return false;
+    off_t file_end, metadata_start = ftello(f);
+    if (metadata_start < 0 || fseeko(f, 0, SEEK_END) || (file_end = ftello(f)) < 0 ||
+        fseeko(f, metadata_start, SEEK_SET))
+        return false;
+    bool last = false;
+    for (unsigned count = 0; !last; count++)
+        if (count >= 1024 || !read_flac_cue_block(f, file_end, blocks, &last))
+            return false;
+    return true;
+}
+
+static bool cue_from_flac(const char *path, cue_sheet_t *out) {
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return false;
+    flac_cue_blocks_t blocks = {0};
+    bool ok = false;
+    if (read_flac_cue_blocks(f, &blocks)) {
+        if (blocks.comment)
+            ok = parse_text(blocks.comment, strlen(blocks.comment), path, true, out);
+        if (!ok && blocks.sheet && blocks.sheet_size >= 396 && blocks.rate)
+            ok = parse_native_cuesheet(blocks.sheet, blocks.sheet_size, blocks.rate, path, out);
+        if (ok)
+            point_tracks_at(out, path);
+        else
+            cue_sheet_free(out);
+    }
+    fclose(f);
+    free(blocks.comment);
+    free(blocks.sheet);
+    return ok;
+}
+
 bool cue_parse_embedded(const char *path, cue_sheet_t *out) {
     if (!out)
         return false;
     memset(out, 0, sizeof(*out));
-    if (!path)
-        return false;
-    if (strlen(path) >= sizeof(out->audio_path))
+    if (!path || strlen(path) >= sizeof(out->audio_path))
         return false;
     const char *ext = strrchr(path, '.');
     if (!ext)
         return false;
-    if (!strcasecmp(ext, ".iso")) {
-        FILE *file = fopen(path, "rb");
-        sacd_toc_t *toc = calloc(1, sizeof(*toc));
-        bool ok = file && toc && sacd_read_toc(file, toc);
-        if (file) fclose(file);
-        if (!ok) { free(toc); return false; }
-        out->tracks = calloc(toc->track_count, sizeof(*out->tracks));
-        if (!out->tracks) { free(toc); return false; }
-        out->track_count = (int)toc->track_count;
-        snprintf(out->audio_path, sizeof(out->audio_path), "%s", path);
-        snprintf(out->title, sizeof(out->title), "%s", toc->title);
-        snprintf(out->performer, sizeof(out->performer), "%s", toc->artist);
-        for (unsigned i = 0; i < toc->track_count; ++i) {
-            cue_track_t *track = &out->tracks[i];
-            track->number = (int)i + 1;
-            snprintf(track->title, sizeof(track->title), "%s", toc->tracks[i].title);
-            snprintf(track->performer, sizeof(track->performer), "%s", toc->tracks[i].artist);
-            snprintf(track->audio_path, sizeof(track->audio_path), "%s", path);
-            track->start_seconds = (double)toc->tracks[i].start_frame / 75.0;
-            uint32_t end_frame = i + 1 < toc->track_count
-                ? toc->tracks[i + 1].start_frame
-                : toc->tracks[i].start_frame + toc->tracks[i].frame_count;
-            track->end_seconds = (double)end_frame / 75.0;
-            track->has_index_01 = true;
-        }
-        free(toc);
-        return true;
-    }
-    if (!strcasecmp(ext, ".wv") || !strcasecmp(ext, ".ape")) {
-        /* Both keep the sheet as an APEv2 item, whatever the codec inside. */
-        struct ape_cue ac = {0};
-        metadata_ape_text_items(path, ape_cue_item, &ac);
-        if (!ac.text)
-            return false;
-        ac.text[ac.len] = 0;
-        bool ok = parse_text(ac.text, ac.len, path, true, out);
-        free(ac.text);
-        if (ok) {
-            strncpy(out->audio_path, path, sizeof(out->audio_path) - 1);
-            for (int i = 0; i < out->track_count; i++)
-                strncpy(out->tracks[i].audio_path, path, sizeof(out->tracks[i].audio_path) - 1);
-        }
-        return ok;
-    }
-    if (strcasecmp(ext, ".flac"))
-        return false;
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return false;
-    if (!flac_stream_start(f)) {
-        fclose(f);
-        return false;
-    }
-    off_t file_end, metadata_start = ftello(f);
-    if (metadata_start < 0 || fseeko(f, 0, SEEK_END) || (file_end = ftello(f)) < 0 ||
-        fseeko(f, metadata_start, SEEK_SET)) {
-        fclose(f);
-        return false;
-    }
-    char *comment = NULL;
-    unsigned char *sheet = NULL;
-    size_t sheet_n = 0;
-    uint32_t rate = 0;
-    bool last = false;
-    bool metadata_valid = true;
-    size_t metadata_bytes = 0;
-    unsigned block_count = 0;
-    while (!last) {
-        if (++block_count > 1024) {
-            metadata_valid = false;
-            break;
-        }
-        unsigned char h[4];
-        if (fread(h, 1, 4, f) != 4) {
-            metadata_valid = false;
-            break;
-        }
-        last = !!(h[0] & 128);
-        unsigned type = h[0] & 127;
-        uint32_t n = be24(h + 1);
-        off_t data_start = ftello(f);
-        if (data_start < 0 || data_start > file_end ||
-            (uintmax_t)n > (uintmax_t)(file_end - data_start)) {
-            metadata_valid = false;
-            break;
-        }
-        bool relevant = type == 0 || type == 4 || type == 5;
-        size_t block_limit = type == 0 ? 34 : CUE_TEXT_MAX;
-        if (relevant &&
-            (n > block_limit || (type == 0 && n != 34) || metadata_bytes > CUE_TEXT_MAX - n)) {
-            metadata_valid = false;
-            break;
-        }
-        if (!relevant) {
-            if (fseeko(f, (off_t)n, SEEK_CUR)) {
-                metadata_valid = false;
-                break;
-            }
-            continue;
-        }
-        metadata_bytes += n;
-        unsigned char *b = malloc(n ? n : 1);
-        if (!b) {
-            metadata_valid = false;
-            break;
-        }
-        if (fread(b, 1, n, f) != n) {
-            free(b);
-            metadata_valid = false;
-            break;
-        }
-        if (type == 0 && n == 34) {
-            uint64_t packed = be64(b + 10);
-            rate = (uint32_t)((packed >> 44) & 0xfffff);
-        } else if (type == 4)
-            parse_vorbis(b, n, &comment);
-        else if (type == 5) {
-            free(sheet);
-            sheet = b;
-            sheet_n = n;
-            b = NULL;
-        }
-        free(b);
-    }
-    fclose(f);
-    if (!last || !metadata_valid) {
-        free(comment);
-        free(sheet);
-        return false;
-    }
-    bool ok = false;
-    if (comment)
-        ok = parse_text(comment, strlen(comment), path, true, out);
-    if (!ok && sheet && sheet_n >= 396 &&
-        rate) { /* map native track offsets/index 01 into standard text */
-        ok = parse_native_cuesheet(sheet, sheet_n, rate, path, out);
-    }
-    free(comment);
-    free(sheet);
-    if (ok) {
-        strncpy(out->audio_path, path, sizeof(out->audio_path) - 1);
-        for (int i = 0; i < out->track_count; i++)
-            strncpy(out->tracks[i].audio_path, path, sizeof(out->tracks[i].audio_path) - 1);
-    } else
-        cue_sheet_free(out);
-    return ok;
+    if (!strcasecmp(ext, ".iso"))
+        return cue_from_sacd(path, out);
+    if (!strcasecmp(ext, ".wv") || !strcasecmp(ext, ".ape"))
+        return cue_from_ape_tag(path, out);
+    return !strcasecmp(ext, ".flac") && cue_from_flac(path, out);
 }
 
 bool cue_reference_format(const char *path, unsigned ordinal, char *out, size_t cap) {

@@ -153,6 +153,8 @@ static bool release_label(const char * tag, char out[64], ota_identity_t * parse
     return true;
 }
 
+static bool firmware_ota_label_date(const char * label, char out_date[11]);
+
 /* -1 if installed is older, 0 if equal, 1 if newer, 2 if incomparable. */
 static int compare_installed_identity(const char * installed_label, const ota_identity_t * latest) {
     ota_identity_t installed;
@@ -184,7 +186,8 @@ static int compare_installed_identity(const char * installed_label, const ota_id
     return installed_patch < latest_patch ? -1 : installed_patch > latest_patch ? 1 : 0;
 }
 
-bool firmware_ota_label_date(const char * label, char out_date[11]) {
+/* Extracts YYYY-MM-DD from a "Weekly Beta YYYY-MM-DD..." label. */
+static bool firmware_ota_label_date(const char * label, char out_date[11]) {
     static const char prefix[] = "Weekly Beta ";
     out_date[0] = '\0';
     if (!label || strncmp(label, prefix, sizeof(prefix) - 1) != 0) return false;
@@ -205,8 +208,9 @@ static bool copy_https_url(char * out, size_t size, const char * url) {
            snprintf(out, size, "%s", url) > 0;
 }
 
-bool firmware_ota_parse_releases(const char * json, size_t length, const char * asset_name,
-                                 firmware_ota_release_t * out, char * error, size_t error_size) {
+/* Parses GitHub's /releases/latest object; it never searches older releases. */
+static bool firmware_ota_parse_releases(const char * json, size_t length, const char * asset_name,
+                                        firmware_ota_release_t * out, char * error, size_t error_size) {
     memset(out, 0, sizeof(*out));
     cJSON * release = cJSON_ParseWithLength(json, length);
     if (!cJSON_IsObject(release)) {
@@ -581,6 +585,106 @@ static bool sd_mounted(dev_t * out_device) {
     return true;
 }
 
+/* These return what went wrong, for the user, or NULL. */
+static const char * fetch_expected_checksum(const firmware_ota_release_t * release, const char * sums_path,
+                                            char expected[65]) {
+    /* Checksums first: a release without a usable entry fails before the
+     * large download. */
+    if (download_staged(release->sums_url, sums_path, OTA_MAX_SUMS_BYTES, NULL, NULL, NULL) != DOWNLOAD_OK) {
+        return TR("Could not download the release checksums.");
+    }
+    char sums[OTA_MAX_SUMS_BYTES + 1];
+    FILE * f = fopen(sums_path, "rb");
+    size_t sums_len = f ? fread(sums, 1, OTA_MAX_SUMS_BYTES, f) : 0;
+    if (f) fclose(f);
+    unlink(sums_path);
+    if (!firmware_ota_parse_sums(sums, sums_len, release->asset_name, expected)) {
+        return TR("The release has no checksum for this device's image.");
+    }
+    /* GitHub's digest of the file actually attached must match the build's
+     * checksum; a replaced asset is refused before the large download. */
+    if (release->asset_digest[0] && strcmp(release->asset_digest, expected) != 0) {
+        return TR("This release's image does not match its checksums. Try again after the next weekly release.");
+    }
+    return NULL;
+}
+
+static const char * publish_image(const firmware_ota_release_t * release, const char * expected,
+                                  const char * part_path, const char * final_path, dev_t card) {
+    /* Same card, so the verified image appears at the root in one step,
+     * replacing an older copy of the same name. */
+    dev_t card_now;
+    if (!sd_mounted(&card_now) || card_now != card) {
+        unlink(part_path);
+        return TR("The SD card changed during the download.");
+    }
+    /* Record first, then publish: an image never reaches the root without
+     * a record. If the rename then fails, the new record does not match
+     * whatever is at the root, so installs stay blocked. */
+    if (!write_pending(release, expected)) {
+        unlink(part_path);
+        return TR("Could not record the verified update on the SD card.");
+    }
+    if (rename(part_path, final_path) != 0) {
+        unlink(part_path);
+        return TR("Could not place the update on the SD card.");
+    }
+    /* Cross-directory rename changes both directories. A failure here is
+     * post-commit: retain the root image and pending record for a retry. */
+    bool root_synced = filesystem_sync_parent(final_path);
+    bool staging_synced = filesystem_sync_parent(part_path);
+    if (!root_synced || !staging_synced) {
+        return TR("Could not place the update on the SD card.");
+    }
+    sync();
+    return NULL;
+}
+
+static const char * download_release(const firmware_ota_release_t * release) {
+    dev_t card;
+    if (!sd_mounted(&card)) {
+        return TR("Insert an SD card to download the update.");
+    }
+    mkdir(SD_COMPAS_ROOT, 0755);
+    mkdir(OTA_WORK_DIR, 0755);
+    /* The previous record stays until the new one replaces it just before
+     * the new image is published: if this download fails, the old image
+     * keeps its verified path. */
+
+    char sums_path[256], part_path[256], final_path[256];
+    snprintf(sums_path, sizeof(sums_path), "%s/%s.part", OTA_WORK_DIR, OTA_SUMS_NAME);
+    snprintf(part_path, sizeof(part_path), "%s/%s.part", OTA_WORK_DIR, release->asset_name);
+    snprintf(final_path, sizeof(final_path), "%s/%s", OTA_SD_ROOT, release->asset_name);
+
+    char expected[65];
+    const char * problem = fetch_expected_checksum(release, sums_path, expected);
+    if (problem) return problem;
+
+    uint64_t available;
+    if (!filesystem_available_bytes(OTA_SD_ROOT, &available) ||
+        available < release->asset_size + OTA_FREE_SPACE_MARGIN) {
+        return TR("Not enough free space on the SD card for the update.");
+    }
+
+    uint64_t expected_size = release->asset_size;
+    download_error_t download_error = download_staged(release->asset_url, part_path, OTA_MAX_IMAGE_BYTES,
+                                                       &expected_size, expected, progress_cb);
+    if (download_error != DOWNLOAD_OK) {
+        /* Failed verification never publishes over an existing staged image. */
+        return download_error == DOWNLOAD_ERR_SIZE || download_error == DOWNLOAD_ERR_SHA256
+            ? TR("The downloaded image failed verification and was deleted.")
+            : TR("The download did not complete. Check Wi-Fi and try again.");
+    }
+
+    char image_error[160] = "";
+    if (!firmware_image_validate(part_path, image_error, sizeof(image_error))) {
+        if (image_error[0]) fprintf(stderr, "firmware_ota: invalid downloaded image: %s\n", image_error);
+        unlink(part_path);
+        return TR("The downloaded image failed verification and was deleted.");
+    }
+    return publish_image(release, expected, part_path, final_path, card);
+}
+
 static void * download_worker(void * arg) {
     firmware_ota_release_t release = *(firmware_ota_release_t *) arg;
     free(arg);
@@ -595,102 +699,11 @@ static void * download_worker(void * arg) {
         set_failed(TR("A newer or changed release is available. Check for updates again before downloading."));
         return NULL;
     }
-    release = latest;
-    dev_t card;
-    if (!sd_mounted(&card)) {
-        set_failed(TR("Insert an SD card to download the update."));
+    const char * problem = download_release(&latest);
+    if (problem) {
+        set_failed(problem);
         return NULL;
     }
-    mkdir(SD_COMPAS_ROOT, 0755);
-    mkdir(OTA_WORK_DIR, 0755);
-    /* The previous record stays until the new one replaces it just before
-     * the new image is published: if this download fails, the old image
-     * keeps its verified path. */
-
-    char sums_path[256], part_path[256], final_path[256];
-    snprintf(sums_path, sizeof(sums_path), "%s/%s.part", OTA_WORK_DIR, OTA_SUMS_NAME);
-    snprintf(part_path, sizeof(part_path), "%s/%s.part", OTA_WORK_DIR, release.asset_name);
-    snprintf(final_path, sizeof(final_path), "%s/%s", OTA_SD_ROOT, release.asset_name);
-
-    /* Checksums first: a release without a usable entry fails before the
-     * large download. */
-    if (download_staged(release.sums_url, sums_path, OTA_MAX_SUMS_BYTES, NULL, NULL, NULL) != DOWNLOAD_OK) {
-        set_failed(TR("Could not download the release checksums."));
-        return NULL;
-    }
-    char sums[OTA_MAX_SUMS_BYTES + 1];
-    FILE * f = fopen(sums_path, "rb");
-    size_t sums_len = f ? fread(sums, 1, OTA_MAX_SUMS_BYTES, f) : 0;
-    if (f) fclose(f);
-    unlink(sums_path);
-    char expected[65];
-    if (!firmware_ota_parse_sums(sums, sums_len, release.asset_name, expected)) {
-        set_failed(TR("The release has no checksum for this device's image."));
-        return NULL;
-    }
-    /* GitHub's digest of the file actually attached must match the build's
-     * checksum; a replaced asset is refused before the large download. */
-    if (release.asset_digest[0] && strcmp(release.asset_digest, expected) != 0) {
-        set_failed(TR("This release's image does not match its checksums. Try again after the next weekly release."));
-        return NULL;
-    }
-
-    uint64_t available;
-    if (!filesystem_available_bytes(OTA_SD_ROOT, &available) ||
-        available < release.asset_size + OTA_FREE_SPACE_MARGIN) {
-        set_failed(TR("Not enough free space on the SD card for the update."));
-        return NULL;
-    }
-
-    uint64_t expected_size = release.asset_size;
-    download_error_t download_error = download_staged(release.asset_url, part_path, OTA_MAX_IMAGE_BYTES,
-                                                       &expected_size, expected, progress_cb);
-    if (download_error != DOWNLOAD_OK) {
-        /* Failed verification never publishes over an existing staged image. */
-        if (download_error == DOWNLOAD_ERR_SIZE || download_error == DOWNLOAD_ERR_SHA256)
-            set_failed(TR("The downloaded image failed verification and was deleted."));
-        else
-            set_failed(TR("The download did not complete. Check Wi-Fi and try again."));
-        return NULL;
-    }
-
-    char image_error[160] = "";
-    if (!firmware_image_validate(part_path, image_error, sizeof(image_error))) {
-        if (image_error[0]) fprintf(stderr, "firmware_ota: invalid downloaded image: %s\n", image_error);
-        unlink(part_path);
-        set_failed(TR("The downloaded image failed verification and was deleted."));
-        return NULL;
-    }
-    /* Same card, so the verified image appears at the root in one step,
-     * replacing an older copy of the same name. */
-    dev_t card_now;
-    if (!sd_mounted(&card_now) || card_now != card) {
-        unlink(part_path);
-        set_failed(TR("The SD card changed during the download."));
-        return NULL;
-    }
-    /* Record first, then publish: an image never reaches the root without
-     * a record. If the rename then fails, the new record does not match
-     * whatever is at the root, so installs stay blocked. */
-    if (!write_pending(&release, expected)) {
-        unlink(part_path);
-        set_failed(TR("Could not record the verified update on the SD card."));
-        return NULL;
-    }
-    if (rename(part_path, final_path) != 0) {
-        unlink(part_path);
-        set_failed(TR("Could not place the update on the SD card."));
-        return NULL;
-    }
-    /* Cross-directory rename changes both directories. A failure here is
-     * post-commit: retain the root image and pending record for a retry. */
-    bool root_synced = filesystem_sync_parent(final_path);
-    bool staging_synced = filesystem_sync_parent(part_path);
-    if (!root_synced || !staging_synced) {
-        set_failed(TR("Could not place the update on the SD card."));
-        return NULL;
-    }
-    sync();
 
     pthread_mutex_lock(&ota_mutex);
     ota_status.percent = 100;

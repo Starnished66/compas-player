@@ -53,7 +53,6 @@ typedef struct {
  * false on any connect/handshake/verification failure; the caller must
  * still call http_conn_close() either way, to release whatever TLS state
  * did get initialized before the failure. */
-bool http_conn_open(http_conn_t * conn, const char * host, const char * port, bool https, bool verify_tls);
 bool http_conn_open_ex(http_conn_t * conn, const char * host, const char * port, bool https, bool verify_tls,
                         uint32_t connect_timeout_ms, uint32_t read_timeout_ms,
                         struct http_cancel_token * cancel, http_conn_error_t * out_error);
@@ -67,11 +66,6 @@ bool http_conn_open_deadline_ex(http_conn_t *conn, const char *host, const char 
     struct http_cancel_token *cancel, http_conn_error_t *out_error, uint64_t deadline_ms);
 
 int http_conn_write(http_conn_t * conn, const uint8_t * data, size_t len);
-
-/* Returns bytes read (>0), 0 on clean EOF, <0 on error -- same shape as
- * mbedtls_net_recv/ssl_read themselves, so callers can treat both
- * transports identically. */
-int http_conn_read(http_conn_t * conn, uint8_t * buf, size_t len);
 
 void http_conn_close(http_conn_t * conn);
 

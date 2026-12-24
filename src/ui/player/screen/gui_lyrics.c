@@ -1,5 +1,4 @@
 #include "gui_lyrics.h"
-#include "../../../core/ui/display/rgb565_image.h"
 #include "../../appearance/gui_theme.h"
 #include "../../text/i18n/i18n.h"
 #include <stdio.h>
@@ -25,7 +24,6 @@
 #include "../../../library/text/lyrics/lyrics.h"
 #include "../../../library/remote/subsonic/subsonic_cache.h"
 #include "../lyrics/lyrics_layout.h"
-#include "../../effects/frosted_glass.h"
 #include "../../text/rendering/fallback_font.h"
 #include "../../../core/system/logging/db_log.h"
 
@@ -34,33 +32,21 @@ typedef struct {
     const char * label;
 } lyrics_font_size_option_t;
 
-/* The full lyrics screen, not the player's own cover+overlay split -- tracks
- * the active board's real screen size directly (board_config.h, via gui.h). */
-#define LYRICS_BACKDROP_WIDTH BOARD_SCREEN_WIDTH
-#define LYRICS_BACKDROP_HEIGHT BOARD_SCREEN_HEIGHT
-#define LYRICS_BACKDROP_BLUR_RADIUS 5
-#define LYRICS_BACKDROP_BLUR_PASSES 3
-#define LYRICS_BACKDROP_DARKEN_NUM 9
-#define LYRICS_BACKDROP_DARKEN_DEN 20
 #define LYRICS_POOL_SIZE 20
 /* Both side margins together. Scaled as one value, not twice 20: on the
- * 320px board the rounding differs and the fullscreen width must not move. */
+ * 320px board the rounding differs. */
 #define LYRICS_ROW_MARGINS BOARD_SCALE_PX(40)
 #define LYRICS_ROW_WIDTH (BOARD_SCREEN_WIDTH - LYRICS_ROW_MARGINS)
 #define LYRICS_ROW_MIN_WIDTH BOARD_SCALE_PX(80)
 #define LYRICS_ROW_GAP BOARD_SCALE_PX(24)
-#define LYRICS_ACTIVE_LINE_ANCHOR_Y (lyrics_embedded ? BOARD_SCALE_PX(16) : (BOARD_SCREEN_HEIGHT / 4))
+#define LYRICS_ACTIVE_LINE_ANCHOR_Y BOARD_SCALE_PX(16)
 #define LYRICS_TOP_PAD LYRICS_ACTIVE_LINE_ANCHOR_Y
 #define LYRICS_TIMER_PERIOD_MS 150
 #define LYRICS_AUTO_FOLLOW_RESUME_MS 3000L
 #define LYRICS_FONT_SIZE_OPTION_COUNT (sizeof(lyrics_font_size_options) / sizeof(lyrics_font_size_options[0]))
 
-static lv_obj_t * lyrics_screen;
-/* ---- Fullscreen lyrics view state -- see build_lyrics_screen() and the
- * async .lrc load / backdrop generation just above poll_cover_decode()'s
- * own section. All declared here because the async load/poll functions and
- * the screen builder that creates the LVGL objects live in different parts
- * of this file. ---- */
+/* Never shown: parent of the pane's widgets while no player holds them. */
+static lv_obj_t * lyrics_holder;
 static lyrics_doc_t current_lyrics_doc;
 static bool current_lyrics_doc_valid = false;
 static int current_lyrics_doc_for_index = -1; /* gui_player_get_playlist_index() current_lyrics_doc was loaded for */
@@ -77,13 +63,6 @@ static int lyrics_load_generation = 0;
  * load and whenever current_lyrics_plain_mode is cleared. */
 
 typedef struct {
-    uint8_t * cover_copy;
-    int cover_edge;
-    int for_index;
-    int lyrics_generation;
-} lyrics_backdrop_request_t;
-
-typedef struct {
     int generation;
     int for_index;
     char track_path[PATH_MAX];
@@ -91,9 +70,8 @@ typedef struct {
     char song_id[64], artist[128], title[128];
 } lyrics_load_request_t;
 
-bool current_lyrics_plain_mode = false;
+static bool current_lyrics_plain_mode = false;
 static char * current_lyrics_plain_text = NULL;
-static lv_obj_t * lyrics_backdrop_img;
 static lv_obj_t * lyrics_list;
 static lv_obj_t * lyrics_spacer;
 static lv_obj_t * lyrics_empty_label;
@@ -113,10 +91,6 @@ static lv_obj_t * lyrics_prepared_parent;
 static int32_t lyrics_prepared_width;
 static bool lyrics_prepared_area_mode;
 static gui_lyrics_look_t lyrics_look;
-static bool lyrics_backdrop_discard_active = false;
-static uint8_t * current_lyrics_backdrop_bytes;
-static lv_image_dsc_t current_lyrics_backdrop_dsc;
-static void launch_lyrics_backdrop_decode(void); /* defined alongside build_lyrics_screen() below -- see poll_cover_decode()'s own use of it */
 static pthread_t lyrics_load_thread;
 static bool lyrics_load_active = false;
 /* atomic_bool ensures well-defined memory ordering between the worker
@@ -337,15 +311,9 @@ static void launch_lyrics_load(int for_index, const char * path) {
     snprintf(req.track_path, sizeof(req.track_path), "%s", path);
     launch_lyrics_request(&req);
 }
-/* Called every tick from update_timer_cb, same as poll_cover_decode() --
- * regardless of whether the lyrics screen is actually open, so a load
- * finishes well before the user ever taps the album art. Deliberately does
- * not touch any lyrics-screen LVGL object directly (unlike poll_cover_
- * decode(), which owns gui_player_get_cover_img()/player_overlay_panel outright) -- open_
- * lyrics_screen() and lyrics_timer_cb() below independently notice when
- * current_lyrics_doc_for_index no longer matches what the pool was last
- * built from and resync from scratch at that point, so there is exactly
- * one place that reconciles the parsed doc with the on-screen pool. */
+/* Called every tick whether or not the pane is visible, so a load finishes
+ * before the lyrics are opened. Touches no widget: lyrics_timer_update() sees
+ * that the document changed and rebuilds the rows from it. */
 static void poll_lyrics_load(void) {
     if (!lyrics_load_active || !atomic_load_explicit(&lyrics_load_done_flag, memory_order_acquire)) return;
     lyrics_load_active = false;
@@ -368,9 +336,6 @@ static void poll_lyrics_load(void) {
         free(current_lyrics_plain_text);
         current_lyrics_plain_mode = lyrics_load_result_plain_mode;
         current_lyrics_plain_text = lyrics_load_result_plain_text;
-
-        if (current_lyrics_doc_valid || current_lyrics_plain_mode)
-            launch_lyrics_backdrop_decode();
     } else {
         if (lyrics_load_result_ok) lyrics_doc_free(&lyrics_load_result_doc); /* stale -- superseded by a later launch before this landed */
         free(lyrics_load_result_plain_text);
@@ -381,124 +346,6 @@ static void poll_lyrics_load(void) {
         launch_lyrics_request(&lyrics_load_pending);
     }
 }
-static pthread_t lyrics_backdrop_thread;
-static bool lyrics_backdrop_active = false;
-static atomic_bool lyrics_backdrop_done_flag = false; /* atomic_bool, not volatile -- see lyrics_load_done_flag's own doc comment */
-static uint8_t * lyrics_backdrop_result_bytes;
-static int lyrics_backdrop_result_for_index = -1;
-static int lyrics_backdrop_result_generation = -1;
-static int lyrics_backdrop_active_for_index = -1;
-static int lyrics_backdrop_active_generation = -1;
-static int current_lyrics_backdrop_for_index = -1;
-static int current_lyrics_backdrop_generation = -1;
-/* Blur the square cover to the display's fullscreen backdrop via the shared
- * frosted glass pipeline. Pure pixel math: safe on the backdrop worker thread. */
-static uint8_t * compute_lyrics_backdrop_bytes(const uint8_t * cover_bytes, int edge) {
-    return frosted_glass_blur_rgb565((const uint16_t *) cover_bytes,
-                                     edge, edge,
-                                     LYRICS_BACKDROP_WIDTH, LYRICS_BACKDROP_HEIGHT,
-                                     LYRICS_BACKDROP_BLUR_RADIUS, LYRICS_BACKDROP_BLUR_PASSES,
-                                     LYRICS_BACKDROP_DARKEN_NUM, LYRICS_BACKDROP_DARKEN_DEN,
-                                     false);
-}
-static void * lyrics_backdrop_thread_func(void * arg) {
-    lyrics_backdrop_request_t * req = (lyrics_backdrop_request_t *) arg;
-    uint64_t t0 = db_log_now_ms();
-    lyrics_backdrop_result_bytes = compute_lyrics_backdrop_bytes(req->cover_copy, req->cover_edge);
-    DB_LOG("LYRICS", "backdrop_compute_ms=%llu", (unsigned long long) (db_log_now_ms() - t0));
-    lyrics_backdrop_result_for_index = req->for_index;
-    lyrics_backdrop_result_generation = req->lyrics_generation;
-    free(req->cover_copy);
-    free(req);
-    atomic_store_explicit(&lyrics_backdrop_done_flag, true, memory_order_release); /* written last, same contract as every other _done_flag in this file */
-    return NULL;
-}
-/* Set by launch_lyrics_backdrop_decode() when a request arrives while a
- * generation is already running for a since-superseded track.
- * poll_lyrics_backdrop() checks this once the in-flight job lands and
- * immediately kicks off a fresh generation for the current track. */
-static bool lyrics_backdrop_regenerate_pending = false;
-/* No queuing beyond the single pending flag above (never more than one
- * generation queued behind the active one) -- unlike cover art's own
- * cover_decode_pending, a slightly-stale intermediate backdrop for a
- * moment isn't a visible correctness bug, and this is called far less
- * often (screen-open/track-change-while-open, not every track change).
- * Also skips if gui_player's decoded cover isn't ready yet (rare: tapped
- * during the brief cover-decode window). poll_cover_decode() notifies this
- * module once it becomes available, so that attempt is retried without
- * blocking the tap. */
-static void launch_lyrics_backdrop_decode(void) {
-    /* The player-hosted view reuses its existing background. Only generate
-     * the legacy backdrop when that standalone screen is actually visible. */
-    if (lyrics_embedded || lv_screen_active() != lyrics_screen) return;
-    if (current_lyrics_doc_generation != lyrics_load_generation ||
-        current_lyrics_doc_for_index != gui_player_get_playlist_index() ||
-        (!current_lyrics_doc_valid && !current_lyrics_plain_mode)) return;
-    if (current_lyrics_backdrop_for_index == gui_player_get_playlist_index() &&
-        current_lyrics_backdrop_generation == lyrics_load_generation) return;
-    if (lyrics_backdrop_active) {
-        if (lyrics_backdrop_active_for_index == gui_player_get_playlist_index() &&
-            lyrics_backdrop_active_generation == lyrics_load_generation) return;
-        lyrics_backdrop_regenerate_pending = true;
-        return;
-    }
-    lyrics_backdrop_request_t * req = malloc(sizeof(*req));
-    if (!req) return;
-    req->for_index = gui_player_get_playlist_index();
-    req->cover_copy = gui_player_copy_cover_rgb565(req->for_index, &req->cover_edge);
-    if (!req->cover_copy) { free(req); return; }
-    req->lyrics_generation = lyrics_load_generation;
-
-    atomic_store_explicit(&lyrics_backdrop_done_flag, false, memory_order_relaxed);
-    lyrics_backdrop_active = true;
-    lyrics_backdrop_discard_active = false;
-    lyrics_backdrop_active_for_index = req->for_index;
-    lyrics_backdrop_active_generation = req->lyrics_generation;
-    if (pthread_create(&lyrics_backdrop_thread, NULL, lyrics_backdrop_thread_func, req) != 0) {
-        free(req->cover_copy);
-        free(req);
-        lyrics_backdrop_active = false;
-    }
-}
-/* Applies a finished backdrop generation to lyrics_backdrop_img -- called
- * from lyrics_timer_cb() (only ticking while the lyrics screen is open)
- * rather than update_timer_cb(), so it resolves within one 150 ms tick of
- * becoming ready instead of waiting up to 500 ms. Sets up lv_image_dsc_t
- * with LV_IMAGE_HEADER_MAGIC and RGB565 format for LVGL's bin decoder. */
-static void poll_lyrics_backdrop(void) {
-    if (!lyrics_backdrop_active || !atomic_load_explicit(&lyrics_backdrop_done_flag, memory_order_acquire)) return;
-    lyrics_backdrop_active = false;
-    pthread_join(lyrics_backdrop_thread, NULL);
-
-    bool result_current = !lyrics_embedded && !lyrics_backdrop_discard_active &&
-                          lyrics_backdrop_result_for_index == gui_player_get_playlist_index() &&
-                          lyrics_backdrop_result_generation == lyrics_load_generation;
-    if (lyrics_backdrop_result_bytes && result_current) { /* NULL = allocation failure -- keep whatever backdrop (or plain black) is already showing */
-        free(current_lyrics_backdrop_bytes);
-        current_lyrics_backdrop_bytes = lyrics_backdrop_result_bytes;
-        lyrics_backdrop_result_bytes = NULL;
-        current_lyrics_backdrop_for_index = lyrics_backdrop_result_for_index;
-        current_lyrics_backdrop_generation = lyrics_backdrop_result_generation;
-
-        rgb565_image_descriptor_init(&current_lyrics_backdrop_dsc, current_lyrics_backdrop_bytes,
-                                     LYRICS_BACKDROP_WIDTH, LYRICS_BACKDROP_HEIGHT);
-        lv_image_set_src(lyrics_backdrop_img, &current_lyrics_backdrop_dsc);
-        if (lv_screen_active() == lyrics_screen)
-            lv_obj_remove_flag(lyrics_backdrop_img, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        free(lyrics_backdrop_result_bytes);
-        lyrics_backdrop_result_bytes = NULL;
-    }
-
-    /* Checked regardless of the success/failure branch above -- see this
-     * flag's own doc comment; a request that arrived while the job that
-     * just landed was still running must not be lost either way. */
-    if (lyrics_backdrop_regenerate_pending) {
-        lyrics_backdrop_regenerate_pending = false;
-        launch_lyrics_backdrop_decode();
-    }
-}
-static void open_lyrics_screen(void); /* defined alongside build_lyrics_screen() below */
 static lv_obj_t * lyrics_rows[LYRICS_POOL_SIZE];
 /* Prefix positions for the current document: offsets[i] is row i's Y and
  * offsets[count] is the bottom after its final gap. Long lines can wrap to
@@ -543,7 +390,7 @@ static void lyrics_build_line_offsets(int32_t row_width) {
                         &app_font_lyrics, row_width, LYRICS_ROW_GAP, LYRICS_TOP_PAD);
 }
 /* Line width for a pane `pane_width` wide: the same side margins as the
- * fullscreen list, kept sane for a very narrow pane. */
+ * default pane, kept sane for a very narrow one. */
 static int32_t lyrics_row_width_for(int32_t pane_width) {
     int32_t width = pane_width - LYRICS_ROW_MARGINS;
     if (width < LYRICS_ROW_MIN_WIDTH) width = LYRICS_ROW_MIN_WIDTH;
@@ -568,8 +415,8 @@ static void lyrics_ensure_layout_width(bool force_layout_rebuild, int32_t row_wi
      * embedding reparents/resets the row pool without changing measured
      * geometry. Font changes explicitly force a rebuild even though the
      * document identity stays the same. The row width is part of the key:
-     * wrapping depends on it, and the fullscreen list, the default embedded
-     * pane and a layout's own area can differ. */
+     * wrapping depends on it, and the default pane and a layout's own area
+     * can differ. */
     if (force_layout_rebuild || !lyrics_layout_valid || lyrics_layout.row_width != row_width ||
         current_lyrics_doc_for_index != lyrics_layout_for_index ||
         current_lyrics_doc_generation != lyrics_layout_generation) {
@@ -579,15 +426,6 @@ static void lyrics_ensure_layout_width(bool force_layout_rebuild, int32_t row_wi
         lyrics_layout_generation = current_lyrics_doc_generation;
         lyrics_layout_valid = true;
         DB_LOG("LYRICS", "layout_build_ms=%llu lines=%d", (unsigned long long) (db_log_now_ms() - t0), count);
-    } else if (lyrics_layout.top_pad != LYRICS_TOP_PAD) {
-        /* The embedded and fullscreen lists use different top anchors.
-         * Translate the cached prefix offsets instead of remeasuring each
-         * line; the per-line heights and wrap measurements are unchanged. */
-        int32_t delta = LYRICS_TOP_PAD - lyrics_layout.top_pad;
-        if (lyrics_layout.offsets) {
-            for (int i = 0; i <= lyrics_layout.count; i++) lyrics_layout.offsets[i] += delta;
-        }
-        lyrics_layout.top_pad = LYRICS_TOP_PAD;
     }
 }
 static void lyrics_ensure_layout(bool force_layout_rebuild) {
@@ -729,52 +567,6 @@ static void lyrics_list_click_cb(lv_event_t * e) {
     void (*on_empty_tap)(void) = lyrics_embedded && lyrics_area_mode ? lyrics_look.on_empty_tap : NULL;
     if (on_empty_tap) on_empty_tap();
 }
-/* Shared exit cleanup (manual close and auto-close on track change): cancels follow-scroll animation,
- * pauses lyrics_timer, and hides the backdrop image before nav_pop(). */
-void gui_lyrics_prepare_exit(void) {
-    lyrics_cancel_follow_scroll();
-    lv_timer_pause(lyrics_timer);
-    lv_obj_add_flag(lyrics_backdrop_img, LV_OBJ_FLAG_HIDDEN);
-}
-
-/* Frees the cached full-screen backdrop (about 0.75 MiB) before an external
- * session. open_lyrics_screen() decodes it again, since the cached index and
- * generation no longer match. Skipped while the lyrics screen is on the nav
- * stack or a decode is in flight. */
-void gui_lyrics_release_memory_for_external_session(void) {
-    if (!current_lyrics_backdrop_bytes || lyrics_backdrop_active || gui_navigation_contains(lyrics_screen)) return;
-    lv_image_set_src(lyrics_backdrop_img, NULL);
-    lv_obj_add_flag(lyrics_backdrop_img, LV_OBJ_FLAG_HIDDEN);
-    lv_image_cache_drop(&current_lyrics_backdrop_dsc);
-    free(current_lyrics_backdrop_bytes);
-    current_lyrics_backdrop_bytes = NULL;
-    memset(&current_lyrics_backdrop_dsc, 0, sizeof(current_lyrics_backdrop_dsc));
-    current_lyrics_backdrop_for_index = -1;
-    current_lyrics_backdrop_generation = -1;
-}
-
-static void close_lyrics_screen(void) {
-    gui_lyrics_prepare_exit();
-    nav_pop();
-}
-
-/* The auto-close-on-track-change-with-no-lyrics path (lyrics_timer_cb())
- * still calls close_lyrics_screen() directly. A user's own right-swipe now
- * goes through gui_shell_gestures.c's live back-swipe instead (reveal-style, exiting
- * to Player) once that candidate claims the press -- see gui_shell_back_
- * swipe_owns_press()'s own comment for why standing down here, not just
- * wait_release() at gesture-recognition time, is what actually prevents
- * double-handling on real hardware. */
-static void lyrics_gesture_event_cb(lv_event_t * e) {
-    if (lyrics_embedded) return;
-    if (lv_event_get_code(e) != LV_EVENT_GESTURE) return;
-    lv_indev_t * indev = lv_indev_active();
-    if (!indev || lv_indev_get_gesture_dir(indev) != LV_DIR_RIGHT) return;
-    if (gui_shell_back_swipe_owns_press()) return;
-
-    lv_indev_wait_release(indev); /* same reasoning as screen_gesture_event_cb's own comment -- avoid a phantom tap landing on the player screen under the still-down finger */
-    close_lyrics_screen();
-}
 /* Records a manual scroll only when driven by an actual finger-press (same
  * lv_indev_get_state()==LV_INDEV_STATE_PRESSED precedent used elsewhere in
  * this file), not the programmatic lv_obj_scroll_to_y() call lyrics_timer_
@@ -792,9 +584,6 @@ static void lyrics_scroll_event_cb(lv_event_t * e) {
     lyrics_update_window(lyrics_current_active_index());
 }
 static void lyrics_timer_update(bool animate_scroll) {
-    launch_lyrics_backdrop_decode();
-    poll_lyrics_backdrop();
-
     if (current_lyrics_doc_for_index != lyrics_pool_synced_for_index ||
         current_lyrics_doc_generation != lyrics_pool_synced_generation) {
         /* gui_lyrics_load_track() updates current_lyrics_doc_for_index and clears valid/plain flags immediately before the
@@ -802,17 +591,7 @@ static void lyrics_timer_update(bool animate_scroll) {
          * whether the new track has lyrics, otherwise a valid track would be treated as empty and never retried. */
         if (current_lyrics_doc_generation != lyrics_load_generation) return;
 
-        if (!lyrics_embedded && !current_lyrics_doc_valid && !current_lyrics_plain_mode) {
-            /* Auto-close when the track changes while open and the new track has no lyrics (initial open pre-syncs the index so it keeps the placeholder).
-             * Defer while a navigation transition or live back-swipe is active: calling nav_pop() mid-swipe would corrupt the nav stack
-             * or load a screen under the dragged overlay. Returning early leaves the mismatch intact to retry on the next tick. */
-            if (gui_navigation_transition_in_progress()) return;
-            close_lyrics_screen();
-            return;
-        }
-
         lyrics_reset_pool(false); /* index/generation already known to differ -- rebuild happens via that check */
-        launch_lyrics_backdrop_decode(); /* track changed while this screen is open -- refresh the backdrop too */
     }
 
     /* current_lyrics_plain_mode -- see its own doc comment: a static text
@@ -856,21 +635,6 @@ static void lyrics_timer_cb(lv_timer_t * timer) {
     (void) timer;
     lyrics_timer_update(true);
 }
-static void open_lyrics_screen(void) {
-    gui_lyrics_hide_embedded();
-    lv_obj_remove_flag(lyrics_list, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(lyrics_backdrop_img, LV_OBJ_FLAG_HIDDEN);
-    launch_lyrics_backdrop_decode();
-    if (current_lyrics_backdrop_bytes &&
-        current_lyrics_backdrop_for_index == gui_player_get_playlist_index() &&
-        current_lyrics_backdrop_generation == lyrics_load_generation)
-        lv_obj_remove_flag(lyrics_backdrop_img, LV_OBJ_FLAG_HIDDEN);
-    lyrics_reset_pool(false);
-    lv_timer_resume(lyrics_timer);
-    nav_push(lyrics_screen);
-    lyrics_timer_cb(NULL); /* one immediate tick so the view isn't blank for up to LYRICS_TIMER_PERIOD_MS after opening */
-}
-
 /* Row width, position and text alignment follow the pane they sit in. */
 static void lyrics_apply_row_geometry(int32_t pane_width, int32_t row_width, lv_text_align_t align) {
     int32_t x = (pane_width - row_width) / 2;
@@ -905,9 +669,6 @@ static void lyrics_apply_embedded_geometry(lv_obj_t * parent, int32_t x, int32_t
         /* Empty and plain lyrics need the same contrast as synchronized lines. */
         lv_obj_set_style_text_color(lyrics_empty_label, lyrics_look.has_normal ? lyrics_look.normal : lv_color_hex(GUI_BREEZE_MUTED_ON_DARK), 0);
         lv_obj_set_style_text_color(lyrics_plain_label, lyrics_look.has_normal ? lyrics_look.normal : lv_color_hex(GUI_BREEZE_TEXT_ON_DARK), 0);
-        lyrics_backdrop_discard_active = lyrics_backdrop_active;
-        lyrics_backdrop_regenerate_pending = false;
-        lv_obj_add_flag(lyrics_backdrop_img, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_parent(lyrics_list, parent);
         lv_obj_set_parent(lyrics_empty_label, parent);
     }
@@ -941,7 +702,7 @@ static bool lyrics_embedded_preparation_matches(lv_obj_t * parent, int32_t w,
 
 static void lyrics_prepare_embedded_hidden(lv_obj_t * parent, int32_t x, int32_t y,
                                            int32_t w, int32_t h, bool area_mode) {
-    if (!parent || !lyrics_screen || h <= 0 || w <= 0) return;
+    if (!parent || !lyrics_holder || h <= 0 || w <= 0) return;
     lyrics_embedded_prepared_hidden = true;
     lyrics_prepared_parent = parent;
     lyrics_prepared_width = w;
@@ -959,7 +720,7 @@ static void lyrics_prepare_embedded_hidden(lv_obj_t * parent, int32_t x, int32_t
 
 static void lyrics_show_embedded(lv_obj_t * parent, int32_t x, int32_t y,
                                  int32_t w, int32_t h, bool area_mode) {
-    if (!parent || !lyrics_screen || h <= 0 || w <= 0) return;
+    if (!parent || !lyrics_holder || h <= 0 || w <= 0) return;
     bool prepared = lyrics_embedded_preparation_matches(parent, w, area_mode);
     if (!prepared) {
         /* Direct/non-animated callers use the same no-scroll preparation
@@ -1015,49 +776,18 @@ void gui_lyrics_hide_embedded(void) {
     lv_timer_pause(lyrics_timer);
     lv_obj_add_flag(lyrics_list, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(lyrics_empty_label, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_parent(lyrics_list, lyrics_screen);
-    lv_obj_set_parent(lyrics_empty_label, lyrics_screen);
-    lv_obj_set_size(lyrics_list, LYRICS_BACKDROP_WIDTH, LYRICS_BACKDROP_HEIGHT);
-    lv_obj_align(lyrics_list, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_set_parent(lyrics_list, lyrics_holder);
+    lv_obj_set_parent(lyrics_empty_label, lyrics_holder);
     lv_obj_set_width(lyrics_empty_label, lv_pct(90));
     lv_obj_set_height(lyrics_empty_label, LV_SIZE_CONTENT);
     lv_label_set_long_mode(lyrics_empty_label, LV_LABEL_LONG_WRAP);
-    lv_obj_center(lyrics_empty_label);
     lyrics_embedded = false;
     lyrics_area_mode = false;
-    lv_obj_set_style_text_color(lyrics_empty_label, lv_color_hex(GUI_BREEZE_MUTED_ON_DARK), 0);
-    lv_obj_set_style_text_color(lyrics_plain_label, lv_color_hex(GUI_BREEZE_TEXT_ON_DARK), 0);
     if (lyrics_active_marker) lv_obj_add_flag(lyrics_active_marker, LV_OBJ_FLAG_HIDDEN);
     lyrics_embedded_row_width = LYRICS_ROW_WIDTH;
-    lyrics_apply_row_geometry(LYRICS_BACKDROP_WIDTH, LYRICS_ROW_WIDTH, LV_TEXT_ALIGN_CENTER);
-    /* Fullscreen open restores visibility and reconciles the row pool. The
-     * measured line geometry is independent of this list's parent/anchor. */
 }
-static lv_obj_t * build_lyrics_screen(void) {
-    lv_obj_t * scr = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(scr, lv_color_make(0, 0, 0), 0);
-    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    lyrics_backdrop_img = lv_image_create(scr);
-    lv_obj_set_size(lyrics_backdrop_img, LYRICS_BACKDROP_WIDTH, LYRICS_BACKDROP_HEIGHT);
-    lv_obj_align(lyrics_backdrop_img, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_obj_add_flag(lyrics_backdrop_img, LV_OBJ_FLAG_HIDDEN); /* shown by poll_lyrics_backdrop() once a real backdrop exists */
-    lv_obj_remove_flag(lyrics_backdrop_img, LV_OBJ_FLAG_CLICKABLE);
-
-    /* Kept as a transparent stacking/click-through layer for layout
-     * compatibility. Darkness is baked into the backdrop before its final
-     * dithered RGB565 conversion; alpha-blending black here would quantize
-     * it a second time and recreate visible color bands. */
-    lv_obj_t * dark_overlay = lv_obj_create(scr);
-    lv_obj_set_size(dark_overlay, LYRICS_BACKDROP_WIDTH, LYRICS_BACKDROP_HEIGHT);
-    lv_obj_align(dark_overlay, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_obj_set_style_bg_color(dark_overlay, lv_color_make(0, 0, 0), 0);
-    lv_obj_set_style_bg_opa(dark_overlay, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(dark_overlay, 0, 0);
-    lv_obj_set_style_radius(dark_overlay, 0, 0);
-    lv_obj_remove_flag(dark_overlay, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(dark_overlay, LV_OBJ_FLAG_CLICKABLE);
-
+static void build_lyrics_empty_label(lv_obj_t * scr) {
     lyrics_empty_label = lv_label_create(scr);
     lyrics_update_empty_text();
     lv_obj_set_style_text_font(lyrics_empty_label, &app_font_22, 0);
@@ -1074,22 +804,9 @@ static lv_obj_t * build_lyrics_screen(void) {
     lv_obj_center(lyrics_empty_label);
     lv_obj_add_flag(lyrics_empty_label, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(lyrics_empty_label, LV_OBJ_FLAG_CLICKABLE);
+}
 
-    /* The scrollable content object itself -- transparent so the backdrop/
-     * overlay behind it show through. The pooled row labels below each get
-     * their own LV_EVENT_CLICKED handler (lyrics_row_click_cb -- tap a
-     * line to seek to it); this object only listens for LV_EVENT_SCROLL,
-     * to track manual-scroll-vs-auto-follow. */
-    lyrics_list = lv_obj_create(scr);
-    lv_obj_set_size(lyrics_list, LYRICS_BACKDROP_WIDTH, LYRICS_BACKDROP_HEIGHT);
-    lv_obj_align(lyrics_list, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_obj_set_style_bg_opa(lyrics_list, 0, 0);
-    lv_obj_set_style_border_width(lyrics_list, 0, 0);
-    lv_obj_set_style_radius(lyrics_list, 0, 0);
-    lv_obj_set_style_pad_all(lyrics_list, 0, 0);
-    lv_obj_set_scroll_dir(lyrics_list, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(lyrics_list, LV_SCROLLBAR_MODE_OFF);
-
+static void build_lyrics_rows(void) {
     for (int slot = 0; slot < LYRICS_POOL_SIZE; slot++) {
         lv_obj_t * row = lv_label_create(lyrics_list);
         lv_obj_set_width(row, LYRICS_ROW_WIDTH);
@@ -1104,13 +821,9 @@ static lv_obj_t * build_lyrics_screen(void) {
         lv_obj_add_event_cb(row, lyrics_row_click_cb, LV_EVENT_CLICKED, (void *) (intptr_t) slot);
         lyrics_rows[slot] = row;
     }
+}
 
-    lyrics_active_marker = lv_obj_create(lyrics_list);
-    lv_obj_remove_style_all(lyrics_active_marker);
-    lv_obj_set_style_bg_opa(lyrics_active_marker, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(lyrics_active_marker, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(lyrics_active_marker, LV_OBJ_FLAG_HIDDEN);
-
+static void build_lyrics_plain_label(void) {
     /* current_lyrics_plain_mode's own display -- a single wrapped label
      * showing the whole embedded-tag text as a static block (no per-line
      * highlight, no auto-follow-with-playback), for the common case where
@@ -1128,6 +841,29 @@ static lv_obj_t * build_lyrics_screen(void) {
     lv_obj_remove_flag(lyrics_plain_label, LV_OBJ_FLAG_CLICKABLE); /* static text -- no tap-to-seek, there's no timing to seek to */
     lv_obj_set_pos(lyrics_plain_label, BOARD_SCALE_PX(20), LYRICS_TOP_PAD);
     lv_obj_add_flag(lyrics_plain_label, LV_OBJ_FLAG_HIDDEN); /* shown by lyrics_reset_pool() when current_lyrics_plain_mode */
+}
+
+static void build_lyrics_list(lv_obj_t * scr) {
+    /* Transparent, over whatever the player shows. Each row label handles its
+     * own taps; this object listens for LV_EVENT_SCROLL, to tell a manual
+     * scroll from auto-follow. */
+    lyrics_list = lv_obj_create(scr);
+    lv_obj_set_style_bg_opa(lyrics_list, 0, 0);
+    lv_obj_set_style_border_width(lyrics_list, 0, 0);
+    lv_obj_set_style_radius(lyrics_list, 0, 0);
+    lv_obj_set_style_pad_all(lyrics_list, 0, 0);
+    lv_obj_set_scroll_dir(lyrics_list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(lyrics_list, LV_SCROLLBAR_MODE_OFF);
+
+    build_lyrics_rows();
+
+    lyrics_active_marker = lv_obj_create(lyrics_list);
+    lv_obj_remove_style_all(lyrics_active_marker);
+    lv_obj_set_style_bg_opa(lyrics_active_marker, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(lyrics_active_marker, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(lyrics_active_marker, LV_OBJ_FLAG_HIDDEN);
+
+    build_lyrics_plain_label();
 
     /* 1x1 invisible spacer at the bottom of the FULL virtual list -- not
      * hidden (a hidden object doesn't count toward scrollable content
@@ -1140,30 +876,22 @@ static lv_obj_t * build_lyrics_screen(void) {
     lv_obj_remove_flag(lyrics_spacer, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(lyrics_spacer, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_pos(lyrics_spacer, 0, 0);
+}
 
+static lv_obj_t * build_lyrics_pane(void) {
+    lv_obj_t * scr = lv_obj_create(NULL);
+    build_lyrics_empty_label(scr);
+    build_lyrics_list(scr);
     lv_obj_add_event_cb(lyrics_list, lyrics_scroll_event_cb, LV_EVENT_SCROLL, NULL);
     lv_obj_add_event_cb(lyrics_list, lyrics_scroll_lifecycle_event_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(lyrics_list, lyrics_scroll_lifecycle_event_cb, LV_EVENT_DELETE, NULL);
     lv_obj_add_event_cb(lyrics_list, lyrics_list_click_cb, LV_EVENT_CLICKED, NULL);
 
-    /* Right-swipe-to-exit -- see lyrics_gesture_event_cb()'s own doc
-     * comment for why this is a dedicated handler rather than finalize_
-     * screen_navigation()'s shared one. Attached to scr (not lyrics_list)
-     * and bubbled up the same way finalize_screen_navigation() does for
-     * every other screen, via enable_gesture_bubble_recursive() -- a drag
-     * starting on lyrics_list (or one of its pooled row labels) still needs
-     * to reach this handler once LVGL judges it a horizontal gesture rather
-     * than a vertical scroll. */
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+    /* A sideways drag that starts on the list still reaches the player. */
     enable_gesture_bubble_recursive(scr);
-    lv_obj_add_event_cb(scr, lyrics_gesture_event_cb, LV_EVENT_GESTURE, NULL);
 
-    /* Created paused -- only ticks while this screen is actually open
-     * (resumed by open_lyrics_screen(), paused by lyrics_gesture_event_cb()),
-     * so it costs nothing the rest of the time. Not the existing 500 ms
-     * update_timer_cb: that one must keep running at its own cadence
-     * regardless of whether this screen is open, and 150 ms is needed here
-     * for a scroll/highlight cadence that actually looks smooth. */
+    /* Runs only while the pane is shown. 150 ms, not the 500 ms player timer:
+     * scrolling and highlighting need the shorter step to look smooth. */
     lyrics_timer = lv_timer_create(lyrics_timer_cb, LYRICS_TIMER_PERIOD_MS, NULL);
     lv_timer_pause(lyrics_timer);
 
@@ -1238,7 +966,7 @@ void lyrics_font_size_settings_row_cb(lv_event_t * e) {
 }
 
 void gui_lyrics_init(void) {
-    lyrics_screen = build_lyrics_screen();
+    lyrics_holder = build_lyrics_pane();
     lyrics_font_size_screen = build_lyrics_font_size_screen();
 }
 
@@ -1252,14 +980,10 @@ void gui_lyrics_teardown(void) {
      * leaked-old-timer hazard as gui_player_teardown()'s volume_popup_hide_
      * timer, see its own comment. */
     if (lyrics_timer) { lv_timer_del(lyrics_timer); lyrics_timer = NULL; }
-    if (lyrics_screen) { lv_obj_delete(lyrics_screen); lyrics_screen = NULL; }
+    ui_delete(&lyrics_holder);
     lyrics_empty_label = NULL;
     lyrics_active_marker = NULL;
-    if (lyrics_font_size_screen) { lv_obj_delete(lyrics_font_size_screen); lyrics_font_size_screen = NULL; }
-}
-
-lv_obj_t * gui_lyrics_get_screen(void) {
-    return lyrics_screen;
+    ui_delete(&lyrics_font_size_screen);
 }
 
 bool gui_lyrics_is_scrolling(void) {
@@ -1269,10 +993,9 @@ bool gui_lyrics_is_scrolling(void) {
 }
 
 bool gui_lyrics_is_visible(void) {
-    /* Teardown deletes the owned screen before the child globals are reset;
-     * do not inspect those possibly stale child pointers in that interval. */
-    if (!lyrics_screen) return false;
-    if (!lyrics_embedded) return lv_screen_active() == lyrics_screen;
+    /* Teardown deletes the holder before the child globals are reset; do not
+     * inspect those possibly stale child pointers in that interval. */
+    if (!lyrics_holder || !lyrics_embedded) return false;
 
     /* An embedded pane can be prepared while its player/layout is hidden.
      * Require both the active screen and LVGL's effective visibility, which
@@ -1301,19 +1024,6 @@ void gui_lyrics_poll_load(void) {
         lyrics_remote_state == REMOTE_LYRICS_LOADING_HIDDEN)
         lyrics_remote_state = visible ? REMOTE_LYRICS_LOADING_VISIBLE : REMOTE_LYRICS_LOADING_HIDDEN;
     lyrics_update_empty_text();
-}
-
-void gui_lyrics_poll_backdrop(void) {
-    if (gui_player_lyrics_animation_in_progress()) return;
-    poll_lyrics_backdrop();
-}
-
-void gui_lyrics_on_cover_changed(int current_playlist_index) {
-    if (current_lyrics_doc_generation == lyrics_load_generation &&
-        current_lyrics_doc_for_index == current_playlist_index &&
-        (current_lyrics_doc_valid || current_lyrics_plain_mode)) {
-        launch_lyrics_backdrop_decode();
-    }
 }
 
 void gui_lyrics_load_track(int index, const char * path) {
@@ -1351,12 +1061,8 @@ void gui_lyrics_load_subsonic(int index, const subsonic_server_t * server,
     lyrics_remote_state = REMOTE_LYRICS_WAITING;
 }
 
-void gui_lyrics_open_screen(void) {
-    open_lyrics_screen();
-}
-
 bool gui_lyrics_has_background_work(void) {
-    return lyrics_load_active || lyrics_backdrop_active;
+    return lyrics_load_active;
 }
 
 void gui_lyrics_cancel_background_work(void) {
@@ -1373,23 +1079,16 @@ void gui_lyrics_cancel_background_work(void) {
         lyrics_load_result_plain_text = NULL;
         lyrics_load_result_ok = false;
     }
-    if (lyrics_backdrop_active) {
-        pthread_join(lyrics_backdrop_thread, NULL);
-        lyrics_backdrop_active = false;
-    }
 }
 
 void gui_lyrics_refresh_layout(void) {
-    if (!lyrics_screen) return;
+    if (!lyrics_holder) return;
     /* Called after something that changes lv_text_get_size()'s own results
      * for the SAME document (lyrics text size, custom font) -- the document
      * identity (index/generation) is unchanged, so lyrics_reset_pool()'s own
      * skip-if-unsynced check would otherwise wrongly keep the layout table
      * measured against the old font. Force it. */
     lyrics_reset_pool(true);
-    if (!lv_obj_has_flag(lyrics_screen, LV_OBJ_FLAG_HIDDEN)) {
-        lv_obj_invalidate(lyrics_screen);
-    }
 }
 
 void gui_lyrics_prepare_layout(void) {

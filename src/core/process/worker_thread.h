@@ -8,6 +8,8 @@
 #include <sys/resource.h>
 #include <time.h>
 
+#include "../time/monotonic.h"
+
 /* Background worker helpers: a lowered scheduling priority and a small explicit
  * stack, so list and page workers never compete with presentation or audio. */
 
@@ -62,9 +64,7 @@ static inline int worker_thread_create(pthread_t * thread, size_t stack_bytes, v
 /* One shared deadline for final shutdown: every worker wait takes what is left
  * of it, so a stuck card costs the total once, not once per worker. */
 static inline int64_t worker_deadline_in_ms(int ms) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000 + ms;
+    return (int64_t) monotonic_ms() + ms;
 }
 
 static inline int worker_ms_left(int64_t deadline_ms) {

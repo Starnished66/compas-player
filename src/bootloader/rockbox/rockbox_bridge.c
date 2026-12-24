@@ -1,6 +1,8 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "rockbox_bridge.h"
+#include "../../core/math/byte_order.h"
+#include "../../core/process/environ.h"
 
 #include "../../core/system/runtime/board_config.h"
 #include "../app/compas_loader.h"
@@ -19,8 +21,6 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <unistd.h>
-
-extern char ** environ;
 
 #define ROCKBOX_MAX_BYTES (32u * 1024u * 1024u)
 #define ROCKBOX_INFO_MAX 4096
@@ -51,14 +51,6 @@ extern char ** environ;
 #endif
 
 #if RB_SUPPORTED
-static uint16_t u16le(const unsigned char *p) {
-    return (uint16_t)p[0] | (uint16_t)((uint16_t)p[1] << 8);
-}
-
-static uint32_t u32le(const unsigned char *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
 
 static bool same_source_snapshot(const struct stat *a, const struct stat *b) {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_mode == b->st_mode &&
@@ -76,9 +68,9 @@ static bool rockbox_elf_fd_valid(int fd, off_t size) {
     unsigned char h[EHDR];
     if (size < EHDR || pread(fd, h, sizeof(h), 0) != (ssize_t)sizeof(h)) return false;
     if (memcmp(h, "\177ELF", 4) || h[4] != 1 || h[5] != 1 || h[6] != 1) return false;
-    uint16_t type = u16le(h + 16);
-    if ((type != 2 && type != 3) || u16le(h + 18) != 8 || u32le(h + 20) != 1) return false;
-    uint32_t flags = u32le(h + 36);
+    uint16_t type = load_le16(h + 16);
+    if ((type != 2 && type != 3) || load_le16(h + 18) != 8 || load_le32(h + 20) != 1) return false;
+    uint32_t flags = load_le32(h + 36);
     uint32_t abi = flags & 0x0000F000u;
     uint32_t arch = flags & 0xF0000000u;
     /* HiBy's kernel runs O32 MIPS1/2/32/32r2 code. ELFCLASS32 alone also
@@ -88,8 +80,8 @@ static bool rockbox_elf_fd_valid(int fd, off_t size) {
          arch != 0x50000000u && arch != 0x70000000u) ||
         (flags & 0x0F000000u) != 0)
         return false;
-    uint32_t phoff = u32le(h + 28);
-    uint16_t phentsize = u16le(h + 42), phnum = u16le(h + 44);
+    uint32_t phoff = load_le32(h + 28);
+    uint16_t phentsize = load_le16(h + 42), phnum = load_le16(h + 44);
     if (phnum == 0 || phentsize < PHDR || (uint64_t)phoff + (uint64_t)phentsize * phnum > (uint64_t)size)
         return false;
     bool load = false;
@@ -97,11 +89,11 @@ static bool rockbox_elf_fd_valid(int fd, off_t size) {
     for (uint16_t i = 0; i < phnum; i++) {
         uint64_t off = (uint64_t)phoff + (uint64_t)i * phentsize;
         if (pread(fd, p, sizeof(p), (off_t)off) != (ssize_t)sizeof(p)) return false;
-        if (u32le(p) == 1) {
+        if (load_le32(p) == 1) {
             load = true;
-            if ((uint64_t)u32le(p + 4) + u32le(p + 16) > (uint64_t)size) return false;
-        } else if (u32le(p) == 2 || u32le(p) == 3) {
-            if ((uint64_t)u32le(p + 4) + u32le(p + 16) > (uint64_t)size) return false;
+            if ((uint64_t)load_le32(p + 4) + load_le32(p + 16) > (uint64_t)size) return false;
+        } else if (load_le32(p) == 2 || load_le32(p) == 3) {
+            if ((uint64_t)load_le32(p + 4) + load_le32(p + 16) > (uint64_t)size) return false;
         }
     }
     return load;
@@ -269,6 +261,84 @@ static bool fd_crc32(int fd, off_t size, uint32_t *out_crc) {
 }
 #endif
 
+#if RB_SUPPORTED
+/* Opens the internal folder Rockbox is started from, creating it if needed. */
+static int open_stage_dir(void) {
+    int parent = open(COMPAS_RB_DATA_ROOT, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (parent < 0) return -1;
+    int stage = -1;
+    int compas = -1;
+    if (mkdirat(parent, ".compas", 0755) == 0 || errno == EEXIST)
+        compas = openat(parent, ".compas", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (compas >= 0 && (mkdirat(compas, "rockbox", 0755) == 0 || errno == EEXIST))
+        stage = openat(compas, "rockbox", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (stage >= 0 && (fsync(compas) != 0 || fsync(parent) != 0)) {
+        close(stage);
+        stage = -1;
+    }
+    if (compas >= 0) close(compas);
+    close(parent);
+    return stage;
+}
+
+static bool staged_copy_reusable(int stage, int dirfd, int srcfd, const struct stat *before, uint32_t source_crc) {
+    int existing = openat(stage, strrchr(RB_STAGE_EXEC, '/') + 1,
+                          O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (existing < 0) return false;
+    struct stat existing_st, source_after;
+    uint32_t existing_crc;
+    bool reusable = fstat(existing, &existing_st) == 0 && S_ISREG(existing_st.st_mode) &&
+                    (existing_st.st_mode & 0111) != 0 && existing_st.st_size == before->st_size &&
+                    rockbox_elf_fd_valid(existing, existing_st.st_size) &&
+                    fd_crc32(existing, existing_st.st_size, &existing_crc) && existing_crc == source_crc &&
+                    fstat(srcfd, &source_after) == 0 && same_source_snapshot(before, &source_after) &&
+                    source_path_still_current(dirfd, srcfd, before);
+    close(existing);
+    return reusable;
+}
+
+static bool copy_source(int srcfd, int tmpfd, uint64_t size, uint32_t *out_crc) {
+    unsigned char buf[32768];
+    uint32_t crc = 0xFFFFFFFFu;
+    uint64_t copied = 0;
+    while (copied < size) {
+        size_t want = sizeof(buf);
+        if (size - copied < want) want = (size_t)(size - copied);
+        ssize_t n = read(srcfd, buf, want);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        crc = crc_step(crc, buf, (size_t)n);
+        copied += (uint64_t)n;
+        size_t off = 0;
+        while (off < (size_t)n) {
+            ssize_t w = write(tmpfd, buf + off, (size_t)n - off);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) return false;
+            off += (size_t)w;
+        }
+    }
+    *out_crc = crc ^ 0xFFFFFFFFu;
+    return true;
+}
+
+static bool read_back(int tmpfd, uint32_t *out_crc, uint64_t *size) {
+    unsigned char buf[32768];
+    uint32_t crc = 0xFFFFFFFFu;
+    *size = 0;
+    if (lseek(tmpfd, 0, SEEK_SET) < 0) return false;
+    for (;;) {
+        ssize_t n = read(tmpfd, buf, sizeof(buf));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return false;
+        if (n == 0) break;
+        crc = crc_step(crc, buf, (size_t)n);
+        *size += (uint64_t)n;
+    }
+    *out_crc = crc ^ 0xFFFFFFFFu;
+    return true;
+}
+#endif
+
 const char *compas_rockbox_stage(void) {
 #if RB_SUPPORTED
     int dirfd = -1, srcfd = -1, tmpfd = -1, stage = -1, lockfd = -1;
@@ -278,31 +348,8 @@ const char *compas_rockbox_stage(void) {
     bool temp_owned = false;
     if (!open_rockbox_source(&dirfd, &srcfd, &before)) goto done;
 
-    int parent = open(COMPAS_RB_DATA_ROOT, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (parent < 0) goto done;
-    if (mkdirat(parent, ".compas", 0755) != 0 && errno != EEXIST) { close(parent); goto done; }
-    int compas = openat(parent, ".compas", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (compas < 0) { close(parent); goto done; }
-    if (mkdirat(compas, "rockbox", 0755) != 0 && errno != EEXIST) {
-        close(compas);
-        close(parent);
-        goto done;
-    }
-    stage = openat(compas, "rockbox", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (stage < 0) {
-        close(compas);
-        close(parent);
-        goto done;
-    }
-    if (fsync(compas) != 0 || fsync(parent) != 0) {
-        close(stage);
-        stage = -1;
-        close(compas);
-        close(parent);
-        goto done;
-    }
-    close(compas);
-    close(parent);
+    stage = open_stage_dir();
+    if (stage < 0) goto done;
     lockfd = openat(stage, "stage.lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     struct stat lockst;
     if (lockfd < 0 || fstat(lockfd, &lockst) != 0 || !S_ISREG(lockst.st_mode) || lockst.st_nlink != 1 ||
@@ -317,22 +364,9 @@ const char *compas_rockbox_stage(void) {
 
     /* Reuse a byte-identical, valid persistent copy to avoid writing the
      * internal flash on every boot. The source remains pinned and checked. */
-    int existing = openat(stage, strrchr(RB_STAGE_EXEC, '/') + 1,
-                          O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (existing >= 0) {
-        struct stat existing_st, source_after;
-        uint32_t existing_crc;
-        bool reusable = fstat(existing, &existing_st) == 0 && S_ISREG(existing_st.st_mode) &&
-                        (existing_st.st_mode & 0111) != 0 && existing_st.st_size == before.st_size &&
-                        rockbox_elf_fd_valid(existing, existing_st.st_size) &&
-                        fd_crc32(existing, existing_st.st_size, &existing_crc) && existing_crc == source_crc &&
-                        fstat(srcfd, &source_after) == 0 && same_source_snapshot(&before, &source_after) &&
-                        source_path_still_current(dirfd, srcfd, &before);
-        close(existing);
-        if (reusable) {
-            ok = true;
-            goto stage_done;
-        }
+    if (staged_copy_reusable(stage, dirfd, srcfd, &before, source_crc)) {
+        ok = true;
+        goto stage_done;
     }
     for (unsigned attempt = 0; attempt < 32; attempt++) {
         (void)snprintf(tmpname, sizeof(tmpname), ".rb-%ld-%u.tmp", (long)getpid(), attempt);
@@ -341,41 +375,12 @@ const char *compas_rockbox_stage(void) {
     }
     if (tmpfd < 0) goto stage_done;
     temp_owned = true;
-    unsigned char buf[32768];
-    uint32_t crc = 0xFFFFFFFFu;
-    uint64_t copied = 0;
-    while (copied < (uint64_t)before.st_size) {
-        size_t want = sizeof(buf);
-        if ((uint64_t)before.st_size - copied < want) want = (size_t)((uint64_t)before.st_size - copied);
-        ssize_t n = read(srcfd, buf, want);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) goto stage_done;
-        crc = crc_step(crc, buf, (size_t)n);
-        copied += (uint64_t)n;
-        size_t off = 0;
-        while (off < (size_t)n) {
-            ssize_t w = write(tmpfd, buf + off, (size_t)n - off);
-            if (w < 0 && errno == EINTR) continue;
-            if (w <= 0) goto stage_done;
-            off += (size_t)w;
-        }
-    }
-    uint32_t copied_crc = crc ^ 0xFFFFFFFFu;
-    uint32_t copy_crc = 0xFFFFFFFFu;
-    uint64_t checked = 0;
-    if (lseek(tmpfd, 0, SEEK_SET) < 0) goto stage_done;
-    for (;;) {
-        ssize_t n = read(tmpfd, buf, sizeof(buf));
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) goto stage_done;
-        if (n == 0) break;
-        copy_crc = crc_step(copy_crc, buf, (size_t)n);
-        checked += (uint64_t)n;
-    }
-    copy_crc ^= 0xFFFFFFFFu;
+    uint32_t copied_crc, copy_crc;
+    uint64_t checked;
+    if (!copy_source(srcfd, tmpfd, (uint64_t)before.st_size, &copied_crc) ||
+        !read_back(tmpfd, &copy_crc, &checked)) goto stage_done;
     if (fstat(srcfd, &after) != 0 || before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
-        !same_source_snapshot(&before, &after) || copied != (uint64_t)before.st_size ||
-        checked != copied || copy_crc != copied_crc || copied_crc != source_crc ||
+        !same_source_snapshot(&before, &after) || checked != (uint64_t)before.st_size || copy_crc != copied_crc || copied_crc != source_crc ||
         fstat(tmpfd, &tmpst) != 0 || tmpst.st_size != before.st_size ||
         fchmod(tmpfd, 0755) != 0 || fsync(tmpfd) != 0 ||
         !rockbox_elf_fd_valid(tmpfd, tmpst.st_size) ||

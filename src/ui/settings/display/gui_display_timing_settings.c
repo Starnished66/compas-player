@@ -187,6 +187,6 @@ void gui_display_timing_settings_build_screens(void) {
 }
 
 void gui_display_timing_settings_teardown(void) {
-    if (screen_timeout_screen) { lv_obj_delete(screen_timeout_screen); screen_timeout_screen = NULL; }
-    if (screen_dimming_screen) { lv_obj_delete(screen_dimming_screen); screen_dimming_screen = NULL; }
+    ui_delete(&screen_timeout_screen);
+    ui_delete(&screen_dimming_screen);
 }

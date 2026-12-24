@@ -11,6 +11,7 @@
 #include <lvgl/lvgl.h>
 #include "lvgl/src/misc/cache/instance/lv_image_cache.h"
 #include "lvgl/src/misc/cache/instance/lv_image_header_cache.h"
+#include "../../../core/system/runtime/crash_altstack.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -151,10 +152,6 @@ static plugin_zip_image_t plugin_zip_image;
 static bool plugin_zip_image_cancelled(void * user) {
     return atomic_load(&((plugin_zip_image_t *) user)->cancel);
 }
-
-/* Weak: tests that #include this file link without main.c, which
- * defines the real hook. */
-extern void install_thread_crash_altstack(void) __attribute__((weak));
 
 static void * plugin_zip_image_thread(void * arg) {
 #ifdef __linux__

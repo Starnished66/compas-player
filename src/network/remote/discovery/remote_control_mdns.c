@@ -1,4 +1,5 @@
 #include "remote_control_mdns.h"
+#include "../../../core/math/byte_order.h"
 
 #include <arpa/inet.h>
 #include <stdbool.h>
@@ -40,10 +41,6 @@ static uint16_t put16(uint8_t *p, uint16_t v) {
 
 static uint16_t put32(uint8_t *p, uint32_t v) {
     v = htonl(v); memcpy(p, &v, 4); return 4;
-}
-
-static uint16_t read16(const uint8_t *p) {
-    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
 
 static size_t put_name(uint8_t *out, size_t capacity, const char *name) {
@@ -193,10 +190,10 @@ static size_t make_probe(uint8_t *packet, const char *host, struct in_addr ip) {
 static bool packet_claims_host(const uint8_t *packet, size_t len, const char *host, struct in_addr ip) {
     if (len < 12) return false;
     bool response = (packet[2] & 0x80) != 0;
-    unsigned questions = read16(packet + 4);
-    unsigned answer_count = read16(packet + 6);
-    unsigned authority_count = read16(packet + 8);
-    unsigned records = answer_count + authority_count + read16(packet + 10);
+    unsigned questions = load_be16(packet + 4);
+    unsigned answer_count = load_be16(packet + 6);
+    unsigned authority_count = load_be16(packet + 8);
+    unsigned records = answer_count + authority_count + load_be16(packet + 10);
     size_t offset = 12;
     char owner[256];
     for (unsigned i = 0; i < questions; i++) {
@@ -205,9 +202,9 @@ static bool packet_claims_host(const uint8_t *packet, size_t len, const char *ho
     }
     for (unsigned i = 0; i < records; i++) {
         if (!decode_name(packet, len, &offset, owner, sizeof(owner)) || offset + 10 > len) return false;
-        uint16_t type = read16(packet + offset);
-        uint16_t rrclass = read16(packet + offset + 2);
-        uint16_t rdlength = read16(packet + offset + 8);
+        uint16_t type = load_be16(packet + offset);
+        uint16_t rrclass = load_be16(packet + offset + 2);
+        uint16_t rdlength = load_be16(packet + offset + 8);
         offset += 10;
         if (offset + rdlength > len) return false;
         const uint8_t *rdata = packet + offset;
@@ -291,14 +288,14 @@ static size_t make_legacy_answer(uint8_t *packet, size_t len, const uint8_t *que
     question_end += 4;
     size_t question_len = question_end - 12;
     if (len + question_len > 1400) return 0;
-    unsigned records = (unsigned)read16(packet + 6) + read16(packet + 8) + read16(packet + 10);
+    unsigned records = (unsigned)load_be16(packet + 6) + load_be16(packet + 8) + load_be16(packet + 10);
     size_t offset = 12;
     for (unsigned i = 0; i < records; i++) {
         if (!decode_name(packet, len, &offset, name, sizeof(name)) || offset + 10 > len) return 0;
-        put16(packet + offset + 2, (uint16_t)(read16(packet + offset + 2) & 0x7fff));
-        uint32_t ttl = ((uint32_t)read16(packet + offset + 4) << 16) | read16(packet + offset + 6);
+        put16(packet + offset + 2, (uint16_t)(load_be16(packet + offset + 2) & 0x7fff));
+        uint32_t ttl = ((uint32_t)load_be16(packet + offset + 4) << 16) | load_be16(packet + offset + 6);
         if (ttl > LEGACY_UNICAST_TTL) put32(packet + offset + 4, LEGACY_UNICAST_TTL);
-        offset += 10 + read16(packet + offset + 8);
+        offset += 10 + load_be16(packet + offset + 8);
     }
     memmove(packet + 12 + question_len, packet + 12, len - 12);
     memcpy(packet + 12, query + 12, question_len);

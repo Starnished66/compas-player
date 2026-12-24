@@ -41,8 +41,4 @@ void boot_trace_close(boot_trace_t *trace);
  * (logging defaults off). */
 bool logging_enabled_in_settings_file(void);
 
-/* Same check against an explicit path (the function above passes the real
- * settings path). Exposed so tests can use a temporary file. */
-bool logging_enabled_in_settings_path(const char *path);
-
 #endif /* COMPAS_BOOT_TRACE_H */

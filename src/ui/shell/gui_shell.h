@@ -1,4 +1,5 @@
 #pragma once
+#include "../../network/bluetooth/control/bluetooth_control.h"
 #include <lvgl/lvgl.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -57,10 +58,6 @@ typedef struct {
     lv_obj_t * title;
     lv_obj_t * play;
 } gui_shell_mini_player_widgets_t;
-/* Shared cover/title/play widget constructor used by the drawer and Home. */
-void gui_shell_build_mini_player_widgets(lv_obj_t * cover_parent, lv_obj_t * title_parent,
-                                         lv_obj_t * play_parent,
-                                         gui_shell_mini_player_widgets_t * out);
 
 void gui_shell_init(uint32_t screen_width, uint32_t screen_height);
 /* The screen-construction half of gui_shell_init(), without the Bluetooth-
@@ -182,18 +179,23 @@ bool gui_shell_has_background_work(void);
 bool gui_shell_boot_prompt_blocked(void);
 void gui_shell_cancel_background_work(void);
 
-
 lv_obj_t * gui_shell_get_status_bar_band(void);
 lv_obj_t * gui_shell_get_home_indicator_band(void);
-/* Whether the global status bar is hidden for this screen by the Player / Lyrics policy. */
+/* Whether the global status bar is hidden for this screen by the player top bar setting. */
 #if defined(BOARD_TEMPOTEC_V1)
 bool gui_shell_player_topbar_hidden(lv_obj_t * screen);
 #else
 #define gui_shell_player_topbar_hidden(screen) \
-    (current_settings.hide_player_topbar && \
-     ((screen) == gui_player_get_screen() || (screen) == gui_lyrics_get_screen()))
-
+    (current_settings.hide_player_topbar && (screen) == gui_player_get_screen())
 #endif
+
+/* True while a finger adjusts something by dragging, such as a slider, so back swipes must wait. */
+bool active_press_is_over_drag_adjust_widget(void);
+
+/* What the last Bluetooth scan found. UI thread only. */
+extern bt_device_t bt_scan_results[];
+extern int bt_scan_result_count;
+
 void gui_shell_set_status_bar_screen_context(lv_obj_t * screen);
 void gui_shell_set_home_indicator_visible(bool visible);
 
@@ -220,6 +222,5 @@ bool gui_shell_bt_dac_shutdown(bool restore_source);
 /* Turn Bluetooth DAC back on once Bluetooth has gone off and come back on. */
 void gui_shell_bt_dac_remember(bool restore);
 void gui_shell_bt_dac_finish_profiles(void);
-
 
 bool gui_shell_bt_dac_profile_failed(void);

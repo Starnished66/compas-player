@@ -1,6 +1,6 @@
 #pragma once
 /* The A-Z jump table of an in-memory list. Pure, so it tests on the host.
- * Mirrors metadata_db_get_az_table(): a letter is the first byte of the
+ * Mirrors metadata_db_get_az_table_sorted(): a letter is the first byte of the
  * name, ASCII case-folded, and '#' is anything that is not a-z. */
 
 #define LIBRARY_AZ_LETTERS 27 /* A..Z, then '#' */

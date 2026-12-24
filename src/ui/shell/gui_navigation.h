@@ -109,11 +109,7 @@ bool gui_navigation_fixed_transition_running(void);
 /* Post-release snap duration shared by the quick drawer and the swipe
  * gestures (gui_shell_gestures.c). Single definition on purpose. */
 #define QUICK_DRAWER_ANIM_MS 140
-/* General form of nav_pop() -- see begin_slide_transition_ex()'s own doc
- * comment for what forward/vertical/reveal mean. nav_pop() is a thin
- * wrapper calling this with (false, false, reveal) where reveal is true
- * unless the Player is the active screen -- the same rule as swipe-back. */
-void nav_pop_ex(bool forward, bool vertical, bool reveal);
+#define QUICK_DRAWER_TRIGGER_ZONE BOARD_SCALE_PX(140) /* a swipe down opens it only from this close to the top edge */
 /* Stack-only counterpart to nav_pop() -- decrements nav_depth (if > 1)
  * without loading any screen or touching topbar/home-indicator state. Used
  * by a caller with its own settle animation in flight (an interactive
@@ -149,7 +145,6 @@ void slide_transition_done_cb(lv_anim_t * a);
 void slide_transition_cancel(slide_transition_ctx_t ** pctx);
 void player_transition_cache_async_cb(void * unused);
 void player_transition_mark_dirty(void);
-void register_static_snapshot(int index, lv_obj_t * scr);
 void gui_navigation_invalidate_font_snapshots(void);
 void gui_navigation_invalidate_theme_snapshots(void);
 /* Swipe-up-to-Home toggled: frees/rebuilds only Home's permanent frame. */

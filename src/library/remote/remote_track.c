@@ -1,4 +1,5 @@
 #include "remote_track.h"
+#include "../../core/time/monotonic.h"
 
 #include <pthread.h>
 #include <errno.h>
@@ -64,9 +65,7 @@ static uint64_t stream_now_ms(void) {
 #ifdef REMOTE_TRACK_TESTING
     if (test_clock_set) return test_clock_ms;
 #endif
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    return monotonic_ms();
 }
 
 static uint64_t cond_clock_ms(void) {

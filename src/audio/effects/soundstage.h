@@ -29,8 +29,6 @@ void soundstage_defaults(soundstage_config_t * config);
  * changes) when any field is out of range or non-finite. */
 bool soundstage_set_config(const soundstage_config_t * config);
 void soundstage_get_config(soundstage_config_t * config);
-/* Defaults, plus a discontinuity so no history survives. */
-void soundstage_reset(void);
 void soundstage_note_pcm_discontinuity(void);
 
 /* Name, location and inclusive range of every numeric field: the one table

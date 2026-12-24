@@ -277,45 +277,34 @@ static void wifi_advanced_row_cb(lv_event_t * e) {
     nav_push(wifi_advanced_screen);
 }
 
-/* ---- Master rebuild for the Wi-Fi screen's one dynamic list: toggle row,
- * the Advanced row, and (only while enabled) manual entry, memorized
- * networks and available networks -- called after every state change
- * (toggle, scan, connect, disconnect, forget) rather than patched
- * incrementally, same full-rebuild convention as every other list in this
- * file. ---- */
-/* enabled is passed in rather than read via wifi_control_is_enabled()
- * internally so the pending/completed toggle hooks
- * (gui_network_show_wifi_toggle_pending, gui_network_wifi_toggle_completed)
- * can pass the requested target state instead of the real (not-yet-caught-up)
- * one. Every other caller passes wifi_control_is_enabled(). */
-void populate_wifi_screen(bool enabled) {
-    lv_coord_t scroll_y = wifi_list ? lv_obj_get_scroll_y(wifi_list) : 0;
-    lv_obj_clean(wifi_list);
-    wifi_settings_snapshot_enabled = enabled;
-
-    if (wifi_rescan_btn) {
-        if (enabled) lv_obj_remove_flag(wifi_rescan_btn, LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(wifi_rescan_btn, LV_OBJ_FLAG_HIDDEN);
-    }
-
-    /* quick_drawer_wifi_event_cb is the SAME real toggle-thread trigger the
-     * drawer's own wifi icon uses -- no drawer-specific logic in it, so
-     * it's reused directly here rather than duplicating the thread-kickoff
-     * boilerplate. poll_wifi_toggle() repopulates this screen once the
-     * toggle completes. */
-    add_pill_toggle_row(wifi_list, TR("Wi-Fi"), enabled, quick_drawer_wifi_event_cb);
-    if (enabled) add_pill_chevron_row(wifi_list, TR("Manual SSID entry"), wifi_manual_entry_row_cb);
-    /* Stays reachable while Wi-Fi is off: Restore at Startup lives there. */
-    add_pill_chevron_row(wifi_list, TR("Advanced"), wifi_advanced_row_cb);
-
-    if (!enabled) goto restore_scroll;
-
-    wifi_settings_snapshot_start();
-
+/* A network's name over its status, with an optional signal icon. index goes to click_cb. */
+static void add_network_row(const char * icon_src, const char * ssid, const char * status_text, bool is_connected,
+                            int32_t left, int32_t width, lv_event_cb_t click_cb, int index) {
     const lv_font_t * body_font = gui_theme_font(GUI_FONT_ROLE_BODY);
     const lv_font_t * subtext_font = gui_theme_font(GUI_FONT_ROLE_SUBTEXT);
     const lv_font_t * text_fonts[] = {body_font, subtext_font};
+    lv_obj_t * row = network_row_create(wifi_list, network_row_text_height(ui_list_row_height(), text_fonts, 2),
+                                        click_cb, (void *) (intptr_t) index);
+    if (icon_src) {
+        lv_obj_t * icon = lv_image_create(row);
+        lv_image_set_src(icon, icon_src);
+        lv_obj_align(icon, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(20), 0);
+    }
 
+    lv_obj_t * label = lv_label_create(row);
+    lv_label_set_text(label, ssid);
+    lv_obj_add_style(label, &style_theme_text_primary, 0);
+    configure_network_row_line(label, width, body_font);
+
+    lv_obj_t * status = lv_label_create(row);
+    lv_label_set_text(status, status_text);
+    lv_obj_add_style(status, is_connected ? gui_theme_accent_style() : &style_theme_text_muted, 0);
+    configure_network_row_line(status, width, subtext_font);
+    lv_obj_t * text_lines[] = {label, status};
+    align_network_row_text_stack(row, text_lines, text_fonts, 2, left);
+}
+
+static void add_saved_networks(void) {
     add_section_header(wifi_list, TR("Memorized networks"));
     /* During an optimistic cold enable there is no wpa_supplicant control
      * socket yet. Keep the last cached saved-network rows instead of
@@ -346,26 +335,14 @@ void populate_wifi_screen(bool enabled) {
     for (int position = 0; position < wifi_saved_result_count; position++) {
         int i = rotate_to_front(position, connected_saved_index);
         if (wifi_saved_display_index(i) != i) continue;
-        lv_obj_t * row = network_row_create(wifi_list,
-            network_row_text_height(ui_list_row_height(), text_fonts, 2),
-            wifi_saved_row_click_cb, (void *) (intptr_t) i);
-
         bool is_connected = wifi_saved_profile_is_connected(i);
-        lv_obj_t * label = lv_label_create(row);
-        lv_label_set_text(label, wifi_saved_results[i].ssid);
-        lv_obj_add_style(label, &style_theme_text_primary, 0);
-        configure_network_row_line(label, LIST_ROW_WIDTH - 2 * LIST_ROW_LABEL_INSET,
-                                   body_font);
-
-        lv_obj_t * status = lv_label_create(row);
-        lv_label_set_text(status, is_connected ? TR("Connected") : TR("Saved network"));
-        lv_obj_add_style(status, is_connected ? gui_theme_accent_style() : &style_theme_text_muted, 0);
-        configure_network_row_line(status, LIST_ROW_WIDTH - 2 * LIST_ROW_LABEL_INSET,
-                                   subtext_font);
-        lv_obj_t * text_lines[] = {label, status};
-        align_network_row_text_stack(row, text_lines, text_fonts, 2, LIST_ROW_LABEL_INSET);
+        add_network_row(NULL, wifi_saved_results[i].ssid, is_connected ? TR("Connected") : TR("Saved network"),
+                        is_connected, LIST_ROW_LABEL_INSET, LIST_ROW_WIDTH - 2 * LIST_ROW_LABEL_INSET,
+                        wifi_saved_row_click_cb, i);
     }
+}
 
+static void add_available_networks(void) {
     add_section_header(wifi_list, TR("Available networks"));
     int current_scan_index = wifi_scan_connected_index();
     int available_networks_shown = 0;
@@ -376,28 +353,10 @@ void populate_wifi_screen(bool enabled) {
          * repeat the same SSID in the transient scan results section. */
         if (wifi_ssid_is_saved(net->ssid)) continue;
         available_networks_shown++;
-        lv_obj_t * row = network_row_create(wifi_list,
-            network_row_text_height(ui_list_row_height(), text_fonts, 2),
-            wifi_row_click_cb, (void *) (intptr_t) i);
-
-        lv_obj_t * icon = lv_image_create(row);
-        lv_image_set_src(icon, wifi_signal_icon(net->signal_level));
-        lv_obj_align(icon, LV_ALIGN_LEFT_MID, BOARD_SCALE_PX(20), 0);
-
-        lv_obj_t * label = lv_label_create(row);
-        lv_label_set_text(label, net->ssid);
-        lv_obj_add_style(label, &style_theme_text_primary, 0);
-        configure_network_row_line(label, LIST_ROW_WIDTH - BOARD_SCALE_PX(88),
-                                   body_font);
-
-        lv_obj_t * status = lv_label_create(row);
         bool is_connected = wifi_network_is_connected(net);
-        lv_label_set_text(status, wifi_network_status_text(net, is_connected, false));
-        lv_obj_add_style(status, is_connected ? gui_theme_accent_style() : &style_theme_text_muted, 0);
-        configure_network_row_line(status, LIST_ROW_WIDTH - BOARD_SCALE_PX(88),
-                                   subtext_font);
-        lv_obj_t * text_lines[] = {label, status};
-        align_network_row_text_stack(row, text_lines, text_fonts, 2, BOARD_SCALE_PX(64));
+        add_network_row(wifi_signal_icon(net->signal_level), net->ssid,
+                        wifi_network_status_text(net, is_connected, false), is_connected,
+                        BOARD_SCALE_PX(64), LIST_ROW_WIDTH - BOARD_SCALE_PX(88), wifi_row_click_cb, i);
     }
     if (available_networks_shown == 0) {
         if (wifi_enable_pending_feedback)
@@ -408,7 +367,45 @@ void populate_wifi_screen(bool enabled) {
         else
             build_list_message(wifi_list, TR("No networks found"), TR("Check that Wi-Fi is enabled, then rescan."));
     }
-restore_scroll:
+}
+
+/* Master rebuild for the Wi-Fi screen's one dynamic list: toggle row,
+ * the Advanced row, and (only while enabled) manual entry, memorized
+ * networks and available networks -- called after every state change
+ * (toggle, scan, connect, disconnect, forget) rather than patched
+ * incrementally, same full-rebuild convention as every other list in this
+ * file.
+ *
+ * enabled is passed in rather than read via wifi_control_is_enabled()
+ * internally so the pending/completed toggle hooks
+ * (gui_network_show_wifi_toggle_pending, gui_network_wifi_toggle_completed)
+ * can pass the requested target state instead of the real (not-yet-caught-up)
+ * one. Every other caller passes wifi_control_is_enabled(). */
+void populate_wifi_screen(bool enabled) {
+    lv_coord_t scroll_y = wifi_list ? lv_obj_get_scroll_y(wifi_list) : 0;
+    lv_obj_clean(wifi_list);
+    wifi_settings_snapshot_enabled = enabled;
+
+    if (wifi_rescan_btn) {
+        if (enabled) lv_obj_remove_flag(wifi_rescan_btn, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(wifi_rescan_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* quick_drawer_wifi_event_cb is the SAME real toggle-thread trigger the
+     * drawer's own wifi icon uses -- no drawer-specific logic in it, so
+     * it's reused directly here rather than duplicating the thread-kickoff
+     * boilerplate. poll_wifi_toggle() repopulates this screen once the
+     * toggle completes. */
+    add_pill_toggle_row(wifi_list, TR("Wi-Fi"), enabled, quick_drawer_wifi_event_cb);
+    if (enabled) add_pill_chevron_row(wifi_list, TR("Manual SSID entry"), wifi_manual_entry_row_cb);
+    /* Stays reachable while Wi-Fi is off: Restore at Startup lives there. */
+    add_pill_chevron_row(wifi_list, TR("Advanced"), wifi_advanced_row_cb);
+
+    if (enabled) {
+        wifi_settings_snapshot_start();
+        add_saved_networks();
+        add_available_networks();
+    }
     if (wifi_list) {
         lv_obj_update_layout(wifi_list);
         lv_obj_scroll_to_y(wifi_list, scroll_y, LV_ANIM_OFF);

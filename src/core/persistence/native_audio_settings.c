@@ -17,10 +17,9 @@
 #include <unistd.h>
 
 /* The old plugins' EQ snapshots stay where they were: Loudness Boost checks them there. */
-#define PLUGINS_DIR MUSIC_ROOT_DIR "/.plugins/"
-#define MSEB_MANUAL_BACKUP PLUGINS_DIR ".mseb_pre_backup.peq"
-#define MSEB_ACTIVE_PROFILE PLUGINS_DIR ".mseb_active.peq"
-#define BOOST_BACKUP PLUGINS_DIR ".playback_extras_backup.peq"
+#define MSEB_MANUAL_BACKUP PLUGINS_DIR "/.mseb_pre_backup.peq"
+#define MSEB_ACTIVE_PROFILE PLUGINS_DIR "/.mseb_active.peq"
+#define BOOST_BACKUP PLUGINS_DIR "/.playback_extras_backup.peq"
 
 static bool restore_manual_backup(void);
 
@@ -313,7 +312,7 @@ bool native_audio_convert_mseb(bool enable) {
 }
 
 static bool plugin_was_on(const char * file) {
-    char path[512]; snprintf(path, sizeof(path), PLUGINS_DIR "%s", file);
+    char path[512]; snprintf(path, sizeof(path), PLUGINS_DIR "/%s", file);
     return access(path, F_OK) == 0 && !plugin_disabled_list_contains(file);
 }
 
@@ -351,16 +350,16 @@ static void import_plugin_settings(void) {
     char text[2048];
     bool gain_on = plugin_was_on("GainMode.lua"), mseb_on = plugin_was_on("MSEB.lua");
     bool stage_on = plugin_was_on("Soundstage.lua"), through_on = plugin_was_on("PlayThrough.lua");
-    if (through_on && read_file(PLUGINS_DIR ".play_through_state", text, sizeof(text))) {
+    if (through_on && read_file(PLUGINS_DIR "/.play_through_state", text, sizeof(text))) {
         current_settings.native_play_through_folders = number(text, "folders", 0, 0, 1) == 1;
         current_settings.native_play_through_albums = number(text, "albums", 0, 0, 1) == 1;
     }
-    if (gain_on && read_file(PLUGINS_DIR ".gain_mode_state", text, sizeof(text))) {
+    if (gain_on && read_file(PLUGINS_DIR "/.gain_mode_state", text, sizeof(text))) {
         text[strcspn(text, "\r\n")] = 0;
         if (!strcmp(text, "high")) current_settings.native_gain_mode = 1;
         else if (!strcmp(text, "low")) current_settings.native_gain_mode = 0;
     }
-    if (read_file(PLUGINS_DIR ".mseb_state", text, sizeof(text))) {
+    if (read_file(PLUGINS_DIR "/.mseb_state", text, sizeof(text))) {
         native_mseb_state_t state; parse_mseb(text, &state);
         state.config.enabled = state.config.enabled && mseb_on;
         if (state.legacy) {
@@ -398,7 +397,7 @@ static void move_mseb_presets(void) {
     if (mkdir(INTERNAL_COMPAS_DIR "/mseb", 0700) && errno != EEXIST) return;
     for (int named = 0; named < 2; named++) for (int i = 1; i <= (named ? NATIVE_MSEB_PRESET_COUNT : 3); i++) {
         char source[512], dest[512], text[2048];
-        snprintf(source, sizeof(source), PLUGINS_DIR ".mseb_%s%d", named ? "preset" : "slot", i);
+        snprintf(source, sizeof(source), PLUGINS_DIR "/.mseb_%s%d", named ? "preset" : "slot", i);
         preset_path(dest, sizeof(dest), i, named);
         if (access(dest, F_OK) && read_file(source, text, sizeof(text)) && write_file(dest, text)) unlink(source);
     }
@@ -440,7 +439,7 @@ static void resolve_eq_owner(void) {
 
 void native_audio_init(void) {
     /* Without the card (not mounted yet, or none) there is nothing to read, so wait for a later start. */
-    bool card = access(PLUGINS_DIR, F_OK) == 0;
+    bool card = access(PLUGINS_DIR "/", F_OK) == 0;
     if (card && !current_settings.native_audio_migrated) {
         import_plugin_settings();
         current_settings.native_audio_migrated = true;

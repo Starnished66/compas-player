@@ -166,14 +166,3 @@ bool thumbnail_placeholder_get(thumbnail_placeholder_t * out) {
     return true;
 }
 
-void thumbnail_placeholder_release(void) {
-    for (int i = 0; i < built_count; i++) {
-        lv_draw_buf_destroy(built[i].buf);
-        free(built[i].src);
-    }
-    built_count = 0;
-    for (int i = 0; i < retired_count; i++) lv_draw_buf_destroy(retired[i]);
-    free(retired);
-    retired = NULL;
-    retired_count = retired_capacity = 0;
-}

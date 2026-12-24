@@ -5,6 +5,7 @@
  * Not part of the public API (audio.h). */
 
 #include "audio.h"
+#include "../../core/time/monotonic.h"
 #include "audio_dr_config.h"
 #include "dr_flac.h"
 #include "dr_mp3.h"
@@ -23,6 +24,7 @@
 #include "decoder_result.h"
 #include "audio_readahead.h"
 #include "audio_helpers.h"
+#include "../../core/system/runtime/crash_altstack.h"
 #ifdef HOST_BUILD
 #include <SDL2/SDL.h>
 #else
@@ -192,21 +194,12 @@ static inline bool mp3_stream_matches(const drmp3 * mp3, const mp3_stream_id_t *
            mp3->delayInPCMFrames == id->delay_frames && mp3->paddingInPCMFrames == id->padding_frames;
 }
 
-/* main.c installs the real alternate stack. */
-void install_thread_crash_altstack(void);
-
 static inline void set_worker_thread_name(const char * name) {
 #ifdef __linux__
     (void) prctl(PR_SET_NAME, name);
 #else
     (void) name;
 #endif
-}
-
-static inline uint64_t monotonic_ms(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t) now.tv_sec * 1000ULL + (uint64_t) now.tv_nsec / 1000000ULL;
 }
 
 /* --- audio_mp3_index.c: state guarded by audio_mutex unless atomic --- */

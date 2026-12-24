@@ -1,4 +1,5 @@
 #include "../../playlists/rating_writer.h"
+#include "../../../core/text/string_list.h"
 #include "metadata_db_internal.h"
 #include "album_rating.h"
 #include "song_rating.h"
@@ -14,11 +15,6 @@
 #include <time.h>
 
 /* Frees the first n strings of a path list and the list itself. */
-static void free_paths(char ** paths, int n) {
-    for (int i = 0; i < n; i++) free(paths[i]);
-    free(paths);
-}
-
 /* Match the rating-order loader's bounded guard holds. */
 #define RATING_ORDER_BATCH 64
 
@@ -378,7 +374,7 @@ static void played_hits_to_paths(library_scan_t *scan, const played_hit_t * hits
         w++;
     }
     if (w != n || !library_scan_finish(scan)) {
-        free_paths(paths, w);
+        string_list_free(paths, w);
         return;
     }
     *out_paths = paths;
@@ -500,7 +496,7 @@ static void favorite_attempt(library_scan_t *scan, void *user) {
             *out_paths = paths;
             *out_count = n;
         } else {
-            free_paths(paths, n);
+            string_list_free(paths, n);
             free(stars);
         }
     } else {
@@ -624,7 +620,7 @@ void metadata_db_load_recently_added_songs(int limit, char *** out_paths, int * 
         w++;
     }
     if (w != n) {
-        free_paths(paths, w);
+        string_list_free(paths, w);
         return;
     }
     *out_paths = paths;
@@ -783,7 +779,6 @@ static bool rating_order_size(int *count, int32_t *generation) {
     *generation = tagcache_generation();
     return true;
 }
-
 
 bool metadata_db_load_rating_order(int **out_ranks, int out_sections[SONG_RATING_SECTION_COUNT],
                                    int *out_count, int32_t *out_generation) {

@@ -1,5 +1,6 @@
 /* Library scanning: rescans, boot and update prompts, metadata and cover refresh, and cache loading. */
 #include "../../text/i18n/i18n.h"
+#include "../../../core/process/worker_thread.h"
 #include "gui_library_internal.h"
 #include "gui_folder_actions.h"
 #include "../../../library/metadata/durations/duration_prune.h"
@@ -33,7 +34,6 @@
  * this alone is enough on host and target alike without touching feature-
  * test macros anywhere in this file. */
 #include <linux/sched.h>
-#include <sys/resource.h>
 
 gui_busy_handle_t library_rescan_token = 0;
 
@@ -461,26 +461,12 @@ static void report_library_cache_load(void) {
     }
 }
 
-/* Keep scans behind interactive UI and playback work. The thumbnail
- * component has its own private copy for its three independent worker
- * lifetimes. */
-static void library_worker_lower_priority(int nice_value) {
-#ifdef __linux__
-    errno = 0;
-    int inherited = getpriority(PRIO_PROCESS, 0);
-    if (errno == 0 && inherited < nice_value)
-        (void)setpriority(PRIO_PROCESS, 0, nice_value);
-#else
-    (void)nice_value;
-#endif
-}
-
 static void * library_rescan_thread_func(void * arg) {
     install_thread_crash_altstack(); /* see its own comment (main.c) */
 #ifdef __linux__
     struct sched_param sp = { 0 };
     sched_setscheduler(0, SCHED_BATCH, &sp);
-    library_worker_lower_priority(19);
+    worker_lower_priority(WORKER_NICE_IDLE); /* keeps scans behind the UI and playback */
 #endif
     (void)arg;
     uint64_t started_ms = db_log_enabled() ? db_log_now_ms() : 0;
@@ -1026,6 +1012,45 @@ static void show_rescan_result(library_rescan_mode_t mode, const library_scan_re
     }
 }
 
+static void show_cover_reload_progress(const library_thumbnail_status_t * status) {
+    int total = status->cover_total_count;
+    int done = status->cover_done_count;
+    if (total > 0) {
+        if (done > total) done = total;
+        int progress = (int)((int64_t)done * 100 / total);
+        gui_busy_set_progress(library_rescan_token, progress);
+        char detail[96];
+        snprintf(detail, sizeof(detail),
+                 library_rescan_mode == LIBRARY_RESCAN_REFRESH_COVERS_ALL
+                     ? TR("Refreshing covers\n%d of %d (%d%%)")
+                     : TR("Reloading cover\n%d of %d (%d%%)"),
+                 done, total, progress);
+        gui_busy_set_detail(library_rescan_token, detail);
+    } else {
+        gui_busy_set_detail(library_rescan_token,
+            library_rescan_mode == LIBRARY_RESCAN_REFRESH_COVERS_ALL
+                ? TR("Refreshing covers") : TR("Reloading cover"));
+    }
+}
+
+static void finish_failed_rescan(const library_scan_result_t * scan_result) {
+    gui_busy_hide(library_rescan_token);
+    library_rescan_return_home();
+    if (scan_result->operation_outcome == METADATA_DB_LOAD_UNMOUNTED) {
+        show_error_toast(TR("No SD card"));
+    } else if (scan_result->load_blocked) {
+        if (scan_result->operation_outcome == METADATA_DB_LOAD_SUCCESS_RECOVERED)
+            show_info_toast(TR(library_recovered_message));
+        else
+            show_error_toast(TR("Library unavailable. Use Settings > Library > Update music database to rebuild"));
+    } else {
+        show_error_toast(TR("Library update failed. Check SD card and retry"));
+    }
+    library_rescan_free_target_paths();
+    library_rescan_mode = LIBRARY_RESCAN_NORMAL;
+    finish_setup_scan(false);
+}
+
 void poll_library_rescan(void) {
     library_thumbnails_retry_warmup();
     /* Keep the screen awake while the scan screen shows progress. */
@@ -1038,24 +1063,7 @@ void poll_library_rescan(void) {
         library_thumbnail_status_t status;
         library_thumbnails_get_status(&status);
         if (!status.cover_done) {
-            int total = status.cover_total_count;
-            int done = status.cover_done_count;
-            if (total > 0) {
-                if (done > total) done = total;
-                int progress = (int)((int64_t)done * 100 / total);
-                gui_busy_set_progress(library_rescan_token, progress);
-                char detail[96];
-                snprintf(detail, sizeof(detail),
-                         library_rescan_mode == LIBRARY_RESCAN_REFRESH_COVERS_ALL
-                             ? TR("Refreshing covers\n%d of %d (%d%%)")
-                             : TR("Reloading cover\n%d of %d (%d%%)"),
-                         done, total, progress);
-                gui_busy_set_detail(library_rescan_token, detail);
-            } else {
-                gui_busy_set_detail(library_rescan_token,
-                    library_rescan_mode == LIBRARY_RESCAN_REFRESH_COVERS_ALL
-                        ? TR("Refreshing covers") : TR("Reloading cover"));
-            }
+            show_cover_reload_progress(&status);
             return;
         }
         finish_library_cover_reload(library_scan_cancel_pending() || status.cover_cancelled);
@@ -1104,21 +1112,7 @@ void poll_library_rescan(void) {
      * no toast. The worker yields when visible rows queue lazy work so those
      * decodes stay first. */
     if (!overall_success) {
-        gui_busy_hide(library_rescan_token);
-        library_rescan_return_home();
-        if (scan_result.operation_outcome == METADATA_DB_LOAD_UNMOUNTED) {
-            show_error_toast(TR("No SD card"));
-        } else if (scan_result.load_blocked) {
-            if (scan_result.operation_outcome == METADATA_DB_LOAD_SUCCESS_RECOVERED)
-                show_info_toast(TR(library_recovered_message));
-            else
-                show_error_toast(TR("Library unavailable. Use Settings > Library > Update music database to rebuild"));
-        } else {
-            show_error_toast(TR("Library update failed. Check SD card and retry"));
-        }
-        library_rescan_free_target_paths();
-        library_rescan_mode = LIBRARY_RESCAN_NORMAL;
-        finish_setup_scan(false);
+        finish_failed_rescan(&scan_result);
         return;
     }
     if (published && completed_mode != LIBRARY_RESCAN_TARGETED) library_thumbnails_start_warmup();
@@ -1149,7 +1143,6 @@ void gui_library_cancel_scan(void) {
 bool gui_library_scan_active(void) {
     return library_rescan_active;
 }
-
 
 /* Refreshes the persistent playlist cache (metadata_db.c) from
  * PLAYLISTS_DIR only (the SD card's Playlists folder), not a walk of the

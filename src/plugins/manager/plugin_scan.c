@@ -96,12 +96,51 @@ static bool plugin_has_asset_dir(const char * stem) {
 
 /* Fills `e` for `filename`, cross-referencing plugin_instances[] for its
  * loaded state and (when loaded) its real display name. */
+static bool is_real_dir(const char * path) {
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool dir_has_layout(const char * dir) {
+    DIR * layouts = opendir(dir);
+    if (!layouts) return false;
+    bool found = false;
+    struct dirent * ent;
+    while (!found && (ent = readdir(layouts)) != NULL) {
+        size_t len = strlen(ent->d_name);
+        if (ent->d_name[0] == '.' || len <= 4 || strcasecmp(ent->d_name + len - 4, ".xml") != 0) continue;
+        char path[1200];
+        struct stat st;
+        int pn = snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
+        found = pn > 0 && pn < (int) sizeof(path) && lstat(path, &st) == 0 && S_ISREG(st.st_mode);
+    }
+    closedir(layouts);
+    return found;
+}
+
+/* Layout-only bundles are still represented by their Lua loader file.
+ * Detect their companion directory from disk so disabled and over-limit
+ * plugins are classified without executing their scripts. A plugin with
+ * its own .plugin-assets/<name> folder is a feature that also ships a
+ * layout (Audiobooks, Podcasts) and stays in the list. */
+static bool ships_only_a_layout(const char * filename) {
+    char stem[256];
+    size_t len = strlen(filename);
+    if (len <= 4 || strcasecmp(filename + len - 4, ".lua") != 0 || len - 4 >= sizeof(stem)) return false;
+    memcpy(stem, filename, len - 4);
+    stem[len - 4] = '\0';
+
+    char bundle[900], layout_dir[1000];
+    snprintf(bundle, sizeof(bundle), "%s/%s", PLUGINS_DIR, stem);
+    snprintf(layout_dir, sizeof(layout_dir), "%s/player_layouts", bundle);
+    return is_real_dir(bundle) && is_real_dir(layout_dir) && !plugin_has_asset_dir(stem) && dir_has_layout(layout_dir);
+}
+
 static void fill_available_entry(plugin_available_entry_t * e, const char * filename) {
     snprintf(e->filename, sizeof(e->filename), "%s", filename);
     e->disabled = plugin_disabled_list_contains(filename);
     e->loaded = false;
     e->over_limit = false;
-    e->player_layout = false;
     e->theme_package = false;
     uint64_t h = plugin_filename_hash(filename);
     for (int j = 0; j < plugin_over_limit_count; j++) {
@@ -120,47 +159,7 @@ static void fill_available_entry(plugin_available_entry_t * e, const char * file
         }
     }
 
-    /* Layout-only bundles are still represented by their Lua loader file.
-     * Detect their companion directory from disk so disabled and over-limit
-     * plugins are classified without executing their scripts. A plugin with
-     * its own .plugin-assets/<name> folder is a feature that also ships a
-     * layout (Audiobooks, Podcasts) and stays in the list. */
-    size_t filename_len = strlen(filename);
-    if (filename_len > 4 && strcasecmp(filename + filename_len - 4, ".lua") == 0) {
-        char stem[256];
-        size_t stem_len = filename_len - 4;
-        if (stem_len < sizeof(stem)) {
-            memcpy(stem, filename, stem_len);
-            stem[stem_len] = '\0';
-            char bundle[900], layout_dir[1000];
-            int bn = snprintf(bundle, sizeof(bundle), "%s/%s", MUSIC_ROOT_DIR "/.plugins", stem);
-            int ln = (bn > 0 && bn < (int) sizeof(bundle)) ?
-                snprintf(layout_dir, sizeof(layout_dir), "%s/player_layouts", bundle) : -1;
-            struct stat st;
-            if (ln > 0 && ln < (int) sizeof(layout_dir) &&
-                lstat(bundle, &st) == 0 && S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode) &&
-                lstat(layout_dir, &st) == 0 && S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode) &&
-                !plugin_has_asset_dir(stem)) {
-                DIR * layouts = opendir(layout_dir);
-                if (layouts) {
-                    struct dirent * ent;
-                    while ((ent = readdir(layouts)) != NULL) {
-                        size_t len = strlen(ent->d_name);
-                        if (ent->d_name[0] == '.' || len <= 4 ||
-                            strcasecmp(ent->d_name + len - 4, ".xml") != 0) continue;
-                        char path[1200];
-                        int pn = snprintf(path, sizeof(path), "%s/%s", layout_dir, ent->d_name);
-                        if (pn <= 0 || pn >= (int) sizeof(path)) continue;
-                        if (lstat(path, &st) == 0 && S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) {
-                            e->player_layout = true;
-                            break;
-                        }
-                    }
-                    closedir(layouts);
-                }
-            }
-        }
-    }
+    e->player_layout = ships_only_a_layout(filename);
 }
 
 int plugin_manager_scan_available(plugin_available_entry_t * out, int max) {

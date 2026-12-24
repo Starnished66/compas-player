@@ -5,7 +5,6 @@
 
 /* Nonblocking Bluetooth auto-reconnect lifecycle. All subprocess work runs
  * on the private worker; poll/join are the only calls that may join it. */
-bool bt_reconnect_start(const char * preferred_mac);
 bool bt_reconnect_start_with_rate(const char * preferred_mac, unsigned int rate);
 bool bt_reconnect_start_ssc_rate_correction(const char * mac, unsigned int rate);
 bool bt_reconnect_start_ssc_discovery(const char * mac, unsigned int rate);

@@ -1,4 +1,5 @@
 #include "zip_reader.h"
+#include "../math/byte_order.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -81,15 +82,6 @@ void zip_free_names(char ** names, size_t count) {
     free(names);
 }
 
-static inline uint16_t read_le16(const unsigned char * p) {
-    return (uint16_t) p[0] | ((uint16_t) p[1] << 8);
-}
-
-static inline uint32_t read_le32(const unsigned char * p) {
-    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) |
-           ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
-}
-
 static bool read_all(int fd, void * buf, size_t len, uint64_t offset) {
     if (offset > (uint64_t) INT64_MAX) return false;
     unsigned char * ptr = (unsigned char *) buf;
@@ -130,6 +122,40 @@ static zip_status close_with_status(zip_archive * arch, zip_status status) {
     return status;
 }
 
+#define ZIP_EOCD_BYTES 22u
+
+/* Finds the record that ends every archive. A comment of up to 64 KiB may follow it. */
+static zip_status find_end_record(const zip_archive * arch, unsigned char eocd[ZIP_EOCD_BYTES]) {
+    const uint64_t longest = 65535ULL + 1ULL + ZIP_EOCD_BYTES;
+    uint64_t search_len = arch->file_size < longest ? arch->file_size : longest;
+    uint64_t search_start = arch->file_size - search_len;
+    unsigned char * search_buf = malloc((size_t) search_len);
+    if (!search_buf) return ZIP_ERR_NOMEM;
+    if (!read_all(arch->fd, search_buf, (size_t) search_len, search_start)) {
+        free(search_buf);
+        return ZIP_ERR_IO;
+    }
+
+    int64_t i = (int64_t) (search_len - ZIP_EOCD_BYTES);
+    for (; i >= 0; i--) {
+        /* Only when its comment reaches exactly the end of the file: nothing trailing, not part of a payload. */
+        if (load_le32(&search_buf[i]) == 0x06054b50u &&
+            search_start + (uint64_t) i + ZIP_EOCD_BYTES + load_le16(&search_buf[i + 20]) == arch->file_size)
+            break;
+    }
+    if (i >= 0) memcpy(eocd, &search_buf[i], ZIP_EOCD_BYTES);
+    free(search_buf);
+    if (i < 0) return ZIP_ERR_CORRUPT;
+
+    uint64_t eocd_off = search_start + (uint64_t) i;
+    if (eocd_off >= 20ULL) {
+        unsigned char locator[4];
+        if (!read_all(arch->fd, locator, sizeof(locator), eocd_off - 20ULL)) return ZIP_ERR_IO;
+        if (load_le32(locator) == 0x07064b50u) return ZIP_ERR_ZIP64;
+    }
+    return ZIP_OK;
+}
+
 static zip_status open_and_read_cd(const char * path, zip_archive * arch) {
     arch->fd = -1;
     arch->file_size = 0;
@@ -147,65 +173,20 @@ static zip_status open_and_read_cd(const char * path, zip_archive * arch) {
         return close_with_status(arch, ZIP_ERR_IO);
     }
     arch->file_size = (uint64_t) st.st_size;
-    if (arch->file_size < 22ULL) {
+    if (arch->file_size < ZIP_EOCD_BYTES) {
         return close_with_status(arch, ZIP_ERR_CORRUPT);
     }
 
-    uint64_t search_len = arch->file_size < (65536ULL + 22ULL) ? arch->file_size : (65536ULL + 22ULL);
-    uint64_t search_start = arch->file_size - search_len;
-    unsigned char * search_buf = malloc((size_t) search_len);
-    if (!search_buf) {
-        return close_with_status(arch, ZIP_ERR_NOMEM);
-    }
-    if (!read_all(arch->fd, search_buf, (size_t) search_len, search_start)) {
-        free(search_buf);
-        return close_with_status(arch, ZIP_ERR_IO);
-    }
+    unsigned char eocd[ZIP_EOCD_BYTES];
+    zip_status status = find_end_record(arch, eocd);
+    if (status != ZIP_OK) return close_with_status(arch, status);
 
-    int64_t eocd_idx = -1;
-    for (int64_t i = (int64_t) (search_len - 22); i >= 0; i--) {
-        if (read_le32(&search_buf[i]) == 0x06054b50u) {
-            uint64_t e = search_start + (uint64_t) i;
-            uint16_t comment_len = read_le16(&search_buf[i + 20]);
-            /* Candidate is valid only when reaching EOF without trailing data or payload embedding. */
-            if (e + 22ULL + (uint64_t) comment_len == arch->file_size) {
-                eocd_idx = i;
-                break;
-            }
-        }
-    }
-    if (eocd_idx < 0) {
-        free(search_buf);
-        return close_with_status(arch, ZIP_ERR_CORRUPT);
-    }
-
-    uint64_t eocd_off = search_start + (uint64_t) eocd_idx;
-    if (eocd_off >= 20ULL) {
-        uint32_t loc_sig = 0;
-        if (eocd_idx >= 20) {
-            loc_sig = read_le32(&search_buf[eocd_idx - 20]);
-        } else {
-            unsigned char loc_bytes[4];
-            if (!read_all(arch->fd, loc_bytes, 4, eocd_off - 20ULL)) {
-                free(search_buf);
-                return close_with_status(arch, ZIP_ERR_IO);
-            }
-            loc_sig = read_le32(loc_bytes);
-        }
-        if (loc_sig == 0x07064b50u) {
-            free(search_buf);
-            return close_with_status(arch, ZIP_ERR_ZIP64);
-        }
-    }
-
-    uint16_t disk = read_le16(&search_buf[eocd_idx + 4]);
-    uint16_t disk_with_cd = read_le16(&search_buf[eocd_idx + 6]);
-    uint16_t disk_entries = read_le16(&search_buf[eocd_idx + 8]);
-    uint16_t total_entries = read_le16(&search_buf[eocd_idx + 10]);
-    uint32_t cd_size = read_le32(&search_buf[eocd_idx + 12]);
-    uint32_t cd_offset = read_le32(&search_buf[eocd_idx + 16]);
-
-    free(search_buf);
+    uint16_t disk = load_le16(&eocd[4]);
+    uint16_t disk_with_cd = load_le16(&eocd[6]);
+    uint16_t disk_entries = load_le16(&eocd[8]);
+    uint16_t total_entries = load_le16(&eocd[10]);
+    uint32_t cd_size = load_le32(&eocd[12]);
+    uint32_t cd_offset = load_le32(&eocd[16]);
 
     if (disk == 0xFFFFu || disk_with_cd == 0xFFFFu ||
         disk_entries == 0xFFFFu || total_entries == 0xFFFFu ||
@@ -276,13 +257,13 @@ zip_status zip_list_entries(const char * path, char *** names, size_t * count) {
             return close_with_status(&arch, ZIP_ERR_CORRUPT);
         }
         const unsigned char * h = &arch.cd_buf[cd_pos];
-        if (read_le32(h) != 0x02014b50u) {
+        if (load_le32(h) != 0x02014b50u) {
             zip_free_names(name_list, i);
             return close_with_status(&arch, ZIP_ERR_CORRUPT);
         }
-        uint16_t name_len = read_le16(h + 28);
-        uint16_t extra_len = read_le16(h + 30);
-        uint16_t comm_len = read_le16(h + 32);
+        uint16_t name_len = load_le16(h + 28);
+        uint16_t extra_len = load_le16(h + 30);
+        uint16_t comm_len = load_le16(h + 32);
         uint64_t rec_len = 46ULL + (uint64_t) name_len + (uint64_t) extra_len + (uint64_t) comm_len;
         if (rec_len > cd_sz - cd_pos) {
             zip_free_names(name_list, i);
@@ -296,7 +277,7 @@ zip_status zip_list_entries(const char * path, char *** names, size_t * count) {
                 zip_free_names(name_list, i);
                 return close_with_status(&arch, ZIP_ERR_CORRUPT);
             }
-            uint16_t extra_sz = read_le16(extra_ptr + extra_idx + 2);
+            uint16_t extra_sz = load_le16(extra_ptr + extra_idx + 2);
             extra_idx += 4;
             if ((size_t) extra_sz > extra_len - extra_idx) {
                 zip_free_names(name_list, i);
@@ -356,8 +337,8 @@ static bool scan_extra_fields(const unsigned char * extra, size_t len, bool * zi
     size_t pos = 0;
     while (pos < len) {
         if (len - pos < 4) return false;
-        uint16_t id = read_le16(extra + pos);
-        uint16_t size = read_le16(extra + pos + 2);
+        uint16_t id = load_le16(extra + pos);
+        uint16_t size = load_le16(extra + pos + 2);
         pos += 4;
         if ((size_t) size > len - pos) return false;
         if (id == 0x0001u) *zip64 = true;
@@ -371,17 +352,17 @@ static bool next_record(const zip_archive * arch, uint64_t * pos, zip_record * r
     uint64_t left = (uint64_t) arch->cd_size - *pos;
     if (left < 46ULL) return false;
     const unsigned char * h = &arch->cd_buf[*pos];
-    if (read_le32(h) != 0x02014b50u) return false;
-    rec->flags = read_le16(h + 8);
-    rec->method = read_le16(h + 10);
-    rec->crc = read_le32(h + 16);
-    rec->compressed = read_le32(h + 20);
-    rec->uncompressed = read_le32(h + 24);
-    rec->name_len = read_le16(h + 28);
+    if (load_le32(h) != 0x02014b50u) return false;
+    rec->flags = load_le16(h + 8);
+    rec->method = load_le16(h + 10);
+    rec->crc = load_le32(h + 16);
+    rec->compressed = load_le32(h + 20);
+    rec->uncompressed = load_le32(h + 24);
+    rec->name_len = load_le16(h + 28);
     rec->name = h + 46;
-    rec->local_offset = read_le32(h + 42);
-    uint16_t extra_len = read_le16(h + 30);
-    uint16_t comment_len = read_le16(h + 32);
+    rec->local_offset = load_le32(h + 42);
+    uint16_t extra_len = load_le16(h + 30);
+    uint16_t comment_len = load_le16(h + 32);
 
     uint64_t size = 46ULL + (uint64_t) rec->name_len + (uint64_t) extra_len + (uint64_t) comment_len;
     if (size > left) return false;
@@ -423,16 +404,16 @@ static zip_status locate_data(const zip_archive * arch, const zip_record * rec, 
     if (offset > arch->file_size || 30ULL > arch->file_size - offset) return ZIP_ERR_CORRUPT;
     unsigned char h[30];
     if (!read_all(arch->fd, h, sizeof(h), offset)) return ZIP_ERR_IO;
-    if (read_le32(h) != 0x04034b50u) return ZIP_ERR_CORRUPT;
+    if (load_le32(h) != 0x04034b50u) return ZIP_ERR_CORRUPT;
 
-    uint16_t flags = read_le16(h + 6);
-    uint16_t name_len = read_le16(h + 26);
-    uint16_t extra_len = read_le16(h + 28);
-    if (name_len != rec->name_len || read_le16(h + 8) != rec->method) return ZIP_ERR_CORRUPT;
+    uint16_t flags = load_le16(h + 6);
+    uint16_t name_len = load_le16(h + 26);
+    uint16_t extra_len = load_le16(h + 28);
+    if (name_len != rec->name_len || load_le16(h + 8) != rec->method) return ZIP_ERR_CORRUPT;
     /* With bit 3 the sizes and CRC follow the data, and are not in this header. */
     if ((flags & 0x0008u) == 0 &&
-        (read_le32(h + 14) != rec->crc || read_le32(h + 18) != rec->compressed ||
-         read_le32(h + 22) != rec->uncompressed)) return ZIP_ERR_CORRUPT;
+        (load_le32(h + 14) != rec->crc || load_le32(h + 18) != rec->compressed ||
+         load_le32(h + 22) != rec->uncompressed)) return ZIP_ERR_CORRUPT;
 
     uint64_t name_offset = offset + 30ULL;
     if ((uint64_t) name_len > arch->file_size - name_offset) return ZIP_ERR_CORRUPT;

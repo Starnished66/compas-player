@@ -1,4 +1,5 @@
 #include "wifi_control.h"
+#include "wifi_internal.h"
 #include "wifi_dhcp.h"
 #include "wifi_status.h"
 #include "../../core/process/subprocess.h"
@@ -12,8 +13,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#define WIFI_INTERFACE "wlan0"
-#define WIFI_QUERY_TIMEOUT_MS 1500
 
 /* wpa_cli formats SSIDs with wpa_supplicant's printf_encode(): bytes which
  * aren't safe to print are represented by backslash escapes. Decode into a

@@ -65,6 +65,8 @@ make bootloader BOARD=r1
 
 Use `BOARD=r3proii` or `BOARD=r3ii_2025` for the other models. For the desktop simulator, install SDL2 and run `make host`. Fonts and theme assets are supplied separately. This repository builds executables; firmware images are packaged separately.
 
+To work on the code, start with [src/README.md](src/README.md).
+
 ## Thanks
 
 Built with help from the HiBy modding community, including [hiby_os_crack](https://github.com/hiby-modding/hiby_os_crack) and [Hiby-R1-Mod](https://github.com/bidhata/Hiby-R1-Mod).

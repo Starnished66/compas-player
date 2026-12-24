@@ -1,4 +1,5 @@
 #include "gui_folder_actions.h"
+#include "../../../core/text/string_list.h"
 
 #include "../../application/gui.h"
 #include "../../shell/gui_navigation.h"
@@ -20,7 +21,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PLAYLISTS_DIR MUSIC_ROOT_DIR "/Playlists"
 #define FILE_FOLDER_QUEUE_BUDGET (512u * 1024u)
 #define FILE_FOLDER_QUEUE_MAX_SONGS 4096u
 
@@ -155,7 +155,7 @@ static void file_folder_job_free(file_folder_job_t * job) {
     if (!job) return;
     for (unsigned i = 0; i < job->playable_count && job->paths; i++) free((void *)job->paths[i]);
     free(job->paths);
-    gui_playlist_paths_free(job->song_paths, job->song_path_count);
+    string_list_free(job->song_paths, job->song_path_count);
     if (job->index) file_browser_index_close(job->index);
     free(job);
 }
@@ -413,12 +413,12 @@ static bool file_folder_job_start(gui_folder_action_t action, const char * sourc
                                   const char * destination, const char * playlist_name,
                                   uint64_t target_generation, lv_obj_t * return_screen) {
     if (file_folder_job) {
-        gui_playlist_paths_free(song_paths, song_path_count);
+        string_list_free(song_paths, song_path_count);
         show_info_toast(TR("Folder action is still running"));
         return false;
     }
     file_folder_job_t * job = calloc(1, sizeof(*job));
-    if (!job) { gui_playlist_paths_free(song_paths, song_path_count); show_error_toast(TR("Cannot start folder action")); return false; }
+    if (!job) { string_list_free(song_paths, song_path_count); show_error_toast(TR("Cannot start folder action")); return false; }
     job->action = action;
     job->song_paths = song_paths;
     job->song_path_count = song_path_count;
@@ -576,8 +576,8 @@ void gui_folder_actions_stop_work(void) {
 
 void gui_folder_actions_teardown(void) {
     hide_file_folder_menu();
-    if (file_folder_menu_popup) { lv_obj_delete(file_folder_menu_popup); file_folder_menu_popup = NULL; }
-    if (file_folder_menu_backdrop) { lv_obj_delete(file_folder_menu_backdrop); file_folder_menu_backdrop = NULL; }
+    ui_delete(&file_folder_menu_popup);
+    ui_delete(&file_folder_menu_backdrop);
     file_folder_menu_path[0] = '\0';
     menu_caller = NULL;
 }

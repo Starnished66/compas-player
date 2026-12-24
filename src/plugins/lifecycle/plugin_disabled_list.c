@@ -1,4 +1,5 @@
 #include "plugin_disabled_list.h"
+#include "../../library/browser/paths/library_paths.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -6,12 +7,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#ifdef HOST_BUILD
-#define MUSIC_ROOT_DIR "./music"
-#else
-#define MUSIC_ROOT_DIR "/data/mnt/sd_0"
-#endif
-#define PLUGINS_DIR MUSIC_ROOT_DIR "/.plugins"
 #define DISABLED_LIST_PATH PLUGINS_DIR "/.disabled"
 #define DISABLED_LIST_TMP_PATH DISABLED_LIST_PATH ".tmp"
 

@@ -605,10 +605,7 @@ void refresh_group_thumbnail_binding(void) {
         if (!in_viewport || !has_cover) {
             /* Off screen the image goes but the text keeps its place, so
              * scrolling back does not shift it. */
-            if (group_songs_thumbnail_images[slot]) {
-                lv_obj_delete(group_songs_thumbnail_images[slot]);
-                group_songs_thumbnail_images[slot] = NULL;
-            }
+            ui_delete(&group_songs_thumbnail_images[slot]);
             group_song_row_text_offset(row, has_cover);
             continue;
         }

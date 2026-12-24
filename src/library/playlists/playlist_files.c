@@ -75,6 +75,8 @@ static void prune_missing_playlists(void) {
     free(old);
 }
 
+static bool playlist_files_scan_complete(const char * root, char *** out_paths, int * out_count);
+
 bool playlist_files_reconcile(const char * root, bool prune_missing) {
     char ** paths = NULL;
     int count = 0;
@@ -131,7 +133,6 @@ bool playlist_files_has_active_write(void) {
     pthread_mutex_unlock(&playlist_files_mutex);
     return false;
 }
-
 
 /* Directory a file lives in, i.e. everything before its last '/' -- same
  * split every m3u_path-consuming function here needs, pulled out once
@@ -292,7 +293,9 @@ bool playlist_files_scan(const char * root, char *** out_paths, int * out_count)
     return playlist_files_scan_complete(root, out_paths, out_count) && *out_count > 0;
 }
 
-bool playlist_files_scan_complete(const char * root, char *** out_paths, int * out_count) {
+/* Recursive, complete scan: success includes an empty directory; failure
+ * never publishes a partial result. Symlink directories are not followed. */
+static bool playlist_files_scan_complete(const char * root, char *** out_paths, int * out_count) {
     *out_paths = NULL;
     *out_count = 0;
     char ** paths = NULL;
@@ -397,7 +400,6 @@ bool playlist_files_append_stream(const char * path, int count,
  * playlist_files_create() only ever write bare \n themselves, but a file
  * dropped onto the SD card by hand could have \r\n line endings. */
 
-
 static bool playlist_files_contains_locked(const char * m3u_path, const char * song_path) {
     FILE * f = fopen(m3u_path, "r");
     if (!f) return false;
@@ -424,13 +426,6 @@ static bool playlist_files_contains_locked(const char * m3u_path, const char * s
         }
     }
     fclose(f);
-    return found;
-}
-
-bool playlist_files_contains(const char *m3u_path, const char *song_path) {
-    pthread_mutex_lock(&playlist_files_mutex);
-    bool found = playlist_files_contains_locked(m3u_path, song_path);
-    pthread_mutex_unlock(&playlist_files_mutex);
     return found;
 }
 
@@ -815,13 +810,6 @@ static bool edit_entry_locked(const char * path, int from, int to) {
         ok = write_entry_blocks(path, &list);
     }
     free_entry_blocks(&list);
-    return ok;
-}
-
-bool playlist_files_edit_entry(const char * path, int from, int to) {
-    pthread_mutex_lock(&playlist_files_mutex);
-    bool ok = edit_entry_locked(path, from, to);
-    pthread_mutex_unlock(&playlist_files_mutex);
     return ok;
 }
 

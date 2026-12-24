@@ -1,4 +1,5 @@
 #include "gui_setup.h"
+#include "gui_setup_internal.h"
 #include "../../appearance/brand_marks.h"
 
 #include "../../application/gui.h"
@@ -29,20 +30,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
-
-/* Keep persisted IDs stable; new steps are appended. Display order is
- * separate because Theme and Layout sit between Plugins and Scan. */
-enum {
-    STEP_WELCOME = 0, STEP_LANGUAGE = 1, STEP_TIMEZONE = 2, STEP_WIFI = 3,
-    STEP_PLUGINS = 4, STEP_SCAN = 5, STEP_COMPLETE = 6, STEP_LAYOUT = 7, STEP_GESTURES = 8,
-    STEP_THEME = 9
-};
 static const int setup_step_order[] = {
     STEP_WELCOME, STEP_LANGUAGE, STEP_TIMEZONE, STEP_WIFI,
     STEP_PLUGINS, STEP_THEME, STEP_LAYOUT, STEP_SCAN, STEP_GESTURES, STEP_COMPLETE
 };
 
-static int setup_step_position(int value) {
+int setup_step_position(int value) {
     for (size_t i = 0; i < sizeof(setup_step_order) / sizeof(setup_step_order[0]); ++i)
         if (setup_step_order[i] == value) return (int)i;
     return -1;
@@ -55,12 +48,12 @@ static int setup_step_at_position(int position) {
     return setup_step_order[position];
 }
 static lv_obj_t * setup_screen;
-static lv_obj_t * content;
-static lv_obj_t * setup_body;
+lv_obj_t * setup_content;
+lv_obj_t * setup_body;
 static lv_obj_t * scan_switch;
 static gui_popup_t language_popup;
 static gui_popup_t keyboard_popup;
-static int step;
+int setup_step;
 static char staged_language[8];
 static bool staged_scan;
 static bool setup_scan_running;
@@ -102,7 +95,6 @@ static bool plugin_download_available[SUGGESTED_PLUGIN_COUNT];
 static bool plugin_network_connected;
 static bool plugin_catalog_rendered;
 static bool plugin_catalog_request_started;
-static void style_plugin_selection(lv_obj_t * row, const char * id);
 
 /* Cache the welcome page while the intro paints: the fade only redraws one
  * opaque image and the wordmark, not the whole widget tree. */
@@ -110,7 +102,7 @@ static lv_obj_t * intro_overlay;
 static lv_obj_t * intro_background;
 static lv_obj_t * intro_wordmark;
 /* The welcome page's own wordmark, so the intro can land on it. */
-static lv_obj_t * welcome_wordmark;
+lv_obj_t * setup_welcome_wordmark;
 static lv_draw_buf_t * intro_frame;
 static void intro_cleanup(void);
 static void intro_exec(void * obj, int32_t progress);
@@ -118,19 +110,15 @@ static void intro_exec(void * obj, int32_t progress);
 static void render_async(void * unused);
 static void finish_async(void * unused);
 
-static void no_scrollbar(lv_obj_t * obj) {
+void setup_no_scrollbar(lv_obj_t * obj) {
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
 }
 
-bool gui_setup_is_active(void) {
-    return setup_screen && lv_screen_active() == setup_screen;
-}
-
 lv_obj_t * gui_setup_get_screen(void) { return setup_screen; }
 
-static lv_obj_t * label(lv_obj_t * parent, const char * text, gui_font_role_t role,
-                        lv_color_t color, int32_t width) {
+lv_obj_t * setup_label(lv_obj_t * parent, const char * text, gui_font_role_t role,
+                       lv_color_t color, int32_t width) {
     lv_obj_t * obj = lv_label_create(parent);
     lv_label_set_text(obj, text);
     lv_label_set_long_mode(obj, LV_LABEL_LONG_WRAP);
@@ -139,21 +127,11 @@ static lv_obj_t * label(lv_obj_t * parent, const char * text, gui_font_role_t ro
     lv_obj_set_style_text_color(obj, color, 0);
     lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_LEFT, 0);
     lv_obj_set_style_pad_all(obj, 0, 0);
-    no_scrollbar(obj);
+    setup_no_scrollbar(obj);
     return obj;
 }
-
-/* Quick Setup is always KDE Breeze Dark, whatever theme is active: the
- * native palette, one grouped surface per step with a Breeze frame outline,
- * and the accent kept for the primary action, progress and selection. */
-#define SETUP_BG      lv_color_hex(GUI_COLOR_SCREEN)
-#define SETUP_SURFACE lv_color_hex(GUI_COLOR_ROW)
-#define SETUP_TEXT    lv_color_hex(GUI_COLOR_PRIMARY)
-#define SETUP_MUTED   lv_color_hex(GUI_COLOR_SECONDARY)
-#define SETUP_RADIUS  BOARD_SCALE_PX(12)
-#define SETUP_FRAME_W BOARD_SCALE_PX(2)
-static lv_color_t setup_frame(void) { return lv_color_mix(SETUP_TEXT, SETUP_SURFACE, 51); }
-static lv_color_t setup_pressed(void) { return lv_color_mix(SETUP_TEXT, SETUP_SURFACE, 32); }
+lv_color_t setup_frame(void) { return lv_color_mix(SETUP_TEXT, SETUP_SURFACE, 51); }
+lv_color_t setup_pressed(void) { return lv_color_mix(SETUP_TEXT, SETUP_SURFACE, 32); }
 /* The accent as text on a setup surface: lightened toward the text color
  * just until it reaches WCAG's 4.5:1, so a dark accent still reads. */
 static lv_color_t setup_accent_text(void) {
@@ -164,12 +142,12 @@ static lv_color_t setup_accent_text(void) {
     }
     return SETUP_TEXT;
 }
-static lv_color_t setup_on_accent(void) {
+lv_color_t setup_on_accent(void) {
     return lv_color_hex(gui_theme_prefers_light_text(accent_lv_color())
                         ? GUI_BREEZE_TEXT_ON_DARK : GUI_BREEZE_TEXT_ON_LIGHT);
 }
 
-static lv_obj_t * button(lv_obj_t * parent, const char * text, bool primary, lv_event_cb_t cb) {
+lv_obj_t * setup_button(lv_obj_t * parent, const char * text, bool primary, lv_event_cb_t cb) {
     lv_obj_t * obj = lv_button_create(parent);
     lv_obj_set_width(obj, LV_PCT(100));
     lv_obj_set_height(obj, BOARD_SCALE_PX(primary ? 64 : 56));
@@ -193,7 +171,7 @@ static lv_obj_t * button(lv_obj_t * parent, const char * text, bool primary, lv_
 }
 
 /* A framed surface holding rows, like a Settings list. */
-static lv_obj_t * setup_group(lv_obj_t * parent) {
+lv_obj_t * setup_group(lv_obj_t * parent) {
     lv_obj_t * group = lv_obj_create(parent);
     lv_obj_set_size(group, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(group, SETUP_SURFACE, 0);
@@ -205,7 +183,7 @@ static lv_obj_t * setup_group(lv_obj_t * parent) {
     lv_obj_set_style_pad_all(group, 0, 0);
     lv_obj_set_style_pad_row(group, 0, 0);
     lv_obj_set_flex_flow(group, LV_FLEX_FLOW_COLUMN);
-    no_scrollbar(group);
+    setup_no_scrollbar(group);
     return group;
 }
 
@@ -214,10 +192,10 @@ static void schedule_render(void) {
     lv_async_call(render_async, NULL);
 }
 static void save_progress_from(const char * source) {
-    current_settings.setup_step = step;
+    current_settings.setup_step = setup_step;
     settings_save_async(&current_settings);
-    DB_LOG("SETUP_NAV", "save source=%s step=%d setup_complete=%d setup_started=%d scan_running=%d",
-           source ? source : "unknown", step, current_settings.setup_complete,
+    DB_LOG("SETUP_NAV", "save source=%s setup_step=%d setup_complete=%d setup_started=%d scan_running=%d",
+           source ? source : "unknown", setup_step, current_settings.setup_complete,
            setup_started, setup_scan_running);
     (void)db_log_flush();
 }
@@ -235,29 +213,29 @@ static bool installation_blocks_navigation(void) {
     return true;
 }
 static void advance_step(const char * source) {
-    int previous_step = step;
-    int position = setup_step_position(step);
-    if (position >= 0) step = setup_step_at_position(position + 1);
-    if (step == STEP_TIMEZONE || step == STEP_WIFI) gui_network_setup_wifi_prepare();
+    int previous_step = setup_step;
+    int position = setup_step_position(setup_step);
+    if (position >= 0) setup_step = setup_step_at_position(position + 1);
+    if (setup_step == STEP_TIMEZONE || setup_step == STEP_WIFI) gui_network_setup_wifi_prepare();
     DB_LOG("SETUP_NAV", "advance source=%s before=%d after=%d", source ? source : "unknown",
-           previous_step, step);
+           previous_step, setup_step);
     save_progress_from("advance");
     schedule_render();
 }
-static void skip_cb(lv_event_t * e) {
+void setup_skip_cb(lv_event_t * e) {
     (void)e;
     if (installation_blocks_navigation()) return;
-    if (step == STEP_PLUGINS) gui_setup_plugins_clear_selection();
+    if (setup_step == STEP_PLUGINS) gui_setup_plugins_clear_selection();
     advance_step("skip");
 }
 static void next_cb(lv_event_t * e) {
     (void)e;
     if (installation_blocks_navigation()) return;
-    if (step == STEP_LANGUAGE) {
+    if (setup_step == STEP_LANGUAGE) {
         if (strcmp(staged_language, current_settings.language) != 0) {
             snprintf(current_settings.language, sizeof(current_settings.language), "%s", staged_language);
             i18n_set_language(staged_language);
-            step = setup_step_at_position(setup_step_position(step) + 1);
+            setup_step = setup_step_at_position(setup_step_position(setup_step) + 1);
             save_progress_from("language-next");
             gui_reload_request();
             return;
@@ -265,17 +243,17 @@ static void next_cb(lv_event_t * e) {
     }
     advance_step("continue");
 }
-static void back_cb(lv_event_t * e) {
+void setup_back_cb(lv_event_t * e) {
     lv_indev_t * indev = lv_indev_active();
     lv_point_t point = {0, 0};
     if (indev) lv_indev_get_point(indev, &point);
     lv_obj_t * target = e ? lv_event_get_target(e) : NULL;
-    DB_LOG("SETUP_NAV", "back event step=%d target=%p target_valid=%d indev=%p point=%d,%d",
-           step, (void *)target, target && lv_obj_is_valid(target), (void *)indev, point.x, point.y);
+    DB_LOG("SETUP_NAV", "back event setup_step=%d target=%p target_valid=%d indev=%p point=%d,%d",
+           setup_step, (void *)target, target && lv_obj_is_valid(target), (void *)indev, point.x, point.y);
     (void)db_log_flush();
     if (installation_blocks_navigation()) return;
-    int position = setup_step_position(step);
-    if (position > 0) step = setup_step_at_position(position - 1);
+    int position = setup_step_position(setup_step);
+    if (position > 0) setup_step = setup_step_at_position(position - 1);
     save_progress_from("back");
     schedule_render();
 }
@@ -346,13 +324,13 @@ static void setup_release_storage(bool success) {
 }
 static void setup_scan_completed(bool success) {
     setup_scan_running = false;
-    DB_LOG("SETUP_NAV", "scan callback success=%d step=%d", success, step);
+    DB_LOG("SETUP_NAV", "scan callback success=%d setup_step=%d", success, setup_step);
     (void)db_log_flush();
     setup_release_storage(success);
 }
 static void start_setup_scan_async(void * unused) {
     (void)unused;
-    if (!setup_screen || step != STEP_SCAN) return;
+    if (!setup_screen || setup_step != STEP_SCAN) return;
     char error[256];
     if (!plugin_store_storage_writable(error, sizeof(error))) {
         setup_scan_running = false;
@@ -380,7 +358,7 @@ static void apply_staged_theme(void) {
     if (!gui_themes_select(staged_theme)) show_error_toast(TR("Could not apply theme"));
 }
 static void setup_batch_finished(void) {
-    if (!setup_screen || step != STEP_SCAN) return;
+    if (!setup_screen || setup_step != STEP_SCAN) return;
     apply_staged_theme(); /* the reload below (or its retry) shows it */
     /* A built-in card already set player_layout; only a downloaded one replaces it. */
     if (staged_layout_plugin[0] && gui_setup_plugins_layout_ready()) {
@@ -468,10 +446,10 @@ static void language_select_cb(lv_event_t * e) {
         current_settings.keyboard_layout = keyboard_layout_for_language(code);
     snprintf(staged_language, sizeof(staged_language), "%s", code);
     snprintf(current_settings.language, sizeof(current_settings.language), "%s", code);
-    current_settings.setup_step = step;
+    current_settings.setup_step = setup_step;
     settings_save_async(&current_settings);
     i18n_set_language(code);
-    DB_LOG("SETUP_NAV", "language changed step=%d persisted_step=%d", step,
+    DB_LOG("SETUP_NAV", "language changed setup_step=%d persisted_step=%d", setup_step,
            current_settings.setup_step);
     (void)db_log_flush();
     gui_reload_request();
@@ -543,7 +521,7 @@ static void build_choice_popup(gui_popup_t * popup, lv_event_cb_t close_cb, cons
         lv_obj_set_style_pad_left(row, BOARD_SCALE_PX(16), 0);
         lv_obj_set_style_pad_right(row, BOARD_SCALE_PX(16), 0);
     }
-    lv_obj_t * cancel = button(popup->popup, TR("Cancel"), false, close_cb);
+    lv_obj_t * cancel = setup_button(popup->popup, TR("Cancel"), false, close_cb);
     (void)cancel;
 }
 
@@ -623,14 +601,14 @@ static void plugin_network_refresh(void) {
 }
 static void connect_plugins_wifi_cb(lv_event_t * e) {
     (void)e;
-    step = STEP_WIFI;
+    setup_step = STEP_WIFI;
     gui_network_setup_wifi_prepare();
     save_progress_from("return-wifi");
     schedule_render();
 }
 static void plugin_network_poll(lv_timer_t * timer) {
     (void)timer;
-    if (step != STEP_PLUGINS) return;
+    if (setup_step != STEP_PLUGINS) return;
     plugin_network_refresh();
     if (gui_setup_plugins_busy()) return;
     if (plugin_catalog_notice && gui_network_setup_wifi_connected()) {
@@ -653,11 +631,11 @@ static void plugin_network_poll(lv_timer_t * timer) {
         const char * id = suggested_plugin_ids[i];
         lv_obj_t * check = lv_obj_get_child(row, lv_obj_get_child_count(row) - 1);
         if (lv_obj_has_state(check, LV_STATE_CHECKED) != gui_setup_plugins_is_selected(id))
-            style_plugin_selection(row, id);
+            setup_style_plugin_selection(row, id);
     }
 }
 static void setup_plugin_picker_done(void) {
-    if (step == STEP_PLUGINS && !installation_blocks_navigation()) next_cb(NULL);
+    if (setup_step == STEP_PLUGINS && !installation_blocks_navigation()) next_cb(NULL);
 }
 static void open_plugins_cb(lv_event_t * e) {
     (void)e;
@@ -753,7 +731,7 @@ static void add_theme_grid(lv_obj_t * parent) {
 }
 static void setup_layout_catalog_poll(lv_timer_t * timer) {
     (void)timer;
-    if (!setup_screen || step != STEP_LAYOUT) return;
+    if (!setup_screen || setup_step != STEP_LAYOUT) return;
     if (!gui_navigation_is_top(setup_screen) || gui_navigation_transition_in_progress()) return;
     bool ready = gui_plugin_store_setup_catalog_ready();
     if (ready) {
@@ -776,7 +754,7 @@ static void open_player_layouts_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     (void)gui_plugin_store_open_layout_picker(setup_layout_is_selected, setup_layout_selected);
 }
-static void style_plugin_selection(lv_obj_t * row, const char * id) {
+void setup_style_plugin_selection(lv_obj_t * row, const char * id) {
     bool selected = gui_setup_plugins_is_selected(id);
     lv_obj_set_style_border_color(row, selected ? accent_lv_color() : setup_frame(), 0);
     lv_obj_t * mark = lv_obj_get_child(row, lv_obj_get_child_count(row) - 1);
@@ -809,12 +787,12 @@ static void toggle_suggested_plugin(lv_obj_t * row, const char * id) {
         return;
     }
     gui_setup_plugins_toggle(id, plugin.name[0] ? plugin.name : id);
-    style_plugin_selection(row, id);
+    setup_style_plugin_selection(row, id);
 }
-static void suggested_plugin_cb(lv_event_t * e) {
+void setup_suggested_plugin_cb(lv_event_t * e) {
     toggle_suggested_plugin(lv_event_get_target(e), lv_event_get_user_data(e));
 }
-static void suggested_checkbox_cb(lv_event_t * e) {
+void setup_suggested_checkbox_cb(lv_event_t * e) {
     toggle_suggested_plugin(lv_obj_get_parent(lv_event_get_target(e)), lv_event_get_user_data(e));
 }
 
@@ -884,472 +862,35 @@ static void add_timezone_map(lv_obj_t * parent) {
     lv_obj_add_event_cb(map, timezone_map_draw, LV_EVENT_DRAW_MAIN, NULL);
 }
 
-/* A step heading with its badge: a Breeze button-like square holding a
- * monochrome glyph, the title beside it. */
-typedef enum { BADGE_GLYPH, BADGE_TILES, BADGE_DISC } setup_badge_t;
-
-static void add_badge_title(lv_obj_t * parent, setup_badge_t kind, const char * glyph, const char * title) {
-    bool round = kind != BADGE_GLYPH || strcmp(glyph, LV_SYMBOL_WIFI) == 0;
-    lv_obj_t * line = lv_obj_create(parent);
-    lv_obj_set_size(line, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(line, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(line, 0, 0);
-    lv_obj_set_style_pad_all(line, 0, 0);
-    lv_obj_set_style_pad_column(line, BOARD_SCALE_PX(14), 0);
-    lv_obj_set_flex_flow(line, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(line, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    no_scrollbar(line);
-    lv_obj_t * badge = lv_obj_create(line);
-    lv_obj_set_size(badge, BOARD_SCALE_PX(56), BOARD_SCALE_PX(56));
-    lv_obj_set_style_radius(badge, round ? LV_RADIUS_CIRCLE : SETUP_RADIUS, 0);
-    lv_obj_set_style_bg_color(badge, lv_color_hex(GUI_COLOR_PANEL), 0);
-    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(badge, LV_MAX(1, SETUP_FRAME_W / 2), 0);
-    lv_obj_set_style_border_color(badge, lv_color_mix(SETUP_TEXT, lv_color_hex(GUI_COLOR_PANEL), 51), 0);
-    lv_obj_set_style_pad_all(badge, 0, 0);
-    no_scrollbar(badge);
-    if (kind == BADGE_DISC) {
-        /* Your music: a small record, darker than the badge, outlined. */
-        lv_obj_t * disc = lv_obj_create(badge);
-        lv_obj_set_size(disc, BOARD_SCALE_PX(38), BOARD_SCALE_PX(38));
-        lv_obj_center(disc);
-        lv_obj_set_style_radius(disc, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(disc, SETUP_BG, 0);
-        lv_obj_set_style_bg_opa(disc, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(disc, LV_MAX(1, SETUP_FRAME_W / 2), 0);
-        lv_obj_set_style_border_color(disc, SETUP_MUTED, 0);
-        no_scrollbar(disc);
-        lv_obj_t * center = lv_obj_create(disc);
-        lv_obj_set_size(center, BOARD_SCALE_PX(14), BOARD_SCALE_PX(14));
-        lv_obj_center(center);
-        lv_obj_set_style_radius(center, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(center, SETUP_TEXT, 0);
-        lv_obj_set_style_bg_opa(center, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(center, 0, 0);
-        no_scrollbar(center);
-        lv_obj_t * heading = label(line, title, GUI_FONT_ROLE_TITLE, SETUP_TEXT, 0);
-        lv_obj_set_flex_grow(heading, 1);
-        return;
-    }
-    if (kind == BADGE_TILES) {
-        /* Plugins: a 2x2 grid of tiles, the first one brighter. */
-        lv_obj_t * grid = lv_obj_create(badge);
-        lv_obj_set_size(grid, BOARD_SCALE_PX(44), BOARD_SCALE_PX(44));
-        lv_obj_center(grid);
-        lv_obj_set_style_bg_opa(grid, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(grid, 0, 0);
-        lv_obj_set_style_pad_all(grid, 0, 0);
-        lv_obj_set_style_pad_row(grid, BOARD_SCALE_PX(5), 0);
-        lv_obj_set_style_pad_column(grid, BOARD_SCALE_PX(5), 0);
-        lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
-        lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        no_scrollbar(grid);
-        for (int i = 0; i < 4; ++i) {
-            lv_obj_t * tile = lv_obj_create(grid);
-            lv_obj_set_size(tile, BOARD_SCALE_PX(18), BOARD_SCALE_PX(18));
-            lv_obj_set_style_radius(tile, BOARD_SCALE_PX(5), 0);
-            lv_obj_set_style_bg_color(tile, i == 0 ? SETUP_TEXT : SETUP_MUTED, 0);
-            lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-            lv_obj_set_style_border_width(tile, 0, 0);
-            no_scrollbar(tile);
-        }
-        lv_obj_t * heading = label(line, title, GUI_FONT_ROLE_TITLE, SETUP_TEXT, 0);
-        lv_obj_set_flex_grow(heading, 1);
-        return;
-    }
-    lv_obj_t * mark = lv_label_create(badge);
-    lv_label_set_text(mark, glyph);
-    lv_obj_set_style_text_font(mark, gui_theme_font(GUI_FONT_ROLE_TITLE), 0);
-    lv_obj_set_style_text_color(mark, SETUP_TEXT, 0);
-    lv_obj_center(mark);
-    /* The Wi-Fi glyph's box is centred, but its weight sits in the wide top
-     * arcs; nudge it down so it reads as centred in the circle. */
-    if (strcmp(glyph, LV_SYMBOL_WIFI) == 0) lv_obj_set_style_translate_y(mark, BOARD_SCALE_PX(3), 0);
-    no_scrollbar(mark);
-    lv_obj_t * heading = label(line, title, GUI_FONT_ROLE_TITLE, SETUP_TEXT, 0);
-    lv_obj_set_flex_grow(heading, 1);
-}
-
-/* A padded card on the group surface, for buttons and captions. */
-static lv_obj_t * setup_card(lv_obj_t * parent) {
-    lv_obj_t * card = setup_group(parent);
-    lv_obj_set_style_pad_all(card, BOARD_SCALE_PX(16), 0);
-    lv_obj_set_style_pad_row(card, BOARD_SCALE_PX(10), 0);
-    return card;
-}
-
-static void add_page_title(lv_obj_t * parent, const char * title, const char * detail) {
-    if (title) label(parent, title, GUI_FONT_ROLE_TITLE, SETUP_TEXT, LV_PCT(100));
-    if (detail) {
-        lv_obj_t * sub = label(parent, detail, GUI_FONT_ROLE_BODY, SETUP_MUTED, LV_PCT(100));
-        lv_obj_set_style_text_line_space(sub, BOARD_SCALE_PX(3), 0);
-    }
-}
-
-/* Back, the "Quick setup" title, and Skip where a step may be skipped. */
-static void add_header(void) {
-    lv_obj_t * header = lv_obj_create(content);
-    lv_obj_set_width(header, LV_PCT(100));
-    lv_obj_set_height(header, BOARD_SCALE_PX(60));
-    lv_obj_set_style_bg_opa(header, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(header, 0, 0);
-    lv_obj_set_style_pad_all(header, 0, 0);
-    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    no_scrollbar(header);
-    lv_obj_t * back = lv_button_create(header);
-    lv_obj_set_size(back, BOARD_SCALE_PX(56), BOARD_SCALE_PX(56));
-    lv_obj_set_style_bg_opa(back, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_bg_color(back, setup_pressed(), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(back, LV_OPA_COVER, LV_STATE_PRESSED);
-    lv_obj_set_style_radius(back, SETUP_RADIUS, 0);
-    lv_obj_set_style_border_width(back, 0, 0);
-    lv_obj_set_style_shadow_width(back, 0, 0);
-    lv_obj_set_style_pad_all(back, 0, 0);
-    no_scrollbar(back);
-    if (step > STEP_WELCOME) {
-        lv_obj_add_event_cb(back, back_cb, LV_EVENT_CLICKED, NULL);
-        lv_obj_t * arrow = lv_label_create(back);
-        lv_label_set_text(arrow, LV_SYMBOL_LEFT);
-        lv_obj_set_style_text_font(arrow, gui_theme_font(GUI_FONT_ROLE_ROW), 0);
-        lv_obj_set_style_text_color(arrow, SETUP_TEXT, 0);
-        lv_obj_center(arrow);
-        no_scrollbar(arrow);
-    } else {
-        lv_obj_remove_flag(back, LV_OBJ_FLAG_CLICKABLE);
-    }
-    lv_obj_t * kicker = lv_label_create(header);
-    lv_label_set_text(kicker, TR("Quick setup"));
-    lv_obj_set_style_text_font(kicker, gui_theme_font(GUI_FONT_ROLE_ROW), 0);
-    lv_obj_set_style_text_color(kicker, SETUP_TEXT, 0);
-    lv_label_set_long_mode(kicker, LV_LABEL_LONG_DOT);
-    lv_obj_set_size(kicker, 0, lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_ROW)));
-    lv_obj_set_flex_grow(kicker, 1);
-    no_scrollbar(kicker);
-    if (step == STEP_WIFI || step == STEP_PLUGINS) {
-        lv_obj_t * skip = button(header, TR("Skip for now"), false, skip_cb);
-        lv_point_t skip_text_size;
-        lv_text_get_size(&skip_text_size, TR("Skip for now"), gui_theme_font(GUI_FONT_ROLE_STATUS),
-                         0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        int32_t skip_width = skip_text_size.x + BOARD_SCALE_PX(28);
-        if (skip_width < BOARD_SCALE_PX(120)) skip_width = BOARD_SCALE_PX(120);
-        if (skip_width > BOARD_SCALE_PX(160)) skip_width = BOARD_SCALE_PX(160);
-        /* Keep the step title's normal size beside Skip; only a translation
-         * too long for the remaining space drops to the smaller font. */
-        lv_point_t title_size;
-        lv_text_get_size(&title_size, TR("Quick setup"), gui_theme_font(GUI_FONT_ROLE_ROW),
-                         0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        int32_t room = lv_display_get_horizontal_resolution(NULL) - 2 * BOARD_SCALE_PX(20) -
-                       BOARD_SCALE_PX(56) - skip_width - 2 * lv_obj_get_style_pad_column(header, 0);
-        if (title_size.x > room) {
-            lv_obj_set_style_text_font(kicker, gui_theme_font(GUI_FONT_ROLE_STATUS), 0);
-            lv_obj_set_height(kicker, lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_STATUS)));
-        }
-        lv_obj_set_size(skip, skip_width, BOARD_SCALE_PX(56));
-        lv_obj_set_style_pad_ver(skip, 0, 0);
-        lv_obj_set_style_pad_hor(skip, BOARD_SCALE_PX(8), 0);
-        lv_obj_t * skip_caption = lv_obj_get_child(skip, 0);
-        lv_obj_set_width(skip_caption, LV_PCT(100));
-        lv_label_set_long_mode(skip_caption, LV_LABEL_LONG_WRAP);
-        lv_obj_set_style_text_align(skip_caption, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_font(skip_caption, gui_theme_font(GUI_FONT_ROLE_STATUS), 0);
-        lv_obj_set_ext_click_area(skip, BOARD_SCALE_PX(6));
-    }
-}
-
-/* One thin bar: how far through the steps this page is. */
-static void add_progress(void) {
-    const int total = setup_step_position(STEP_GESTURES);
-    int done = setup_step_position(step);
-    if (done > total) done = total;
-    lv_obj_t * track = lv_obj_create(content);
-    lv_obj_set_size(track, LV_PCT(100), BOARD_SCALE_PX(4));
-    lv_obj_set_style_bg_color(track, setup_frame(), 0);
-    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(track, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(track, 0, 0);
-    lv_obj_set_style_pad_all(track, 0, 0);
-    no_scrollbar(track);
-    lv_obj_t * fill = lv_obj_create(track);
-    lv_obj_set_size(fill, LV_PCT(total > 0 ? done * 100 / total : 0), LV_PCT(100));
-    lv_obj_set_style_bg_color(fill, accent_lv_color(), 0);
-    lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(fill, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(fill, 0, 0);
-    no_scrollbar(fill);
-}
-
-static void welcome_wordmark_deleted_cb(lv_event_t * e) {
-    (void)e;
-    welcome_wordmark = NULL;
-}
-
-/* One alpha-only brand image tinted with color and scaled for the panel. */
-static lv_obj_t * brand_image(lv_obj_t * parent, const lv_image_dsc_t * src, lv_color_t color) {
-    lv_obj_t * image = lv_image_create(parent);
-    lv_image_set_src(image, src);
-    lv_obj_set_style_image_recolor(image, color, 0);
-    lv_obj_set_style_image_recolor_opa(image, LV_OPA_COVER, 0);
-    if (BOARD_SCREEN_WIDTH != BOARD_REFERENCE_WIDTH) {
-        lv_image_set_scale(image, LV_SCALE_NONE * BOARD_SCREEN_WIDTH / BOARD_REFERENCE_WIDTH);
-        lv_obj_set_size(image, BOARD_SCALE_PX(src->header.w), BOARD_SCALE_PX(src->header.h));
-    }
-    lv_obj_remove_flag(image, LV_OBJ_FLAG_CLICKABLE);
-    no_scrollbar(image);
-    return image;
-}
-
-/* The "compás" wordmark above the setup overview. */
-static void add_brand_wordmark(lv_obj_t * parent) {
-    lv_obj_t * holder = lv_obj_create(parent);
-    lv_obj_set_size(holder, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(holder, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(holder, 0, 0);
-    lv_obj_set_style_pad_all(holder, 0, 0);
-    lv_obj_set_style_pad_top(holder, BOARD_SCALE_PX(44), 0);
-    lv_obj_set_style_pad_bottom(holder, BOARD_SCALE_PX(36), 0);
-    lv_obj_set_flex_flow(holder, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(holder, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    no_scrollbar(holder);
-    welcome_wordmark = brand_image(holder, &brand_wordmark, SETUP_TEXT);
-    lv_obj_add_event_cb(holder, welcome_wordmark_deleted_cb, LV_EVENT_DELETE, NULL);
-}
-
-
-static const char * const journey_icons[] = {
-    LV_SYMBOL_SETTINGS, LV_SYMBOL_GPS, LV_SYMBOL_WIFI, LV_SYMBOL_LIST,
-    LV_SYMBOL_IMAGE, LV_SYMBOL_AUDIO
-};
-static const char * const journey_names[] = {
-    N_("Language"), N_("Time zone"), N_("Wi-Fi"), N_("Plugins"),
-    N_("Layout"), N_("Music")
-};
-
-static void journey_chip_size_cb(lv_event_t * event) {
-    if (lv_event_get_code(event) != LV_EVENT_SIZE_CHANGED) return;
-    lv_obj_t * chip = lv_event_get_current_target(event);
-    lv_obj_t * icon = lv_obj_get_child(chip, 0);
-    lv_obj_t * name = lv_obj_get_child(chip, 1);
-    if (!icon || !name) return;
-
-    int32_t available = lv_obj_get_width(chip) -
-        lv_obj_get_style_pad_left(chip, 0) - lv_obj_get_style_pad_right(chip, 0) -
-        lv_obj_get_width(icon) - lv_obj_get_style_pad_column(chip, 0);
-    if (available < 1) available = 1;
-    lv_point_t text_size;
-    lv_text_get_size(&text_size, lv_label_get_text(name), lv_obj_get_style_text_font(name, 0),
-                     0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    int32_t name_width = text_size.x < available ? text_size.x : available;
-    if (name_width < 1) name_width = 1;
-    if (lv_obj_get_width(name) != name_width) lv_obj_set_width(name, name_width);
-}
-
-/* The steps ahead, on the welcome page; the current one is outlined. */
-static void add_journey(void) {
-    const lv_font_t * icon_font = gui_theme_font(GUI_FONT_ROLE_ROW);
-    int32_t icon_column_width = BOARD_SCALE_PX(32);
-    for (size_t i = 0; i < sizeof(journey_icons) / sizeof(journey_icons[0]); ++i) {
-        lv_point_t icon_size;
-        lv_text_get_size(&icon_size, journey_icons[i], icon_font, 0, 0,
-                         LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-        if (icon_size.x > icon_column_width) icon_column_width = icon_size.x;
-    }
-    lv_obj_t * panel = setup_group(setup_body);
-    /* The welcome overview absorbs the remaining body height so its entries
-     * are spaced through the card and the action remains anchored below. */
-    lv_obj_set_height(panel, 0);
-    lv_obj_set_flex_grow(panel, 1);
-    lv_obj_set_style_pad_all(panel, BOARD_SCALE_PX(12), 0);
-    lv_obj_set_style_pad_row(panel, BOARD_SCALE_PX(8), 0);
-    lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_SPACE_BETWEEN,
-                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    no_scrollbar(panel);
-    lv_obj_t * heading = lv_label_create(panel);
-    lv_label_set_text(heading, TR("Your setup journey"));
-    lv_obj_set_width(heading, LV_PCT(100));
-    lv_label_set_long_mode(heading, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(heading, gui_theme_font(GUI_FONT_ROLE_STATUS), 0);
-    lv_obj_set_style_text_color(heading, SETUP_MUTED, 0);
-    lv_obj_set_style_text_align(heading, LV_TEXT_ALIGN_CENTER, 0);
-    const int position = setup_step_position(step);
-    for (int row_index = 0; row_index < 3; ++row_index) {
-        lv_obj_t * row = lv_obj_create(panel);
-        lv_obj_set_width(row, LV_PCT(100));
-        lv_obj_set_height(row, 0);
-        lv_obj_set_flex_grow(row, 1);
-        lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(row, 0, 0);
-        lv_obj_set_style_pad_all(row, 0, 0);
-        lv_obj_set_style_pad_column(row, BOARD_SCALE_PX(6), 0);
-        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        no_scrollbar(row);
-        int start = row_index * 2;
-        int end = start + 2;
-        if (end > 6) end = 6;
-        for (int i = start; i < end; ++i) {
-            lv_obj_t * chip = lv_obj_create(row);
-            lv_obj_set_height(chip, LV_PCT(100));
-            lv_obj_set_flex_grow(chip, 1);
-            /* Breeze buttons: Button background, rounded rectangle, frame
-             * outline; the accent outlines only the current step. */
-            lv_obj_set_style_bg_color(chip, lv_color_hex(GUI_COLOR_PANEL), 0);
-            lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
-            lv_obj_set_style_radius(chip, SETUP_RADIUS, 0);
-            lv_obj_set_style_border_width(chip, LV_MAX(1, SETUP_FRAME_W / 2), 0);
-            lv_obj_set_style_border_color(chip, i + 1 == position ? accent_lv_color()
-                : lv_color_mix(SETUP_TEXT, lv_color_hex(GUI_COLOR_PANEL), 51), 0);
-            no_scrollbar(chip);
-            lv_obj_set_style_pad_top(chip, 0, 0);
-            lv_obj_set_style_pad_bottom(chip, 0, 0);
-            lv_obj_set_style_pad_left(chip, BOARD_SCALE_PX(9), 0);
-            lv_obj_set_style_pad_right(chip, BOARD_SCALE_PX(9), 0);
-            lv_obj_set_flex_flow(chip, LV_FLEX_FLOW_ROW);
-            lv_obj_set_style_pad_column(chip, BOARD_SCALE_PX(10), 0);
-            lv_obj_set_flex_align(chip, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-            lv_obj_add_event_cb(chip, journey_chip_size_cb, LV_EVENT_SIZE_CHANGED, NULL);
-            lv_obj_t * icon = lv_label_create(chip);
-            lv_label_set_text(icon, journey_icons[i]);
-            lv_obj_set_width(icon, icon_column_width);
-            lv_obj_set_style_text_color(icon, i + 1 <= position ? accent_lv_color() : SETUP_MUTED, 0);
-            lv_obj_set_style_text_font(icon, icon_font, 0);
-            lv_obj_set_style_text_align(icon, LV_TEXT_ALIGN_CENTER, 0);
-            lv_obj_t * name = lv_label_create(chip);
-            lv_label_set_text(name, TR(journey_names[i]));
-            lv_obj_set_style_text_color(name, SETUP_TEXT, 0);
-            lv_obj_set_style_text_font(name, gui_theme_font(
-                BOARD_SCREEN_WIDTH < BOARD_REFERENCE_WIDTH ? GUI_FONT_ROLE_BODY : GUI_FONT_ROLE_ROW), 0);
-            lv_obj_set_width(name, LV_SIZE_CONTENT);
-            lv_label_set_long_mode(name, LV_LABEL_LONG_WRAP);
-            no_scrollbar(icon);
-            no_scrollbar(name);
-        }
-    }
-}
-
-/* A suggested plugin card: icon, name and description, and its checkbox as
- * the last child (plugin_network_refresh() and style_plugin_selection()
- * rely on that). A selected card is outlined in the accent. */
-static lv_obj_t * suggested_plugin(lv_obj_t * parent, const char * name, const char * description,
-                                   const char * id, bool equalizer) {
-    lv_obj_t * row = lv_obj_create(parent);
-    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(row, BOARD_SCALE_PX(88), 0);
-    lv_obj_set_style_radius(row, SETUP_RADIUS, 0);
-    lv_obj_set_style_bg_color(row, SETUP_SURFACE, 0);
-    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(row, setup_pressed(), LV_STATE_PRESSED);
-    lv_obj_set_style_border_width(row, SETUP_FRAME_W, 0);
-    lv_obj_set_style_border_color(row, setup_frame(), 0);
-    lv_obj_set_style_pad_all(row, BOARD_SCALE_PX(16), 0);
-    lv_obj_set_style_pad_column(row, BOARD_SCALE_PX(14), 0);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    no_scrollbar(row);
-    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(row, suggested_plugin_cb, LV_EVENT_CLICKED, (void *)id);
-    lv_obj_t * badge = lv_obj_create(row);
-    lv_obj_set_size(badge, BOARD_SCALE_PX(56), BOARD_SCALE_PX(56));
-    lv_obj_set_style_radius(badge, SETUP_RADIUS, 0);
-    lv_obj_set_style_bg_color(badge, lv_color_hex(GUI_COLOR_PANEL), 0);
-    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(badge, LV_MAX(1, SETUP_FRAME_W / 2), 0);
-    lv_obj_set_style_border_color(badge, lv_color_mix(SETUP_TEXT, lv_color_hex(GUI_COLOR_PANEL), 51), 0);
-    lv_obj_set_style_pad_all(badge, 0, 0);
-    no_scrollbar(badge);
-    lv_obj_remove_flag(badge, LV_OBJ_FLAG_CLICKABLE);
-    if (equalizer) {
-        static const int heights[] = { 16, 30, 22 };
-        for (int i = 0; i < 3; ++i) {
-            lv_obj_t * bar = lv_obj_create(badge);
-            lv_obj_set_size(bar, BOARD_SCALE_PX(5), BOARD_SCALE_PX(heights[i]));
-            lv_obj_align(bar, LV_ALIGN_CENTER, BOARD_SCALE_PX((i - 1) * 11), 0);
-            lv_obj_set_style_radius(bar, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(bar, SETUP_TEXT, 0);
-            lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-            lv_obj_set_style_border_width(bar, 0, 0);
-            no_scrollbar(bar);
-            lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
-        }
-    } else {
-        lv_obj_t * glyph = label(badge, LV_SYMBOL_VOLUME_MAX, GUI_FONT_ROLE_ROW, SETUP_TEXT, LV_SIZE_CONTENT);
-        lv_obj_center(glyph);
-    }
-    lv_obj_t * text = lv_obj_create(row);
-    lv_obj_set_size(text, 0, LV_SIZE_CONTENT);
-    lv_obj_set_flex_grow(text, 1);
-    lv_obj_set_style_bg_opa(text, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(text, 0, 0);
-    lv_obj_set_style_pad_all(text, 0, 0);
-    lv_obj_set_style_pad_row(text, BOARD_SCALE_PX(5), 0);
-    lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
-    no_scrollbar(text);
-    lv_obj_remove_flag(text, LV_OBJ_FLAG_CLICKABLE);
-    label(text, name, GUI_FONT_ROLE_BODY, SETUP_TEXT, LV_PCT(100));
-    lv_obj_t * desc = label(text, description, GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
-    lv_label_set_long_mode(desc, LV_LABEL_LONG_DOT);
-    lv_obj_set_height(desc, 2 * lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)));
-    lv_obj_t * check = lv_checkbox_create(row);
-    lv_checkbox_set_text(check, "");
-    lv_obj_set_style_text_font(check, gui_theme_font(GUI_FONT_ROLE_ROW), 0);
-    lv_obj_set_style_bg_opa(check, LV_OPA_TRANSP, LV_PART_INDICATOR);
-    lv_obj_set_style_border_color(check, setup_frame(), LV_PART_INDICATOR);
-    lv_obj_set_style_border_width(check, SETUP_FRAME_W, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(check, BOARD_SCALE_PX(6), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(check, accent_lv_color(), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_opa(check, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_border_color(check, accent_lv_color(), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_image_src(check, LV_SYMBOL_OK, LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_text_font(check, gui_theme_font(GUI_FONT_ROLE_ROW), LV_PART_INDICATOR);
-    lv_obj_set_style_text_color(check, setup_on_accent(), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_remove_flag(check, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_ext_click_area(check, BOARD_SCALE_PX(8));
-    lv_obj_add_event_cb(check, suggested_checkbox_cb, LV_EVENT_VALUE_CHANGED, (void *)id);
-    style_plugin_selection(row, id);
-    return row;
-}
-
-/* An invisible full-width box, as tall as its content, that lays out its children. */
-static lv_obj_t * plain_container(lv_obj_t * parent, lv_flex_flow_t flow) {
-    lv_obj_t * box = lv_obj_create(parent);
-    lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(box, 0, 0);
-    lv_obj_set_style_pad_all(box, 0, 0);
-    lv_obj_set_flex_flow(box, flow);
-    no_scrollbar(box);
-    return box;
-}
-
 static void build_welcome_step(lv_obj_t * footer) {
-    add_brand_wordmark(setup_body);
-    add_journey();
-    button(setup_body, selected_language_name(), false, language_open_cb);
-    button(footer, TR("Get started"), true, next_cb);
+    setup_add_brand_wordmark(setup_body);
+    setup_add_journey();
+    setup_button(setup_body, selected_language_name(), false, language_open_cb);
+    setup_button(footer, TR("Get started"), true, next_cb);
 }
 
 static void build_gestures_step(lv_obj_t * footer) {
-    add_page_title(setup_body, TR("Getting around"), NULL);
+    setup_add_page_title(setup_body, TR("Getting around"), NULL);
     lv_obj_t * card = setup_card(setup_body);
     const char * headings[] = { TR("Swipe left"), TR("Swipe right"), TR("Pull down from the top"),
                                 TR("Swipe up from the bottom"), TR("Tap the cover") };
     const char * details[] = { TR("Open Now Playing"), TR("Go back"),
         TR("Quick Drawer. Hold a tile to open its settings."), TR("Home"), TR("Lyrics") };
     for (unsigned i = 0; i < sizeof(headings) / sizeof(headings[0]); ++i) {
-        label(card, headings[i], GUI_FONT_ROLE_BODY, SETUP_TEXT, LV_PCT(100));
-        label(card, details[i], GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
+        setup_label(card, headings[i], GUI_FONT_ROLE_BODY, SETUP_TEXT, LV_PCT(100));
+        setup_label(card, details[i], GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
     }
-    button(footer, TR("Continue"), true, next_cb);
+    setup_button(footer, TR("Continue"), true, next_cb);
 }
 
 static void build_language_step(lv_obj_t * footer) {
-    add_badge_title(setup_body, BADGE_GLYPH, "Aa", TR("Language"));
-    add_page_title(setup_body, NULL, TR("Choose the language for your player."));
+    setup_add_badge_title(setup_body, BADGE_GLYPH, "Aa", TR("Language"));
+    setup_add_page_title(setup_body, NULL, TR("Choose the language for your player."));
     lv_obj_t * card = setup_card(setup_body);
-    button(card, selected_language_name(), false, language_open_cb);
-    lv_obj_t * keyboard_title = label(card, TR("Keyboard"), GUI_FONT_ROLE_STATUS, SETUP_MUTED, LV_PCT(100));
+    setup_button(card, selected_language_name(), false, language_open_cb);
+    lv_obj_t * keyboard_title = setup_label(card, TR("Keyboard"), GUI_FONT_ROLE_STATUS, SETUP_MUTED, LV_PCT(100));
     lv_obj_set_style_pad_top(keyboard_title, BOARD_SCALE_PX(4), 0);
-    lv_obj_t * keyboard_button = button(card, keyboard_label_at(selected_keyboard_index()), false,
+    lv_obj_t * keyboard_button = setup_button(card, keyboard_label_at(selected_keyboard_index()), false,
                                         keyboard_open_cb);
     /* A layout name too long for a small panel ends in an ellipsis; the
      * ellipsis needs a fixed height, so hold the caption to one line. */
@@ -1359,7 +900,7 @@ static void build_language_step(lv_obj_t * footer) {
                       lv_font_get_line_height(lv_obj_get_style_text_font(keyboard_caption, 0)));
     lv_label_set_long_mode(keyboard_caption, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(keyboard_caption, LV_TEXT_ALIGN_CENTER, 0);
-    button(footer, TR("Continue"), true, next_cb);
+    setup_button(footer, TR("Continue"), true, next_cb);
 }
 
 static void build_timezone_step(lv_obj_t * footer) {
@@ -1369,19 +910,19 @@ static void build_timezone_step(lv_obj_t * footer) {
              TR("Set your local time zone so the clock is right."),
              current_settings.timezone[0] ? current_settings.timezone : TR("Not selected (UTC)"));
     add_timezone_map(setup_body);
-    add_page_title(setup_body, TR("Time zone"), timezone_detail);
-    button(setup_card(setup_body), TR("Choose time zone"), false, open_timezone_cb);
-    button(footer, TR("Continue"), true, next_cb);
+    setup_add_page_title(setup_body, TR("Time zone"), timezone_detail);
+    setup_button(setup_card(setup_body), TR("Choose time zone"), false, open_timezone_cb);
+    setup_button(footer, TR("Continue"), true, next_cb);
 }
 
 static void build_wifi_step(lv_obj_t * footer) {
     gui_network_setup_wifi_prepare();
-    add_badge_title(setup_body, BADGE_GLYPH, LV_SYMBOL_WIFI, TR("Wi-Fi"));
-    add_page_title(setup_body, NULL, TR("Connect to Wi-Fi for streaming, updates, and online services."));
-    lv_obj_t * actions = plain_container(setup_body, LV_FLEX_FLOW_ROW);
+    setup_add_badge_title(setup_body, BADGE_GLYPH, LV_SYMBOL_WIFI, TR("Wi-Fi"));
+    setup_add_page_title(setup_body, NULL, TR("Connect to Wi-Fi for streaming, updates, and online services."));
+    lv_obj_t * actions = setup_plain_container(setup_body, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(actions, BOARD_SCALE_PX(12), 0);
-    lv_obj_t * hidden = button(actions, TR("Add hidden network"), false, wifi_hidden_cb);
-    lv_obj_t * rescan = button(actions, TR("Rescan"), false, wifi_rescan_cb);
+    lv_obj_t * hidden = setup_button(actions, TR("Add hidden network"), false, wifi_hidden_cb);
+    lv_obj_t * rescan = setup_button(actions, TR("Rescan"), false, wifi_rescan_cb);
     /* Equal widths leave room for translated captions, which wrap. */
     lv_obj_t * wifi_actions[] = { hidden, rescan };
     for (unsigned i = 0; i < sizeof(wifi_actions) / sizeof(wifi_actions[0]); ++i) {
@@ -1395,10 +936,10 @@ static void build_wifi_step(lv_obj_t * footer) {
         lv_label_set_long_mode(caption, LV_LABEL_LONG_WRAP);
         lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
     }
-    lv_obj_t * networks = plain_container(setup_body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t * networks = setup_plain_container(setup_body, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(networks, BOARD_SCALE_PX(10), 0);
     gui_network_setup_wifi_mount(networks);
-    button(footer, TR("Continue"), true, next_cb);
+    setup_button(footer, TR("Continue"), true, next_cb);
 }
 
 static void add_suggested_plugin_rows(void) {
@@ -1410,53 +951,53 @@ static void add_suggested_plugin_rows(void) {
         bool found = gui_plugin_store_setup_get_plugin(id, &plugin, &details);
         const char * name = found && plugin.name[0] ? plugin.name : fallback_name;
         if (!found || plugin.incompatible || plugin.state == PLUGIN_STORE_PLUGIN_INCOMPATIBLE) {
-            plugin_download_rows[i] = suggested_plugin(setup_body, name,
+            plugin_download_rows[i] = setup_suggested_plugin(setup_body, name,
                 found ? TR("Needs newer firmware") : suggested_plugin_unavailable_state(), id, true);
             set_suggested_plugin_available(i, plugin_download_rows[i], false);
             continue;
         }
-        plugin_download_rows[i] = suggested_plugin(setup_body, name, details.description, id, true);
+        plugin_download_rows[i] = setup_suggested_plugin(setup_body, name, details.description, id, true);
         plugin_download_available[i] = true;
     }
 }
 
 static void build_plugins_step(lv_obj_t * footer) {
     gui_network_setup_wifi_prepare();
-    add_badge_title(setup_body, BADGE_TILES, NULL, TR("Plugins"));
-    add_page_title(setup_body, NULL, TR("Start with these suggestions, or explore more plugins."));
-    /* Offline notice, one tappable card that leads to the Wi-Fi step;
+    setup_add_badge_title(setup_body, BADGE_TILES, NULL, TR("Plugins"));
+    setup_add_page_title(setup_body, NULL, TR("Start with these suggestions, or explore more plugins."));
+    /* Offline notice, one tappable card that leads to the Wi-Fi setup_step;
      * plugin_network_refresh() hides it whole once a network is up. */
     plugin_network_notice = setup_card(setup_body);
     lv_obj_add_flag(plugin_network_notice, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(plugin_network_notice, setup_pressed(), LV_STATE_PRESSED);
     lv_obj_add_event_cb(plugin_network_notice, connect_plugins_wifi_cb, LV_EVENT_CLICKED, NULL);
-    label(plugin_network_notice, TR("No network detected"), GUI_FONT_ROLE_BODY, SETUP_TEXT, LV_PCT(100));
-    label(plugin_network_notice, TR("Connect to a network to download plugins."), GUI_FONT_ROLE_SUBTEXT,
+    setup_label(plugin_network_notice, TR("No network detected"), GUI_FONT_ROLE_BODY, SETUP_TEXT, LV_PCT(100));
+    setup_label(plugin_network_notice, TR("Connect to a network to download plugins."), GUI_FONT_ROLE_SUBTEXT,
           SETUP_MUTED, LV_PCT(100));
-    label(plugin_network_notice, TR("Connect to Wi-Fi"), GUI_FONT_ROLE_SUBTEXT, setup_accent_text(), LV_PCT(100));
+    setup_label(plugin_network_notice, TR("Connect to Wi-Fi"), GUI_FONT_ROLE_SUBTEXT, setup_accent_text(), LV_PCT(100));
     if (!plugin_catalog_request_started && gui_network_setup_wifi_connected())
         plugin_catalog_request_started = gui_plugin_store_setup_catalog_prepare();
     plugin_catalog_rendered = gui_plugin_store_setup_catalog_ready();
     if (!plugin_catalog_rendered && gui_network_setup_wifi_connected())
-        plugin_catalog_notice = label(setup_body, TR("Loading plugin catalog..."), GUI_FONT_ROLE_SUBTEXT,
+        plugin_catalog_notice = setup_label(setup_body, TR("Loading plugin catalog..."), GUI_FONT_ROLE_SUBTEXT,
                                       SETUP_MUTED, LV_PCT(100));
     add_suggested_plugin_rows();
-    plugin_download_rows[SUGGESTED_PLUGIN_COUNT] = button(setup_body, TR("More"), false, open_plugins_cb);
+    plugin_download_rows[SUGGESTED_PLUGIN_COUNT] = setup_button(setup_body, TR("More"), false, open_plugins_cb);
     plugin_network_connected = !gui_network_setup_wifi_connected();
     plugin_network_refresh();
     if (!plugin_network_timer) plugin_network_timer = lv_timer_create(plugin_network_poll, 500, NULL);
-    button(footer, TR("Done"), true, next_cb);
+    setup_button(footer, TR("Done"), true, next_cb);
 }
 
 static void build_theme_step(lv_obj_t * footer) {
-    add_page_title(setup_body, TR("Theme"), NULL);
+    setup_add_page_title(setup_body, TR("Theme"), NULL);
     add_theme_grid(setup_body);
-    button(setup_body, TR("More"), false, open_theme_store_cb);
-    button(footer, TR("Continue"), true, next_cb);
+    setup_button(setup_body, TR("More"), false, open_theme_store_cb);
+    setup_button(footer, TR("Continue"), true, next_cb);
 }
 
 static void build_layout_step(lv_obj_t * footer) {
-    add_page_title(setup_body, TR("Player layout"), NULL);
+    setup_add_page_title(setup_body, TR("Player layout"), NULL);
     lv_obj_t * grid = add_cover_grid(setup_body);
     /* An image without the bundled layout falls back to Default. */
     if (!add_builtin_layout_card(grid, PLAYER_LAYOUT_ID_NEW_INSTALL) &&
@@ -1470,37 +1011,37 @@ static void build_layout_step(lv_obj_t * footer) {
                                  sizeof(layout_suggestion_preview));
     (void)gui_plugin_store_setup_populate_layout_suggestions(grid, setup_layout_is_selected, setup_layout_selected);
     if (!layout_catalog_ready && gui_network_setup_wifi_connected()) {
-        label(setup_body, TR("Loading layouts"), GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
+        setup_label(setup_body, TR("Loading layouts"), GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
         if (!plugin_catalog_request_started)
             plugin_catalog_request_started = gui_plugin_store_setup_catalog_prepare();
     }
     if (!layout_catalog_timer) layout_catalog_timer = lv_timer_create(setup_layout_catalog_poll, 500, NULL);
-    button(setup_body, TR("More"), false, open_player_layouts_cb);
-    button(footer, TR("Continue"), true, next_cb);
+    setup_button(setup_body, TR("More"), false, open_player_layouts_cb);
+    setup_button(footer, TR("Continue"), true, next_cb);
 }
 
 static void build_scan_step(lv_obj_t * footer) {
-    add_badge_title(setup_body, BADGE_DISC, NULL, TR("Your music"));
-    add_page_title(setup_body, NULL, TR("Insert your SD card with music files. Compas Player can scan it and build your library."));
+    setup_add_badge_title(setup_body, BADGE_DISC, NULL, TR("Your music"));
+    setup_add_page_title(setup_body, NULL, TR("Insert your SD card with music files. Compas Player can scan it and build your library."));
     lv_obj_t * card = setup_card(setup_body);
-    lv_obj_t * row = plain_container(card, LV_FLEX_FLOW_ROW);
+    lv_obj_t * row = setup_plain_container(card, LV_FLEX_FLOW_ROW);
     lv_obj_set_height(row, BOARD_SCALE_PX(72));
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(row, scan_row_cb, LV_EVENT_CLICKED, NULL);
-    label(row, TR("Scan for music"), GUI_FONT_ROLE_ROW, SETUP_TEXT, LV_PCT(72));
+    setup_label(row, TR("Scan for music"), GUI_FONT_ROLE_ROW, SETUP_TEXT, LV_PCT(72));
     scan_switch = lv_switch_create(row);
     lv_obj_set_size(scan_switch, BOARD_SCALE_PX(64), BOARD_SCALE_PX(40));
-    no_scrollbar(scan_switch);
+    setup_no_scrollbar(scan_switch);
     lv_obj_set_style_bg_color(scan_switch, setup_frame(), LV_PART_MAIN);
     lv_obj_add_style(scan_switch, gui_theme_accent_style(), LV_PART_INDICATOR | LV_STATE_CHECKED);
     lv_obj_remove_flag(scan_switch, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(scan_switch, scan_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
     if (staged_scan) lv_obj_add_state(scan_switch, LV_STATE_CHECKED);
     if (!sd_card_root_is_mounted())
-        label(card, TR("No SD card detected. You can scan later from Library settings."),
+        setup_label(card, TR("No SD card detected. You can scan later from Library settings."),
               GUI_FONT_ROLE_SUBTEXT, SETUP_MUTED, LV_PCT(100));
-    button(footer, TR("Continue"), true, finish_cb);
+    setup_button(footer, TR("Continue"), true, finish_cb);
 }
 
 static void build_complete_step(lv_obj_t * footer) {
@@ -1508,14 +1049,14 @@ static void build_complete_step(lv_obj_t * footer) {
     lv_obj_t * hero = setup_card(setup_body);
     lv_obj_set_height(hero, BOARD_SCALE_PX(150));
     lv_obj_set_flex_align(hero, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    brand_image(hero, &brand_wordmark, SETUP_TEXT);
-    add_page_title(setup_body, TR("Quick setup complete"), NULL);
-    button(footer, TR("Continue"), true, complete_cb);
+    setup_brand_image(hero, &brand_wordmark, SETUP_TEXT);
+    setup_add_page_title(setup_body, TR("Quick setup complete"), NULL);
+    setup_button(footer, TR("Continue"), true, complete_cb);
 }
 
 /* The scrolling area between the header and the footer. */
 static lv_obj_t * build_setup_body(void) {
-    lv_obj_t * body = plain_container(content, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t * body = setup_plain_container(setup_content, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_height(body, 0);
     lv_obj_set_flex_grow(body, 1);
     lv_obj_set_style_pad_top(body, BOARD_SCALE_PX(8), 0);
@@ -1528,27 +1069,27 @@ static lv_obj_t * build_setup_body(void) {
 
 static void render_async(void * unused) {
     (void)unused;
-    if (!setup_screen || !content) return;
+    if (!setup_screen || !setup_content) return;
     plugin_network_notice = NULL;
     plugin_catalog_notice = NULL;
     memset(plugin_download_rows, 0, sizeof(plugin_download_rows));
     memset(plugin_download_available, 0, sizeof(plugin_download_available));
-    if (step != STEP_PLUGINS && step != STEP_LAYOUT) plugin_catalog_request_started = false;
-    if (step != STEP_LAYOUT && layout_catalog_timer) {
+    if (setup_step != STEP_PLUGINS && setup_step != STEP_LAYOUT) plugin_catalog_request_started = false;
+    if (setup_step != STEP_LAYOUT && layout_catalog_timer) {
         lv_timer_delete(layout_catalog_timer);
         layout_catalog_timer = NULL;
     }
-    lv_obj_clean(content);
+    lv_obj_clean(setup_content);
     theme_grid = NULL;
     scan_switch = NULL;
     setup_body = NULL;
 
-    add_header();
-    if (step != STEP_WELCOME && step != STEP_COMPLETE) add_progress();
+    setup_add_header();
+    if (setup_step != STEP_WELCOME && setup_step != STEP_COMPLETE) setup_add_progress();
     setup_body = build_setup_body();
-    lv_obj_t * footer = plain_container(content, LV_FLEX_FLOW_COLUMN);
+    lv_obj_t * footer = setup_plain_container(setup_content, LV_FLEX_FLOW_COLUMN);
 
-    switch (step) {
+    switch (setup_step) {
         case STEP_WELCOME:  build_welcome_step(footer); break;
         case STEP_GESTURES: build_gestures_step(footer); break;
         case STEP_LANGUAGE: build_language_step(footer); break;
@@ -1579,7 +1120,6 @@ static void finish_async(void * unused) {
     gui_setup_teardown();
 }
 
-
 static void intro_done_cb(lv_anim_t * anim) {
     (void)anim;
     intro_cleanup();
@@ -1601,7 +1141,7 @@ static void intro_cleanup(void) {
         lv_draw_buf_destroy(intro_frame);
         intro_frame = NULL;
     }
-    if (content) lv_obj_remove_flag(content, LV_OBJ_FLAG_HIDDEN);
+    if (setup_content) lv_obj_remove_flag(setup_content, LV_OBJ_FLAG_HIDDEN);
 }
 
 static int32_t intro_ramp(int32_t progress, int32_t from, int32_t to) {
@@ -1624,7 +1164,7 @@ static void intro_exec(void * obj, int32_t progress) {
 }
 
 static void intro_start(void) {
-    if (current_settings.setup_intro_played || step != STEP_WELCOME) return;
+    if (current_settings.setup_intro_played || setup_step != STEP_WELCOME) return;
     lv_obj_update_layout(setup_screen);
     intro_frame = lv_snapshot_take(setup_screen, LV_COLOR_FORMAT_RGB565);
     if (!intro_frame) return; /* Setup remains usable under memory pressure. */
@@ -1633,23 +1173,23 @@ static void intro_start(void) {
     intro_background = lv_image_create(setup_screen);
     lv_image_set_src(intro_background, intro_frame);
     lv_obj_set_pos(intro_background, 0, 0);
-    no_scrollbar(intro_background);
-    lv_obj_add_flag(content, LV_OBJ_FLAG_HIDDEN);
+    setup_no_scrollbar(intro_background);
+    lv_obj_add_flag(setup_content, LV_OBJ_FLAG_HIDDEN);
 
     intro_overlay = lv_obj_create(setup_screen);
     lv_obj_remove_style_all(intro_overlay);
     lv_obj_set_size(intro_overlay, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_bg_color(intro_overlay, SETUP_BG, 0);
     lv_obj_set_style_bg_opa(intro_overlay, LV_OPA_COVER, 0);
-    no_scrollbar(intro_overlay);
+    setup_no_scrollbar(intro_overlay);
     lv_obj_add_flag(intro_overlay, LV_OBJ_FLAG_CLICKABLE);
     /* Consume taps without advancing setup until the intro completes. The
      * wordmark is placed exactly over the welcome page's own, so the reveal
      * brings the page in around it instead of crossfading two copies. */
-    intro_wordmark = brand_image(intro_overlay, &brand_wordmark, SETUP_TEXT);
-    if (welcome_wordmark) {
+    intro_wordmark = setup_brand_image(intro_overlay, &brand_wordmark, SETUP_TEXT);
+    if (setup_welcome_wordmark) {
         lv_area_t word_area;
-        lv_obj_get_coords(welcome_wordmark, &word_area);
+        lv_obj_get_coords(setup_welcome_wordmark, &word_area);
         lv_obj_set_pos(intro_wordmark, word_area.x1, word_area.y1);
     } else {
         lv_obj_center(intro_wordmark);
@@ -1672,42 +1212,42 @@ bool gui_setup_show_if_needed(void) {
     if (setup_screen) return true;
     if (!setup_started) {
         setup_started = true;
-        step = current_settings.setup_step;
-        if (setup_step_position(step) < 0) step = STEP_WELCOME;
+        setup_step = current_settings.setup_step;
+        if (setup_step_position(setup_step) < 0) setup_step = STEP_WELCOME;
         gui_setup_plugins_restore_selection();
         staged_scan = current_settings.setup_scan_music;
         snprintf(staged_layout_plugin, sizeof(staged_layout_plugin), "%s", current_settings.setup_layout_plugin_id);
         snprintf(staged_layout_name, sizeof(staged_layout_name), "%s", staged_layout_plugin);
         snprintf(staged_language, sizeof(staged_language), "%s",
                  current_settings.language[0] ? current_settings.language : I18N_DEFAULT_LANGUAGE);
-        DB_LOG("SETUP_NAV", "startup restored step=%d persisted_step=%d setup_complete=%d",
-               step, current_settings.setup_step, current_settings.setup_complete);
+        DB_LOG("SETUP_NAV", "startup restored setup_step=%d persisted_step=%d setup_complete=%d",
+               setup_step, current_settings.setup_step, current_settings.setup_complete);
         (void)db_log_flush();
     } else {
-        DB_LOG("SETUP_NAV", "show existing step=%d persisted_step=%d setup_complete=%d",
-               step, current_settings.setup_step, current_settings.setup_complete);
+        DB_LOG("SETUP_NAV", "show existing setup_step=%d persisted_step=%d setup_complete=%d",
+               setup_step, current_settings.setup_step, current_settings.setup_complete);
         (void)db_log_flush();
     }
     setup_screen = lv_obj_create(NULL);
     lv_obj_add_event_cb(setup_screen, loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
     lv_obj_set_style_bg_color(setup_screen, SETUP_BG, 0);
     lv_obj_set_style_bg_opa(setup_screen, LV_OPA_COVER, 0);
-    content = lv_obj_create(setup_screen);
-    lv_obj_set_size(content, LV_PCT(100),
+    setup_content = lv_obj_create(setup_screen);
+    lv_obj_set_size(setup_content, LV_PCT(100),
                     lv_display_get_vertical_resolution(NULL) - STATUS_BAR_CLEARANCE - BOARD_SCALE_PX(8));
-    lv_obj_align(content, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_opa(content, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(content, 0, 0);
-    lv_obj_set_style_pad_left(content, BOARD_SCALE_PX(20), 0);
-    lv_obj_set_style_pad_right(content, BOARD_SCALE_PX(20), 0);
-    lv_obj_set_style_pad_top(content, BOARD_SCALE_PX(12), 0);
-    lv_obj_set_style_pad_bottom(content, BOARD_SCALE_PX(20), 0);
-    lv_obj_set_style_pad_row(content, BOARD_SCALE_PX(12), 0);
-    lv_obj_set_flex_flow(content, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(content, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_add_flag(content, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(content, LV_DIR_VER);
-    screen_builders_configure_scrollbar(content);
+    lv_obj_align(setup_content, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_opa(setup_content, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(setup_content, 0, 0);
+    lv_obj_set_style_pad_left(setup_content, BOARD_SCALE_PX(20), 0);
+    lv_obj_set_style_pad_right(setup_content, BOARD_SCALE_PX(20), 0);
+    lv_obj_set_style_pad_top(setup_content, BOARD_SCALE_PX(12), 0);
+    lv_obj_set_style_pad_bottom(setup_content, BOARD_SCALE_PX(20), 0);
+    lv_obj_set_style_pad_row(setup_content, BOARD_SCALE_PX(12), 0);
+    lv_obj_set_flex_flow(setup_content, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(setup_content, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_add_flag(setup_content, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(setup_content, LV_DIR_VER);
+    screen_builders_configure_scrollbar(setup_content);
     render_async(NULL);
     intro_start();
     nav_push(setup_screen);
@@ -1716,7 +1256,7 @@ bool gui_setup_show_if_needed(void) {
 }
 
 void gui_setup_after_reload(void) {
-    if (!setup_apply_pending || !setup_screen || step != STEP_SCAN) return;
+    if (!setup_apply_pending || !setup_screen || setup_step != STEP_SCAN) return;
     setup_apply_pending = false;
     char canonical[PLAYER_LAYOUT_ID_MAX];
     if (current_settings.player_layout[0] &&
@@ -1756,7 +1296,7 @@ void gui_setup_teardown(void) {
     }
     lv_obj_delete(setup_screen);
     setup_screen = NULL;
-    content = NULL;
+    setup_content = NULL;
     scan_switch = NULL;
     if (current_settings.setup_complete) {
         if (setup_storage_timer) { lv_timer_delete(setup_storage_timer); setup_storage_timer = NULL; }

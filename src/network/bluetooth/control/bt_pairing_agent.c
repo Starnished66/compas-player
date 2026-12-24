@@ -75,20 +75,6 @@ void bt_agent_wake(void) {
     bt_dbus_wake_signal(atomic_load(&wake_fd));
 }
 
-void bt_agent_send_empty_reply(DBusConnection * c, DBusMessage * msg) {
-    DBusMessage * reply = dbus_message_new_method_return(msg);
-    if (!reply) return;
-    dbus_connection_send(c, reply, NULL);
-    dbus_message_unref(reply);
-}
-
-void bt_agent_send_error_reply(DBusConnection * c, DBusMessage * msg, const char * error_name, const char * error_msg) {
-    DBusMessage * reply = dbus_message_new_error(msg, error_name, error_msg);
-    if (!reply) return;
-    dbus_connection_send(c, reply, NULL);
-    dbus_message_unref(reply);
-}
-
 void bt_agent_send_basic_reply(DBusConnection * c, DBusMessage * msg, int type, const void * value) {
     DBusMessage * reply = dbus_message_new_method_return(msg);
     if (!reply) return;
@@ -191,13 +177,13 @@ static void handle_release(DBusConnection * c, DBusMessage * msg) {
     DBG_LOG("bt_pairing_agent: Release\n");
     atomic_store(&registered, false);
     bt_agent_ui_state_clear();
-    bt_agent_send_empty_reply(c, msg);
+    bt_dbus_reply_empty(c, msg);
 }
 
 static void handle_cancel(DBusConnection * c, DBusMessage * msg) {
     DBG_LOG("bt_pairing_agent: Cancel\n");
     bt_agent_ui_state_clear();
-    bt_agent_send_empty_reply(c, msg);
+    bt_dbus_reply_empty(c, msg);
 }
 
 static void handle_request_pin_code(DBusConnection * c, DBusMessage * msg) {
@@ -208,7 +194,7 @@ static void handle_request_pin_code(DBusConnection * c, DBusMessage * msg) {
     dbus_error_free(&err);
     DBG_LOG("bt_pairing_agent: RequestPinCode %s\n", device);
     if (bt_agent_pairing_allowed(c, msg, device) && !bt_agent_confirm_begin(c, msg, device, UINT32_MAX))
-        bt_agent_send_error_reply(c, msg, "org.bluez.Error.Rejected", "Another pairing request is pending");
+        bt_dbus_reply_error(c, msg, "org.bluez.Error.Rejected", "Another pairing request is pending");
 }
 
 static void handle_display_pin_code(DBusConnection * c, DBusMessage * msg) {
@@ -218,11 +204,11 @@ static void handle_display_pin_code(DBusConnection * c, DBusMessage * msg) {
     dbus_error_init(&err);
     if (!dbus_message_get_args(msg, &err, DBUS_TYPE_OBJECT_PATH, &device, DBUS_TYPE_STRING, &text,
                                DBUS_TYPE_INVALID)) {
-        bt_agent_send_error_reply(c, msg, "org.bluez.Error.Rejected", "Bad arguments");
+        bt_dbus_reply_error(c, msg, "org.bluez.Error.Rejected", "Bad arguments");
     } else {
         DBG_LOG("bt_pairing_agent: DisplayPinCode %s %s\n", device, text);
         if (bt_agent_pairing_window_open()) bt_agent_display_begin(c, device, text);
-        bt_agent_send_empty_reply(c, msg);
+        bt_dbus_reply_empty(c, msg);
     }
     dbus_error_free(&err);
 }
@@ -246,13 +232,13 @@ static void handle_display_passkey(DBusConnection * c, DBusMessage * msg) {
     dbus_error_init(&err);
     if (!dbus_message_get_args(msg, &err, DBUS_TYPE_OBJECT_PATH, &device, DBUS_TYPE_UINT32, &passkey,
                                DBUS_TYPE_UINT16, &entered, DBUS_TYPE_INVALID)) {
-        bt_agent_send_error_reply(c, msg, "org.bluez.Error.Rejected", "Bad arguments");
+        bt_dbus_reply_error(c, msg, "org.bluez.Error.Rejected", "Bad arguments");
     } else {
         DBG_LOG("bt_pairing_agent: DisplayPasskey %s %06u\n", device, (unsigned) passkey);
         char code[17];
         snprintf(code, sizeof(code), "%06u", (unsigned) passkey);
         if (bt_agent_pairing_window_open()) bt_agent_display_begin(c, device, code);
-        bt_agent_send_empty_reply(c, msg);
+        bt_dbus_reply_empty(c, msg);
     }
     dbus_error_free(&err);
 }
@@ -264,12 +250,12 @@ static void handle_request_confirmation(DBusConnection * c, DBusMessage * msg) {
     dbus_error_init(&err);
     if (!dbus_message_get_args(msg, &err, DBUS_TYPE_OBJECT_PATH, &device, DBUS_TYPE_UINT32, &passkey,
                                DBUS_TYPE_INVALID)) {
-        bt_agent_send_error_reply(c, msg, "org.bluez.Error.Rejected", "Bad arguments");
+        bt_dbus_reply_error(c, msg, "org.bluez.Error.Rejected", "Bad arguments");
     } else {
         DBG_LOG("bt_pairing_agent: RequestConfirmation %s %06u\n", device, (unsigned) passkey);
         /* No reply here: the UI shows the code and ui_service() replies once it is answered. */
         if (bt_agent_pairing_allowed(c, msg, device) && !bt_agent_confirm_begin(c, msg, device, passkey))
-            bt_agent_send_error_reply(c, msg, "org.bluez.Error.Rejected", "Another pairing is in progress");
+            bt_dbus_reply_error(c, msg, "org.bluez.Error.Rejected", "Another pairing is in progress");
     }
     dbus_error_free(&err);
 }
@@ -281,7 +267,7 @@ static void handle_request_authorization(DBusConnection * c, DBusMessage * msg) 
     dbus_message_get_args(msg, &err, DBUS_TYPE_OBJECT_PATH, &device, DBUS_TYPE_INVALID);
     dbus_error_free(&err);
     DBG_LOG("bt_pairing_agent: RequestAuthorization %s\n", device);
-    if (bt_agent_pairing_allowed(c, msg, device)) bt_agent_send_empty_reply(c, msg);
+    if (bt_agent_pairing_allowed(c, msg, device)) bt_dbus_reply_empty(c, msg);
 }
 
 static void handle_authorize_service(DBusConnection * c, DBusMessage * msg) {
@@ -291,13 +277,13 @@ static void handle_authorize_service(DBusConnection * c, DBusMessage * msg) {
     dbus_error_init(&err);
     if (!dbus_message_get_args(msg, &err, DBUS_TYPE_OBJECT_PATH, &device, DBUS_TYPE_STRING, &text,
                                DBUS_TYPE_INVALID)) {
-        bt_agent_send_error_reply(c, msg, "org.bluez.Error.Rejected", "Bad arguments");
+        bt_dbus_reply_error(c, msg, "org.bluez.Error.Rejected", "Bad arguments");
     } else {
         bool paired = bt_agent_device_is_paired(c, device);
         DBG_LOG("bt_pairing_agent: AuthorizeService %s %s, %s\n", device, text,
                 paired ? "accepted" : "rejected (not paired)");
-        if (paired) bt_agent_send_empty_reply(c, msg);
-        else bt_agent_send_error_reply(c, msg, "org.bluez.Error.Rejected", "Device is not paired");
+        if (paired) bt_dbus_reply_empty(c, msg);
+        else bt_dbus_reply_error(c, msg, "org.bluez.Error.Rejected", "Device is not paired");
     }
     dbus_error_free(&err);
 }
@@ -339,7 +325,7 @@ static DBusHandlerResult agent_message_handler(DBusConnection * c, DBusMessage *
         return handle_introspect(c, msg);
     if (strcmp(interface, "org.bluez.Agent1") != 0) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
     if (!from_bluetoothd(msg)) {
-        bt_agent_send_error_reply(c, msg, "org.bluez.Error.Rejected", "Agent requests must come from bluetoothd");
+        bt_dbus_reply_error(c, msg, "org.bluez.Error.Rejected", "Agent requests must come from bluetoothd");
         return DBUS_HANDLER_RESULT_HANDLED;
     }
     for (size_t i = 0; i < sizeof(agent_methods) / sizeof(agent_methods[0]); i++) {

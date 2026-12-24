@@ -8,6 +8,7 @@
 #include "../../text/i18n/i18n.h"
 #include "../../widgets/builders/screen_builders.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
+#include "../../../core/system/runtime/crash_altstack.h"
 
 #include <limits.h>
 #include <pthread.h>
@@ -68,9 +69,6 @@ bool gui_image_view_is_image_name(const char * name) {
 static bool job_cancelled(void * user) {
     return atomic_load(&((image_job_t *) user)->cancel);
 }
-
-/* Weak: defined in main.c, absent from tests that link without it. */
-extern void install_thread_crash_altstack(void) __attribute__((weak));
 
 static void * image_thread(void * arg) {
 #ifdef __linux__

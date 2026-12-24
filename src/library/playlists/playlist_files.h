@@ -10,9 +10,6 @@
  * then the array). Returns false if root can't be read or has no playlist
  * files in it. */
 bool playlist_files_scan(const char * root, char *** out_paths, int * out_count);
-/* Recursive, complete scan: success includes an empty directory; failure
- * never publishes a partial result. Symlink directories are not followed. */
-bool playlist_files_scan_complete(const char * root, char *** out_paths, int * out_count);
 /* Background reconcile of the playlist cache against root. Callers must only
  * start it while the card is mounted: a failed scan prunes cached playlists
  * whose files are gone. */
@@ -28,14 +25,12 @@ bool playlist_files_reconcile(const char * root, bool prune_missing);
  * trailing space or '.'. Every create/rename/write_new call applies it. */
 bool playlist_files_name_is_valid(const char * name);
 bool playlist_files_rename(const char * path, const char * name, char * out, size_t size);
-/* Entry offsets count nonempty, non-comment lines, including unavailable files.
- * to < 0 removes exactly one occurrence; otherwise moves it before offset to. */
-bool playlist_files_edit_entry(const char * path, int from, int to);
 typedef bool (*playlist_files_path_provider)(void * context, int index, const char ** path);
-/* playlist_files_edit_entry() that first rereads the entries (as
- * playlist_files_read_ex() resolves them) under the same lock and lets
- * check accept or refuse them, so a revision check cannot race another
- * edit. REFUSED means check returned false and nothing was written. */
+/* Entry offsets count nonempty, non-comment lines, including unavailable files.
+ * to < 0 removes exactly one occurrence; otherwise moves it before offset to.
+ * First rereads the entries (as playlist_files_read_ex() resolves them) under the
+ * same lock and lets check accept or refuse them, so a revision check cannot race
+ * another edit. REFUSED means check returned false and nothing was written. */
 typedef bool (*playlist_files_entries_check)(void * context, char * const * paths, int count);
 typedef enum { PLAYLIST_EDIT_OK, PLAYLIST_EDIT_REFUSED, PLAYLIST_EDIT_FAILED } playlist_edit_status_t;
 playlist_edit_status_t playlist_files_edit_entry_checked(const char * path, int from, int to,
@@ -84,17 +79,9 @@ bool playlist_files_add_if_absent(const char *m3u_path, const char *song_path, b
 bool playlist_files_append_stream(const char * m3u_path, int count,
                                   playlist_files_path_provider provider, void * context);
 
-/* True if song_path already appears as a line in the M3U file at m3u_path
- * (exact string match). False if the file doesn't exist/can't be read, or
- * the path just isn't in it -- callers that need to distinguish those two
- * cases don't exist yet, so this collapses them the same way
- * playlist_files_append()'s own bool return does. */
-bool playlist_files_contains(const char * m3u_path, const char * song_path);
-
 /* Rewrites the M3U file at m3u_path with every line matching song_path
  * exactly removed (all occurrences, not just the first -- cheap insurance
- * against a stray duplicate from before playlist_files_contains() started
- * being checked on add). Returns false if m3u_path can't be read or the
+ * against a stray duplicate). Returns false if m3u_path can't be read or the
  * rewrite can't be completed. */
 bool playlist_files_remove(const char * m3u_path, const char * song_path);
 

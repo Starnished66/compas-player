@@ -2,6 +2,8 @@
 #define _GNU_SOURCE
 #endif
 #include "bt_cover_art.h"
+#include "../../../core/storage/fd_write.h"
+#include "../../../core/system/runtime/crash_altstack.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -18,11 +20,9 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-extern void install_thread_crash_altstack(void) __attribute__((weak));
-
 #ifdef BT_COVER_ART_TESTING
-extern void bt_cover_art_test_hook(int stage);
-extern bool bt_cover_art_test_fail_fsync(void);
+void bt_cover_art_test_hook(int stage);
+bool bt_cover_art_test_fail_fsync(void);
 #define COVER_ART_TEST_HOOK(stage) bt_cover_art_test_hook(stage)
 #define COVER_ART_TEST_FAIL_FSYNC() bt_cover_art_test_fail_fsync()
 #else
@@ -319,17 +319,6 @@ uint64_t bt_cover_art_begin_track(const char * track_key) {
     return serial;
 }
 
-static bool write_all(int fd, const uint8_t * data, size_t size) {
-    size_t offset = 0;
-    while (offset < size) {
-        ssize_t written = write(fd, data + offset, size - offset);
-        if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) return false;
-        offset += (size_t) written;
-    }
-    return true;
-}
-
 /* Allocate unique seven-digit handles across player restarts in this boot. */
 static uint64_t allocate_handle_locked(void) {
     int lock_fd = openat(cover_dir_fd, ".handle-lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -367,7 +356,7 @@ static uint64_t allocate_handle_locked(void) {
         snprintf(temp, sizeof(temp), ".tmp-sequence-%ld", (long) getpid());
         int fd = openat(cover_dir_fd, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         int n = snprintf(number, sizeof(number), "%llu\n", (unsigned long long) value);
-        ok = fd >= 0 && write_all(fd, (const uint8_t *) number, (size_t) n) && fsync(fd) == 0;
+        ok = fd >= 0 && fd_write_all(fd, (const uint8_t *) number, (size_t) n) && fsync(fd) == 0;
         if (fd >= 0 && close(fd) != 0) ok = false;
         if (ok) ok = renameat(cover_dir_fd, temp, cover_dir_fd, ".handle-sequence") == 0;
         if (!ok && fd >= 0) (void) unlinkat(cover_dir_fd, temp, 0);
@@ -433,7 +422,7 @@ static bool publish_rgb565(uint64_t token, const uint16_t * pixels,
     }
 
     int fd = openat(dir_fd, temp_name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    bool written = fd >= 0 && write_all(fd, jpeg, jpeg_size);
+    bool written = fd >= 0 && fd_write_all(fd, jpeg, jpeg_size);
     if (written) {
         COVER_ART_TEST_HOOK(2);
         written = !COVER_ART_TEST_FAIL_FSYNC() && fsync(fd) == 0;
@@ -485,21 +474,6 @@ static bool publish_rgb565(uint64_t token, const uint16_t * pixels,
     snprintf(published_url, sizeof(published_url), "%s", url);
     pthread_mutex_unlock(&cover_mutex);
     return true;
-}
-
-bool bt_cover_art_publish_rgb565(uint64_t token, const uint16_t * pixels,
-                                 int width, int height, uint64_t image_key) {
-    if (!pixels || width <= 0 || height <= 0 ||
-        (size_t) width > SIZE_MAX / (size_t) height / sizeof(*pixels)) return false;
-    pthread_mutex_lock(&cover_mutex);
-    if (current_key_is_null || token != current_serial) {
-        pthread_mutex_unlock(&cover_mutex);
-        return false;
-    }
-    uint64_t revision = ++publication_revision;
-    cancel_pending_locked();
-    pthread_mutex_unlock(&cover_mutex);
-    return publish_rgb565(token, pixels, width, height, image_key, true, revision);
 }
 
 static void * async_worker(void * unused) {

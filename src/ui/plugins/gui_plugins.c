@@ -1,4 +1,6 @@
 #include "gui_plugins.h"
+#include "../player/transport/player_volume_popup.h"
+#include "gui_plugins_internal.h"
 #include "plugin_control_dashboard.h"
 #include "plugin_status.h"
 #include "../text/i18n/i18n.h"
@@ -21,6 +23,7 @@
 #include "../../core/persistence/settings.h"
 #include "../assets/assets.h"
 #include "../../hardware/device/device_config.h"
+#include "../../library/browser/paths/library_paths.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,11 +32,10 @@
 /* Reusable pool of plugin list screens because nav_push() treats pushing the
  * current top screen as a reload, so chained plugin.show_list() calls need
  * distinct screens for Back. Four slots bound typical nesting under NAV_STACK_MAX. */
-static lv_obj_t * plugin_list_screens[PLUGIN_LIST_SCREEN_POOL_SIZE];
-static lv_obj_t * plugin_list_title_labels[PLUGIN_LIST_SCREEN_POOL_SIZE];
-static lv_obj_t * plugin_list_lists[PLUGIN_LIST_SCREEN_POOL_SIZE];
-static int plugin_list_pool_next = 0;
-static int plugin_list_selected_indices[PLUGIN_LIST_SCREEN_POOL_SIZE];
+lv_obj_t * plugin_list_screens[PLUGIN_LIST_SCREEN_POOL_SIZE];
+lv_obj_t * plugin_list_title_labels[PLUGIN_LIST_SCREEN_POOL_SIZE];
+lv_obj_t * plugin_list_lists[PLUGIN_LIST_SCREEN_POOL_SIZE];
+int plugin_list_selected_indices[PLUGIN_LIST_SCREEN_POOL_SIZE];
 
 /* Native picker screens (file, color). A picker reports a copied result after
  * navigation has left its screen, so plugin code never runs inside an LVGL
@@ -133,327 +135,12 @@ static void plugin_picker_file_selected(const char * path) {
     nav_pop();
 }
 
-/* A plugin progress overlay is deliberately independent of navigation: a
- * download can continue while the user dismisses this small status card. */
-static lv_obj_t * plugin_progress_card;
-static lv_obj_t * plugin_progress_title;
-static lv_obj_t * plugin_progress_message;
-static lv_obj_t * plugin_progress_bar;
-static lv_obj_t * plugin_progress_percent;
-static int plugin_progress_percent_value = INT_MIN;
-
-/* One plugin confirmation at a time. The modal owns only LVGL objects; its
- * callback ref and Lua owner stay in plugin_ui_bindings.c. */
-static gui_popup_t plugin_confirmation_popup;
-
-static void plugin_confirmation_object_deleted(lv_event_t * event) {
-    if (lv_event_get_code(event) != LV_EVENT_DELETE) return;
-    lv_obj_t * target = lv_event_get_target(event);
-    if (plugin_confirmation_popup.popup == target || plugin_confirmation_popup.backdrop == target) {
-        gui_popup_hide(&plugin_confirmation_popup);
-        if (plugin_confirmation_popup.popup == target) plugin_confirmation_popup.popup = NULL;
-        if (plugin_confirmation_popup.backdrop == target) plugin_confirmation_popup.backdrop = NULL;
-    }
-}
-
-void gui_plugin_close_confirmation(void) {
-    gui_popup_teardown(&plugin_confirmation_popup);
-}
-
-static void plugin_confirmation_dismiss_cb(lv_event_t * event) {
-    if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
-    gui_plugin_close_confirmation();
-    plugin_manager_confirmation_cancelled();
-}
-
-static void plugin_confirmation_confirm_cb(lv_event_t * event) {
-    if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
-    /* Destroy both objects before dispatching Lua: the callback may
-     * synchronously open another confirmation. */
-    gui_plugin_close_confirmation();
-    plugin_manager_confirmation_confirmed();
-}
-
-bool gui_plugin_show_confirmation(const char * title, const char * confirm_label) {
-    lv_display_t * display = lv_display_get_default();
-    if (!display || !lv_layer_top() || plugin_confirmation_popup.popup || plugin_confirmation_popup.backdrop)
-        return false;
-    plugin_confirmation_popup.popup = build_confirm_popup(title, LV_LABEL_LONG_WRAP,
-        NULL, NULL, confirm_label, accent_lv_color(),
-        plugin_confirmation_confirm_cb, NULL, TR("Cancel"), accent_lv_color(), plugin_confirmation_dismiss_cb,
-        NULL,
-        plugin_confirmation_dismiss_cb, &plugin_confirmation_popup.backdrop);
-    if (!plugin_confirmation_popup.popup || !plugin_confirmation_popup.backdrop) {
-        gui_popup_teardown(&plugin_confirmation_popup);
-        return false;
-    }
-    lv_obj_add_event_cb(plugin_confirmation_popup.popup, plugin_confirmation_object_deleted, LV_EVENT_DELETE, NULL);
-    lv_obj_add_event_cb(plugin_confirmation_popup.backdrop, plugin_confirmation_object_deleted, LV_EVENT_DELETE, NULL);
-    gui_popup_show(&plugin_confirmation_popup);
-    return true;
-}
-
-/* One plugin menu at a time: a titled popup of tappable rows plus Cancel.
- * Like the confirmation, it owns only LVGL objects; the callback ref lives
- * in plugin_ui_bindings.c. It is dismissed without a call if the screen it was
- * opened over goes away. */
-static gui_popup_t plugin_menu_popup;
-static lv_obj_t * plugin_menu_screen;
-static lv_obj_t * plugin_menu_title;
-
-static void plugin_menu_screen_event_cb(lv_event_t * event) {
-    lv_event_code_t code = lv_event_get_code(event);
-    if (code == LV_EVENT_DELETE) plugin_menu_screen = NULL;
-    else if (code != LV_EVENT_SCREEN_UNLOAD_START) return;
-    gui_plugin_close_menu();
-    plugin_manager_menu_cancelled();
-}
-
-static void plugin_menu_object_deleted(lv_event_t * event) {
-    lv_obj_t * target = lv_event_get_target(event);
-    if (plugin_menu_popup.popup == target || plugin_menu_popup.backdrop == target) {
-        gui_popup_hide(&plugin_menu_popup);
-        if (plugin_menu_popup.popup == target) plugin_menu_popup.popup = NULL;
-        if (plugin_menu_popup.backdrop == target) plugin_menu_popup.backdrop = NULL;
-    }
-}
-
-void gui_plugin_close_menu(void) {
-    if (plugin_menu_screen) {
-        lv_obj_remove_event_cb(plugin_menu_screen, plugin_menu_screen_event_cb);
-        plugin_menu_screen = NULL;
-    }
-    gui_popup_teardown(&plugin_menu_popup);
-    plugin_menu_title = NULL;
-}
-
-static void plugin_menu_cancel_cb(lv_event_t * event) {
-    if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
-    gui_plugin_close_menu();
-    plugin_manager_menu_cancelled();
-}
-
-static void plugin_menu_row_cb(lv_event_t * event) {
-    if (lv_event_get_code(event) != LV_EVENT_CLICKED) return;
-    int index = (int) (intptr_t) lv_event_get_user_data(event);
-    /* Close before dispatching Lua: the callback may open another menu. */
-    gui_plugin_close_menu();
-    plugin_manager_menu_selected(index);
-}
-
-bool gui_plugin_show_menu(const char * title, const char * const * items, int count, int selected_index) {
-    lv_display_t * display = lv_display_get_default();
-    lv_obj_t * screen = lv_screen_active();
-    if (!display || !lv_layer_top() || !screen || gui_navigation_transition_in_progress() ||
-        plugin_menu_popup.popup || plugin_menu_popup.backdrop)
-        return false;
-    build_titled_popup(&plugin_menu_popup, plugin_menu_cancel_cb, &plugin_menu_title, NULL);
-    if (!plugin_menu_popup.popup || !plugin_menu_popup.backdrop || !plugin_menu_title) {
-        gui_popup_teardown(&plugin_menu_popup);
-        return false;
-    }
-    lv_label_set_text(plugin_menu_title, title);
-    lv_color_t text = lv_color_white();
-    lv_style_value_t value;
-    if (lv_style_get_prop(&style_theme_text_primary, LV_STYLE_TEXT_COLOR, &value) == LV_STYLE_RES_FOUND)
-        text = value.color;
-    for (int i = 0; i < count; i++) {
-        add_popup_action_row(plugin_menu_popup.popup, items[i], i == selected_index ? accent_lv_color() : text,
-                             plugin_menu_row_cb, (void *) (intptr_t) i);
-    }
-    add_popup_action_row(plugin_menu_popup.popup, TR("Cancel"), lv_color_hex(GUI_BREEZE_NEGATIVE),
-                         plugin_menu_cancel_cb, NULL);
-    lv_obj_add_event_cb(plugin_menu_popup.popup, plugin_menu_object_deleted, LV_EVENT_DELETE, NULL);
-    lv_obj_add_event_cb(plugin_menu_popup.backdrop, plugin_menu_object_deleted, LV_EVENT_DELETE, NULL);
-    plugin_menu_screen = screen;
-    lv_obj_add_event_cb(screen, plugin_menu_screen_event_cb, LV_EVENT_ALL, NULL);
-    gui_popup_show(&plugin_menu_popup);
-    return true;
-}
-
-static bool plugin_progress_percent_valid(int percent) {
-    return percent == -1 || (percent >= 0 && percent <= 100);
-}
-
-static void plugin_progress_bar_anim(void * object, int32_t start) {
-    if (!object) return;
-    lv_bar_set_start_value(object, start, LV_ANIM_OFF);
-    lv_bar_set_value(object, start + 20, LV_ANIM_OFF);
-}
-
-static void plugin_progress_card_delete_cb(lv_event_t * event) {
-    if (lv_event_get_code(event) != LV_EVENT_DELETE || plugin_progress_card != lv_event_get_target(event)) return;
-    lv_obj_t * bar = plugin_progress_bar;
-    if (bar) lv_anim_delete(bar, plugin_progress_bar_anim);
-    plugin_progress_card = NULL;
-    plugin_progress_title = NULL;
-    plugin_progress_message = NULL;
-    plugin_progress_bar = NULL;
-    plugin_progress_percent = NULL;
-    plugin_progress_percent_value = INT_MIN;
-}
-
-void gui_plugin_close_progress(void) {
-    lv_obj_t * card = plugin_progress_card;
-    lv_obj_t * bar = plugin_progress_bar;
-    if (bar) lv_anim_delete(bar, plugin_progress_bar_anim);
-    plugin_progress_card = NULL;
-    plugin_progress_title = NULL;
-    plugin_progress_message = NULL;
-    plugin_progress_bar = NULL;
-    plugin_progress_percent = NULL;
-    plugin_progress_percent_value = INT_MIN;
-    if (card) lv_obj_delete(card);
-}
-
-bool gui_plugin_progress_is_visible(void) {
-    return plugin_progress_card != NULL;
-}
-
-static void plugin_progress_dismiss_cb(lv_event_t * event) {
-    if (lv_event_get_code(event) == LV_EVENT_CLICKED) gui_plugin_close_progress();
-}
-
-static void plugin_progress_set_percent(int percent) {
-    if (plugin_progress_percent_value == percent) return;
-    plugin_progress_percent_value = percent;
-    lv_anim_delete(plugin_progress_bar, plugin_progress_bar_anim);
-    if (percent < 0) {
-        lv_obj_add_flag(plugin_progress_percent, LV_OBJ_FLAG_HIDDEN);
-        lv_bar_set_mode(plugin_progress_bar, LV_BAR_MODE_RANGE);
-        lv_bar_set_start_value(plugin_progress_bar, 0, LV_ANIM_OFF);
-        lv_bar_set_value(plugin_progress_bar, 20, LV_ANIM_OFF);
-        lv_anim_t anim;
-        lv_anim_init(&anim);
-        lv_anim_set_var(&anim, plugin_progress_bar);
-        lv_anim_set_exec_cb(&anim, plugin_progress_bar_anim);
-        lv_anim_set_values(&anim, 0, 80);
-        lv_anim_set_duration(&anim, 1100);
-        lv_anim_set_playback_duration(&anim, 1100);
-        lv_anim_set_repeat_count(&anim, LV_ANIM_REPEAT_INFINITE);
-        lv_anim_set_path_cb(&anim, lv_anim_path_ease_in_out);
-        lv_anim_start(&anim);
-    } else {
-        lv_bar_set_mode(plugin_progress_bar, LV_BAR_MODE_NORMAL);
-        char text[16];
-        snprintf(text, sizeof(text), "%d%%", percent);
-        lv_label_set_text(plugin_progress_percent, text);
-        lv_obj_remove_flag(plugin_progress_percent, LV_OBJ_FLAG_HIDDEN);
-        lv_bar_set_value(plugin_progress_bar, percent, LV_ANIM_OFF);
-    }
-}
-
-static void plugin_progress_set_message(const char * message) {
-    char bounded[768];
-    snprintf(bounded, sizeof(bounded), "%s", message ? message : "");
-    lv_label_set_text(plugin_progress_message, bounded);
-}
-
-bool gui_plugin_show_progress(const char * title, const char * message, int percent) {
-    if (!plugin_progress_percent_valid(percent)) return false;
-    lv_display_t * display = lv_display_get_default();
-    if (!display || !lv_layer_top()) return false;
-    int32_t screen_w = lv_display_get_horizontal_resolution(display);
-    if (screen_w <= 0 || lv_display_get_vertical_resolution(display) <= 0) return false;
-    gui_plugin_close_progress();
-
-    int32_t margin = BOARD_SCALE_PX(16);
-    int32_t card_w = screen_w - margin * 2;
-    int32_t preferred_w = BOARD_SCALE_PX(420);
-    if (card_w > preferred_w) card_w = preferred_w;
-    if (card_w < BOARD_SCALE_PX(180)) card_w = screen_w;
-
-    lv_obj_t * card = lv_obj_create(lv_layer_top());
-    if (!card) return false;
-    plugin_progress_card = card;
-    lv_obj_add_event_cb(card, plugin_progress_card_delete_cb, LV_EVENT_DELETE, NULL);
-    lv_obj_add_style(card, &style_theme_card_bg, 0);
-    lv_obj_set_width(card, card_w);
-    lv_obj_set_height(card, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_all(card, BOARD_SCALE_PX(16), 0);
-    lv_obj_set_style_pad_row(card, BOARD_SCALE_PX(8), 0);
-    lv_obj_set_style_radius(card, BOARD_SCALE_PX(14), 0);
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
-    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_align(card, LV_ALIGN_BOTTOM_MID, 0, -HOME_INDICATOR_CONTENT_INSET);
-
-    lv_obj_t * header = lv_obj_create(card);
-    lv_obj_set_width(header, LV_PCT(100));
-    lv_obj_set_height(header, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_opa(header, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(header, 0, 0);
-    lv_obj_set_style_pad_all(header, 0, 0);
-    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_remove_flag(header, LV_OBJ_FLAG_SCROLLABLE);
-
-    plugin_progress_title = lv_label_create(header);
-    lv_obj_add_style(plugin_progress_title, &style_theme_text_primary, 0);
-    const lv_font_t * title_font = gui_theme_font(GUI_FONT_ROLE_TITLE);
-    lv_obj_set_style_text_font(plugin_progress_title, title_font, 0);
-    lv_obj_set_height(plugin_progress_title, LV_SIZE_CONTENT);
-    int32_t title_line_space = lv_obj_get_style_text_line_space(plugin_progress_title, LV_PART_MAIN);
-    lv_obj_set_style_max_height(plugin_progress_title,
-                                2 * title_font->line_height + title_line_space + BOARD_SCALE_PX(2), 0);
-    lv_obj_set_width(plugin_progress_title, 0);
-    lv_obj_set_flex_grow(plugin_progress_title, 1);
-    lv_label_set_long_mode(plugin_progress_title, LV_LABEL_LONG_WRAP);
-    char bounded_title[256];
-    snprintf(bounded_title, sizeof(bounded_title), "%s", title ? title : "");
-    lv_label_set_text(plugin_progress_title, bounded_title);
-
-    lv_obj_t * close = lv_button_create(header);
-    lv_obj_set_size(close, BOARD_SCALE_PX(36), BOARD_SCALE_PX(36));
-    lv_obj_set_style_bg_opa(close, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(close, 0, 0);
-    lv_obj_add_event_cb(close, plugin_progress_dismiss_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t * close_label = lv_label_create(close);
-    lv_obj_add_style(close_label, &style_theme_text_muted, 0);
-    lv_obj_set_style_text_font(close_label, gui_theme_font(GUI_FONT_ROLE_TITLE), 0);
-    lv_label_set_text(close_label, "×");
-    lv_obj_center(close_label);
-
-    plugin_progress_message = lv_label_create(card);
-    lv_obj_add_style(plugin_progress_message, &style_theme_text_primary, 0);
-    lv_obj_set_style_text_font(plugin_progress_message, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
-    lv_obj_set_width(plugin_progress_message, LV_PCT(100));
-    lv_obj_set_style_max_height(plugin_progress_message, BOARD_SCALE_PX(84), 0);
-    lv_label_set_long_mode(plugin_progress_message, LV_LABEL_LONG_WRAP);
-    plugin_progress_set_message(message);
-
-    plugin_progress_bar = lv_bar_create(card);
-    lv_obj_set_width(plugin_progress_bar, LV_PCT(100));
-    lv_obj_set_height(plugin_progress_bar, BOARD_SCALE_PX(12));
-    lv_bar_set_range(plugin_progress_bar, 0, 100);
-    lv_obj_add_style(plugin_progress_bar, &style_theme_card_bg, LV_PART_MAIN);
-    lv_obj_add_style(plugin_progress_bar, gui_theme_accent_style(), LV_PART_INDICATOR);
-
-    plugin_progress_percent = lv_label_create(card);
-    lv_obj_add_style(plugin_progress_percent, &style_theme_text_muted, 0);
-    lv_obj_set_style_text_font(plugin_progress_percent, gui_theme_font(GUI_FONT_ROLE_STATUS), 0);
-    lv_obj_set_width(plugin_progress_percent, LV_PCT(100));
-    lv_obj_set_style_text_align(plugin_progress_percent, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_style_bg_color(plugin_progress_bar,
-                              lv_obj_get_style_text_color(plugin_progress_percent, LV_PART_MAIN), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(plugin_progress_bar, LV_OPA_20, LV_PART_MAIN);
-    plugin_progress_set_percent(percent);
-    return true;
-}
-
-bool gui_plugin_update_progress(const char * message, int percent) {
-    if (!gui_plugin_progress_is_visible() || !plugin_progress_percent_valid(percent)) return false;
-    plugin_progress_set_message(message);
-    plugin_progress_set_percent(percent);
-    return true;
-}
-
 /* Tags the check mark a selected row carries, so it can be found again. */
 static const char plugin_list_check_tag = 0;
 
 /* Marks the selected row as native option rows do (add_pill_option_row()):
  * an accent outline and a check mark at the end of the row. */
-static void plugin_list_apply_selection(int slot, int selected_index) {
+void plugin_list_apply_selection(int slot, int selected_index) {
     lv_obj_t * list = plugin_list_lists[slot];
     uint32_t count = lv_obj_get_child_count(list);
     for (uint32_t i = 0; i < count; i++) {
@@ -482,298 +169,6 @@ static void plugin_list_apply_selection(int slot, int selected_index) {
         }
     }
     plugin_list_selected_indices[slot] = selected_index;
-}
-
-static void plugin_list_row_click_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    intptr_t packed = (intptr_t) lv_event_get_user_data(e);
-    int slot = (int) (packed >> 16);
-    int index = (int) (packed & 0xFFFF);
-    /* Lua may replace this screen in place. Apply the click highlight to
-     * the old rows before dispatch so a new page keeps its own selection. */
-    if (plugin_list_selected_indices[slot] >= 0)
-        plugin_list_apply_selection(slot, index);
-    plugin_manager_list_item_selected(slot, index);
-}
-
-/* A long press that the plugin handles must not also select the row on
- * release, so the pending release is swallowed only when on_hold ran. */
-static void plugin_list_row_hold_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_LONG_PRESSED) return;
-    intptr_t packed = (intptr_t) lv_event_get_user_data(e);
-    lv_indev_t * indev = lv_indev_active();
-    if (plugin_manager_list_item_held((int) (packed >> 16), (int) (packed & 0xFFFF)) && indev)
-        lv_indev_wait_release(indev);
-}
-
-/* A fixed single-line box is what makes LVGL's circular long mode a marquee
- * rather than allowing the label itself to grow over adjacent UI. The mode
- * has no visible effect when the text already fits. */
-void configure_scrolling_row_label(lv_obj_t * label, int32_t width) {
-    if (width < BOARD_SCALE_PX(40)) width = BOARD_SCALE_PX(40);
-    lv_obj_set_width(label, width);
-    const lv_font_t * font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
-    /* Not a bare lv_obj_set_height(label, line_height) -- see that
-     * function's own comment (screen_builders.c) for why the font's line
-     * height alone still clipped descenders and misfired
-     * LV_LABEL_LONG_SCROLL_CIRCULAR's vertical scroll below. */
-    row_label_apply_bounded_height(label, font);
-    row_label_enable_marquee(label);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
-}
-
-/* Plugin screens share the native header, but plugin supplied titles can be
- * much longer than native labels. Keep the display bounded and show the
- * beginning of the title without continuously scrolling it. */
-static void configure_plugin_screen_title(lv_obj_t * label) {
-    int32_t screen_w = lv_display_get_horizontal_resolution(lv_display_get_default());
-    int32_t width = screen_w - BOARD_SCALE_PX(96);
-    if (width < BOARD_SCALE_PX(80)) width = BOARD_SCALE_PX(80);
-    lv_obj_set_width(label, width);
-    lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_TITLE), 0);
-    lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-}
-
-static void add_plugin_empty_state(lv_obj_t * list, const char * message) {
-    lv_obj_t * label = lv_label_create(list);
-    lv_label_set_text(label, message);
-    lv_obj_add_style(label, &style_theme_text_muted, 0);
-    lv_obj_set_style_text_font(label, gui_theme_font(GUI_FONT_ROLE_BODY), 0);
-    lv_obj_set_width(label, lv_pct(90));
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_pad_top(label, BOARD_SCALE_PX(48), 0);
-}
-
-#ifdef HOST_BUILD
-  #define MUSIC_ROOT_DIR "./music"
-#else
-  /* SD card mount point -- each file that needs it defines its own copy,
-   * the convention screen_builders.c/plugin_manager.c use. For relative
-   * grid cover paths, resolved like pill_row_apply_icon()'s. */
-  #define MUSIC_ROOT_DIR "/data/mnt/sd_0"
-#endif
-
-/* show_list(..., { layout = "grid" }): the same items as cards in a
- * wrapping grid, each a cover area (the row's icon, or the label when there
- * is none) over a two-line title. Taps, selection and the screen pool are
- * the list's own. */
-static void plugin_grid_build(int slot, lv_obj_t * list, const char * const * labels,
-                              const char * const * images, int columns, int count) {
-    configure_cover_card_grid(list, columns);
-
-    for (int i = 0; i < count; i++) {
-        char resolved[600];
-        const char * image_src = NULL;
-        if (images && images[i]) {
-            if (images[i][0] == '/') snprintf(resolved, sizeof(resolved), "S:%s", images[i]);
-            else snprintf(resolved, sizeof(resolved), "S:%s/.plugins/%s", MUSIC_ROOT_DIR, images[i]);
-            image_src = resolved;
-        }
-        intptr_t packed = ((intptr_t) slot << 16) | (intptr_t) (i & 0xFFFF);
-        lv_obj_t * card = add_cover_card(list, labels[i], image_src, columns, plugin_list_row_click_cb, (void *) packed);
-        if (card) lv_obj_add_event_cb(card, plugin_list_row_hold_cb, LV_EVENT_LONG_PRESSED, (void *) packed);
-    }
-}
-
-/* Wrapped rows keep their minimum height and expand for the measured text. */
-static void configure_plugin_row_label(lv_obj_t * row, lv_obj_t * label, int32_t width, bool wrap) {
-    if (!wrap) {
-        configure_scrolling_row_label(label, width);
-        return;
-    }
-    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(label, width);
-    lv_obj_set_height(label, LV_SIZE_CONTENT);
-    lv_obj_update_layout(label);
-    int32_t needed = lv_obj_get_height(label) + BOARD_SCALE_PX(48);
-    if (needed > lv_obj_get_height(row)) lv_obj_set_height(row, needed);
-}
-
-int gui_plugin_show_list(const char * title, const char * const * labels, const char * const * icon_paths,
-                          const char * const * text_sizes, const bool * wrap_labels, int32_t height, int32_t width,
-                          int selected_index, int count, int columns, int replace_slot) {
-    /* Same liveness rule as the settings pool: plain round-robin reused a
-     * slot still on the navigation stack after a few open/Back visits to a
-     * submenu, replacing an ancestor's rows and callback. Only when every
-     * slot is stacked (nesting deeper than the pool) is one overwritten. */
-    int slot = replace_slot;
-    if (replace_slot >= 0 && !gui_plugin_list_is_top(replace_slot)) return -1;
-    if (replace_slot < 0) {
-        slot = plugin_list_pool_next;
-        for (int i = 0; i < PLUGIN_LIST_SCREEN_POOL_SIZE; i++) {
-            int candidate = (plugin_list_pool_next + i) % PLUGIN_LIST_SCREEN_POOL_SIZE;
-            if (!gui_navigation_contains(plugin_list_screens[candidate])) {
-                slot = candidate;
-                break;
-            }
-        }
-        plugin_list_pool_next = (slot + 1) % PLUGIN_LIST_SCREEN_POOL_SIZE;
-    }
-
-    lv_label_set_text(plugin_list_title_labels[slot], title);
-    configure_plugin_screen_title(plugin_list_title_labels[slot]);
-    lv_obj_t * list = plugin_list_lists[slot];
-    int32_t keep_scroll_y = replace_slot >= 0 ? lv_obj_get_scroll_y(list) : 0;
-    lv_obj_clean(list);
-    if (replace_slot < 0) lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
-
-    if (columns > 0 && count > 0) {
-        plugin_grid_build(slot, list, labels, icon_paths, columns, count);
-        plugin_list_apply_selection(slot, selected_index);
-        if (keep_scroll_y > 0) {
-            lv_obj_update_layout(list);
-            lv_obj_scroll_to_y(list, keep_scroll_y, LV_ANIM_OFF);
-        }
-        if (replace_slot < 0) nav_push(plugin_list_screens[slot]);
-        return slot;
-    }
-    /* A pooled screen may have been a grid last time. */
-    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_left(list, 0, 0);
-    lv_obj_set_style_pad_right(list, 0, 0);
-    lv_obj_set_style_pad_gap(list, GUI_ROW_GAP, 0);
-
-    if (count <= 0) {
-        add_plugin_empty_state(list, TR("No entries to display"));
-    }
-
-    /* Any icon anywhere in this call, or an explicit height, means every row
-     * in it builds as a small icon+label container instead of the original
-     * bare list_row_style label -- a call with neither anywhere keeps
-     * today's exact fast, plain-label path untouched. */
-    bool any_icon = false;
-    for (int i = 0; i < count && icon_paths; i++) {
-        if (icon_paths[i]) { any_icon = true; break; }
-    }
-    bool any_wrap = false;
-    for (int i = 0; i < count && wrap_labels; i++) {
-        if (wrap_labels[i]) { any_wrap = true; break; }
-    }
-    bool any_text_size = false;
-    for (int i = 0; i < count && text_sizes; i++) {
-        if (text_sizes[i]) { any_text_size = true; break; }
-    }
-    /* A plain label row inherits list_row_style's font-aware shared height
-     * and padding. Per-row font overrides use a container so its label can
-     * center against that row's own font metrics. */
-    bool use_container_rows = any_icon || any_wrap || any_text_size || height > 0 || width > 0;
-
-    int32_t row_h = ui_list_row_height();
-    if (height > 0) {
-        row_h = height;
-        if (row_h < PILL_ROW_HEIGHT_MIN) row_h = PILL_ROW_HEIGHT_MIN;
-        if (row_h > PILL_ROW_HEIGHT_MAX) row_h = PILL_ROW_HEIGHT_MAX;
-    }
-    int32_t row_w = LIST_ROW_WIDTH;
-    if (width > 0) row_w = pill_row_clamp_width(width);
-
-    for (int i = 0; i < count; i++) {
-        const char * icon = icon_paths ? icon_paths[i] : NULL;
-        const char * text_size = text_sizes ? text_sizes[i] : NULL;
-
-        if (!use_container_rows) {
-            lv_obj_t * row = lv_label_create(list);
-            lv_obj_add_style(row, &list_row_style, 0);
-            lv_obj_add_style(row, &list_row_pressed_style, LV_STATE_PRESSED);
-            if (height <= 0) lv_obj_add_style(row, &native_row_min_style, 0);
-            lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-            lv_label_set_text(row, labels[i]);
-            lv_obj_set_style_text_font(row, pill_row_resolve_text_size(text_size), 0);
-            row_label_enable_marquee(row);
-            if (row_w != LIST_ROW_WIDTH) lv_obj_set_style_width(row, row_w, 0);
-            lv_obj_set_height(row, row_h);
-            lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-            intptr_t packed = ((intptr_t) slot << 16) | (intptr_t) (i & 0xFFFF);
-            lv_obj_add_event_cb(row, plugin_list_row_click_cb, LV_EVENT_CLICKED, (void *) packed);
-            lv_obj_add_event_cb(row, plugin_list_row_hold_cb, LV_EVENT_LONG_PRESSED, (void *) packed);
-            continue;
-        }
-
-        lv_obj_t * row = lv_obj_create(list);
-        lv_obj_set_size(row, row_w, row_h);
-        if (height <= 0) lv_obj_add_style(row, &native_row_min_style, 0);
-        lv_obj_set_style_radius(row, LIST_ROW_RADIUS, 0);
-        lv_obj_add_style(row, &pill_row_bg_style, 0);
-        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-        lv_obj_set_style_pad_all(row, 0, 0);
-        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_style(row, &list_row_pressed_style, LV_STATE_PRESSED);
-
-        int32_t label_left = icon ? LIST_ROW_LABEL_WITH_ICON_INSET : LIST_ROW_LABEL_INSET;
-        int32_t label_width = row_w - label_left - LIST_ROW_LABEL_INSET;
-        const char * source = labels[i] ? labels[i] : "";
-        const char * newline = wrap_labels && wrap_labels[i] ? strchr(source, '\n') : NULL;
-        if (newline) {
-            /* Backward-compatible convention for wrapped plugin rows:
-             * `title\nsecondary metadata` gives the title primary styling
-             * and the remaining line a quieter metadata style. The public
-             * Lua API still passes one label string and click indexes are
-             * unchanged. */
-            lv_obj_t * title = lv_label_create(row);
-            lv_label_set_text_fmt(title, "%.*s", (int) (newline - source), source);
-            lv_obj_add_style(title, &style_theme_text_primary, 0);
-            lv_obj_set_style_text_font(title, pill_row_resolve_text_size(text_size), 0);
-            lv_obj_set_width(title, label_width);
-            lv_label_set_long_mode(title, LV_LABEL_LONG_WRAP);
-            lv_obj_align(title, LV_ALIGN_TOP_LEFT, label_left, BOARD_SCALE_PX(10));
-            lv_obj_update_layout(title);
-
-            lv_obj_t * metadata = lv_label_create(row);
-            lv_label_set_text(metadata, newline + 1);
-            lv_obj_add_style(metadata, &style_theme_text_muted, 0);
-            lv_obj_set_style_text_font(metadata, gui_theme_font(GUI_FONT_ROLE_SUBTEXT), 0);
-            lv_obj_set_width(metadata, label_width);
-            lv_label_set_long_mode(metadata, LV_LABEL_LONG_DOT);
-            int32_t metadata_y = BOARD_SCALE_PX(10) + lv_obj_get_height(title) + BOARD_SCALE_PX(3);
-            lv_obj_align(metadata, LV_ALIGN_TOP_LEFT, label_left, metadata_y);
-
-            int32_t needed = metadata_y + lv_font_get_line_height(gui_theme_font(GUI_FONT_ROLE_SUBTEXT)) +
-                             BOARD_SCALE_PX(10);
-            if (needed > lv_obj_get_height(row)) lv_obj_set_height(row, needed);
-            pill_row_apply_icon(row, title, icon, LIST_ROW_ICON_SIZE, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
-            lv_obj_align(title, LV_ALIGN_TOP_LEFT, label_left, BOARD_SCALE_PX(10));
-            lv_obj_align(metadata, LV_ALIGN_TOP_LEFT, label_left, metadata_y);
-        } else {
-            lv_obj_t * label = lv_label_create(row);
-            lv_label_set_text(label, source);
-            lv_obj_add_style(label, &style_theme_text_primary, 0);
-            /* Unspecified plugin text follows the native themed body font,
-             * including the user's font tier and custom font. */
-            lv_obj_set_style_text_font(label, pill_row_resolve_text_size(text_size), 0);
-            lv_obj_align(label, LV_ALIGN_LEFT_MID, label_left, 0);
-            pill_row_apply_icon(row, label, icon, LIST_ROW_ICON_SIZE, LV_ALIGN_LEFT_MID, LIST_ROW_ICON_INSET, 0);
-            /* The icon helper sets a compact default inset; match the native
-             * category text column after installing the plugin's icon. */
-            lv_obj_align(label, LV_ALIGN_LEFT_MID, label_left, 0);
-            configure_plugin_row_label(row, label, label_width, wrap_labels && wrap_labels[i]);
-        }
-        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-        intptr_t packed = ((intptr_t) slot << 16) | (intptr_t) (i & 0xFFFF);
-        lv_obj_add_event_cb(row, plugin_list_row_click_cb, LV_EVENT_CLICKED, (void *) packed);
-        lv_obj_add_event_cb(row, plugin_list_row_hold_cb, LV_EVENT_LONG_PRESSED, (void *) packed);
-    }
-
-    plugin_list_apply_selection(slot, selected_index);
-    if (keep_scroll_y > 0) {
-        lv_obj_update_layout(list);
-        lv_obj_scroll_to_y(list, keep_scroll_y, LV_ANIM_OFF);
-    }
-    if (replace_slot < 0) nav_push(plugin_list_screens[slot]);
-    return slot;
-}
-
-bool gui_plugin_list_is_top(int slot) {
-    return slot >= 0 && slot < PLUGIN_LIST_SCREEN_POOL_SIZE && plugin_list_screens[slot] &&
-           gui_navigation_is_top(plugin_list_screens[slot]);
-}
-
-bool gui_plugin_list_reset_scroll(int slot) {
-    if (!gui_plugin_list_is_top(slot) || !plugin_list_lists[slot]) return false;
-    lv_obj_update_layout(plugin_list_lists[slot]);
-    lv_obj_scroll_to_y(plugin_list_lists[slot], 0, LV_ANIM_OFF);
-    return true;
 }
 
 void gui_plugin_play_paths(const char * const * paths, int count, int start_index, bool open_player) {
@@ -1053,8 +448,6 @@ void gui_plugin_show_text_input(const char * title, const char * initial_text, b
     show_text_entry(title, initial_text, is_password, false, plugin_text_entry_done_cb, NULL);
 }
 
-
-
 typedef struct {
     int type; /* PLUGIN_SETTINGS_ROW_TAP/_TOGGLE/_SLIDER, plugin_manager.h */
     char label[512];
@@ -1278,23 +671,7 @@ static bool build_plugin_settings_dashboard(int slot) {
 #define PLUGIN_FADER_GAP BOARD_SCALE_PX(4)
 #define PLUGIN_FADER_MIN_WIDTH BOARD_SCALE_PX(30)
 
-static void build_plugin_settings_fader_bank(int slot) {
-    int sliders = 0;
-    for (int row = 0; row < plugin_settings_list_row_state_count[slot]; row++)
-        if (plugin_settings_list_row_state[slot][row].type == PLUGIN_SETTINGS_ROW_SLIDER) sliders++;
-    if (sliders == 0) return;
-
-    /* Inset like a row's label, so the outer faders line up with the text
-     * above and below instead of touching the screen edge. */
-    int32_t bank_w = pill_row_default_width();
-    int32_t inner_w = bank_w - 2 * LIST_ROW_LABEL_INSET;
-    const lv_font_t * caption_font = gui_theme_font(GUI_FONT_ROLE_SUBTEXT);
-    int32_t caption_h = lv_font_get_line_height(caption_font);
-
-    /* A fader is never narrower than its value or label needs, or
-     * PLUGIN_FADER_MIN_WIDTH. If they don't all fit, the bank scrolls
-     * sideways instead. */
-    int32_t gap = LV_MAX(PLUGIN_FADER_GAP, 4);
+static int32_t plugin_fader_width_needed(int slot, const lv_font_t * caption_font, int32_t gap) {
     int32_t need = PLUGIN_FADER_MIN_WIDTH;
     int32_t prev_caption = -1;
     for (int row = 0; row < plugin_settings_list_row_state_count[slot]; row++) {
@@ -1315,6 +692,62 @@ static void build_plugin_settings_fader_bank(int slot) {
             if (size.x + 2 > need) need = size.x + 2;
         }
     }
+    return need;
+}
+
+static void add_plugin_fader(lv_obj_t * bank, int slot, int row, int32_t col_w, int32_t fader_h,
+                             const lv_font_t * caption_font) {
+    plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][row];
+    lv_obj_t * column = lv_obj_create(bank);
+    lv_obj_remove_style_all(column);
+    lv_obj_set_size(column, col_w, PLUGIN_FADER_BANK_HEIGHT);
+    lv_obj_set_flex_flow(column, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(column, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(column, BOARD_SCALE_PY(6), 0);
+    lv_obj_remove_flag(column, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    int min = LV_MIN(st->slider_min, INT_MAX - 1);
+    int max = st->slider_max > min ? st->slider_max : min + 1;
+    fill_slider_t fill = build_fill_slider(column, &(fill_slider_cfg_t) {
+        .width = col_w, .height = fader_h, .radius = col_w / 2,
+        .min = min, .max = max, .value = st->slider_value, .value_format = "%d",
+        .symmetrical = min < 0 && max > 0, .event_cb = plugin_settings_slider_event_cb,
+        .user_data = pack_plugin_settings_slot_row(slot, row),
+    });
+    st->slider_value = lv_slider_get_value(fill.slider); /* clamped to the range */
+    /* The list theme draws rows flat on the page, so the track needs
+     * its own faint fill to read as a fader at all. */
+    lv_obj_set_style_bg_color(fill.slider, lv_obj_get_style_text_color(fill.label, LV_PART_MAIN), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(fill.slider, LV_OPA_10, LV_PART_MAIN);
+
+    lv_obj_t * caption = lv_label_create(column);
+    lv_label_set_text(caption, st->label);
+    lv_obj_add_style(caption, &style_theme_text_primary, 0);
+    lv_obj_set_style_text_font(caption, caption_font, 0);
+    lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(caption, LV_SIZE_CONTENT);
+    lv_obj_add_flag(column, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_remove_flag(caption, LV_OBJ_FLAG_CLICKABLE);
+}
+
+static void build_plugin_settings_fader_bank(int slot) {
+    int sliders = 0;
+    for (int row = 0; row < plugin_settings_list_row_state_count[slot]; row++)
+        if (plugin_settings_list_row_state[slot][row].type == PLUGIN_SETTINGS_ROW_SLIDER) sliders++;
+    if (sliders == 0) return;
+
+    /* Inset like a row's label, so the outer faders line up with the text
+     * above and below instead of touching the screen edge. */
+    int32_t bank_w = pill_row_default_width();
+    int32_t inner_w = bank_w - 2 * LIST_ROW_LABEL_INSET;
+    const lv_font_t * caption_font = gui_theme_font(GUI_FONT_ROLE_SUBTEXT);
+    int32_t caption_h = lv_font_get_line_height(caption_font);
+
+    /* A fader is never narrower than its value or label needs, or
+     * PLUGIN_FADER_MIN_WIDTH. If they don't all fit, the bank scrolls
+     * sideways instead. */
+    int32_t gap = LV_MAX(PLUGIN_FADER_GAP, 4);
+    int32_t need = plugin_fader_width_needed(slot, caption_font, gap);
     int32_t col_w = (inner_w - gap * (sliders - 1)) / sliders;
     bool scrolls = col_w < need;
     if (scrolls) {
@@ -1364,38 +797,8 @@ static void build_plugin_settings_fader_bank(int slot) {
     }
 
     for (int row = 0; row < plugin_settings_list_row_state_count[slot]; row++) {
-        plugin_settings_list_row_state_t * st = &plugin_settings_list_row_state[slot][row];
-        if (st->type != PLUGIN_SETTINGS_ROW_SLIDER) continue;
-        lv_obj_t * column = lv_obj_create(bank);
-        lv_obj_remove_style_all(column);
-        lv_obj_set_size(column, col_w, PLUGIN_FADER_BANK_HEIGHT);
-        lv_obj_set_flex_flow(column, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(column, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_row(column, BOARD_SCALE_PY(6), 0);
-        lv_obj_remove_flag(column, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-
-        int min = LV_MIN(st->slider_min, INT_MAX - 1);
-        int max = st->slider_max > min ? st->slider_max : min + 1;
-        fill_slider_t fill = build_fill_slider(column, &(fill_slider_cfg_t) {
-            .width = col_w, .height = fader_h, .radius = col_w / 2,
-            .min = min, .max = max, .value = st->slider_value, .value_format = "%d",
-            .symmetrical = min < 0 && max > 0, .event_cb = plugin_settings_slider_event_cb,
-            .user_data = pack_plugin_settings_slot_row(slot, row),
-        });
-        st->slider_value = lv_slider_get_value(fill.slider); /* clamped to the range */
-        /* The list theme draws rows flat on the page, so the track needs
-         * its own faint fill to read as a fader at all. */
-        lv_obj_set_style_bg_color(fill.slider, lv_obj_get_style_text_color(fill.label, LV_PART_MAIN), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(fill.slider, LV_OPA_10, LV_PART_MAIN);
-
-        lv_obj_t * caption = lv_label_create(column);
-        lv_label_set_text(caption, st->label);
-        lv_obj_add_style(caption, &style_theme_text_primary, 0);
-        lv_obj_set_style_text_font(caption, caption_font, 0);
-        lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_width(caption, LV_SIZE_CONTENT);
-        lv_obj_add_flag(column, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-        lv_obj_remove_flag(caption, LV_OBJ_FLAG_CLICKABLE);
+        if (plugin_settings_list_row_state[slot][row].type != PLUGIN_SETTINGS_ROW_SLIDER) continue;
+        add_plugin_fader(bank, slot, row, col_w, fader_h, caption_font);
     }
 
     if (scrolls) {
@@ -1562,6 +965,53 @@ static bool plugin_settings_row_wraps(int type, bool wrap, int bar) {
     return wrap && type != PLUGIN_SETTINGS_ROW_SLIDER && bar < 0;
 }
 
+static int find_live_settings_list(const char * raw_title) {
+    /* Prefer the most deeply nested live screen with this title. This
+     * lets a child settings chooser refresh its covered parent in place
+     * without adding another navigation entry. */
+    for (int depth = gui_navigation_get_depth() - 1; depth >= 0; depth--) {
+        lv_obj_t * live = gui_navigation_get_screen_at(depth);
+        for (int candidate = 0; candidate < PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE; candidate++) {
+            if (plugin_settings_list_screens[candidate] == live &&
+                plugin_settings_list_titles[candidate] &&
+                strcmp(plugin_settings_list_titles[candidate], raw_title) == 0) {
+                return candidate;
+            }
+        }
+    }
+    return -1;
+}
+
+/* Pick a slot not currently on the nav stack so opening a child list after
+ * Back cannot overwrite its live parent. Falls back to round-robin if every
+ * slot is simultaneously nested, overwriting an ancestor and its Lua refs. */
+static int take_settings_list_slot(void) {
+    int slot = plugin_settings_list_pool_next;
+    for (int i = 0; i < PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE; i++) {
+        int candidate = (plugin_settings_list_pool_next + i) % PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE;
+        if (!gui_navigation_contains(plugin_settings_list_screens[candidate])) {
+            slot = candidate;
+            break;
+        }
+    }
+    plugin_settings_list_pool_next = (slot + 1) % PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE;
+    return slot;
+}
+
+static void set_settings_list_options(int slot, const gui_lock_screen_options_t * preview,
+                                      const struct plugin_control_dashboard_options * dashboard,
+                                      const struct plugin_status_options * status, bool faders) {
+    plugin_settings_status_enabled[slot] = status != NULL;
+    if (status) plugin_settings_status_options[slot] = *status;
+    plugin_settings_list_preview_enabled[slot] = preview != NULL;
+    if (preview) plugin_settings_list_previews[slot] = *preview;
+    else memset(&plugin_settings_list_previews[slot], 0, sizeof(plugin_settings_list_previews[slot]));
+    plugin_settings_list_dashboard_enabled[slot] = dashboard != NULL;
+    plugin_settings_list_faders_enabled[slot] = faders;
+    if (dashboard) plugin_settings_list_dashboard_options[slot] = *dashboard;
+    else memset(&plugin_settings_list_dashboard_options[slot], 0, sizeof(plugin_settings_list_dashboard_options[slot]));
+}
+
 int gui_plugin_show_settings_list(const char * title, const int * row_types, const char * const * labels,
                                    const bool * toggle_initial, const int * slider_min, const int * slider_max,
                                    const int * slider_value, const char * const * icon_paths, const int32_t * heights,
@@ -1572,40 +1022,9 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
                                    const struct plugin_control_dashboard_options * dashboard,
                                    const struct plugin_status_options * status, bool faders) {
     const char * raw_title = title ? title : "";
-    int slot = -1;
-    bool updating_existing = false;
-    if (update_existing) {
-        /* Prefer the most deeply nested live screen with this title. This
-         * lets a child settings chooser refresh its covered parent in place
-         * without adding another navigation entry. */
-        for (int depth = gui_navigation_get_depth() - 1; depth >= 0 && slot < 0; depth--) {
-            lv_obj_t * live = gui_navigation_get_screen_at(depth);
-            for (int candidate = 0; candidate < PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE; candidate++) {
-                if (plugin_settings_list_screens[candidate] == live &&
-                    plugin_settings_list_titles[candidate] &&
-                    strcmp(plugin_settings_list_titles[candidate], raw_title) == 0) {
-                    slot = candidate;
-                    updating_existing = true;
-                    break;
-                }
-            }
-        }
-    }
-
-    /* Pick a slot not currently on the nav stack so opening a child list after
-     * Back cannot overwrite its live parent. Falls back to round-robin if every
-     * slot is simultaneously nested, overwriting an ancestor and its Lua refs. */
-    if (slot < 0) {
-        slot = plugin_settings_list_pool_next;
-        for (int i = 0; i < PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE; i++) {
-            int candidate = (plugin_settings_list_pool_next + i) % PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE;
-            if (!gui_navigation_contains(plugin_settings_list_screens[candidate])) {
-                slot = candidate;
-                break;
-            }
-        }
-        plugin_settings_list_pool_next = (slot + 1) % PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE;
-    }
+    int slot = update_existing ? find_live_settings_list(raw_title) : -1;
+    bool updating_existing = slot >= 0;
+    if (slot < 0) slot = take_settings_list_slot();
 
     char * owned_title = strdup(raw_title);
     if (!owned_title) return -1;
@@ -1653,19 +1072,11 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
     }
     plugin_settings_list_row_state_count[slot] = n;
 
-    plugin_settings_status_enabled[slot] = status != NULL;
-    if (status) plugin_settings_status_options[slot] = *status;
-    plugin_settings_list_preview_enabled[slot] = preview != NULL;
-    if (preview) plugin_settings_list_previews[slot] = *preview;
-    else memset(&plugin_settings_list_previews[slot], 0, sizeof(plugin_settings_list_previews[slot]));
-    plugin_settings_list_dashboard_enabled[slot] = dashboard != NULL;
-    plugin_settings_list_faders_enabled[slot] = faders;
+    set_settings_list_options(slot, preview, dashboard, status, faders);
     if (!updating_existing) { /* a new screen starts at the first fader */
         plugin_settings_fader_banks[slot] = NULL;
         plugin_settings_fader_scroll_x[slot] = 0;
     }
-    if (dashboard) plugin_settings_list_dashboard_options[slot] = *dashboard;
-    else memset(&plugin_settings_list_dashboard_options[slot], 0, sizeof(plugin_settings_list_dashboard_options[slot]));
 
     if (!updating_existing)
         lv_obj_scroll_to_y(plugin_settings_list_lists[slot], 0, LV_ANIM_OFF);
@@ -1675,7 +1086,6 @@ int gui_plugin_show_settings_list(const char * title, const int * row_types, con
     if (!updating_existing) nav_push(plugin_settings_list_screens[slot]);
     return slot;
 }
-
 
 void gui_plugins_init(void) {
     for (int i = 0; i < PLUGIN_LIST_SCREEN_POOL_SIZE; i++) {
@@ -1717,10 +1127,10 @@ void gui_plugins_teardown(void) {
     plugin_picker_discard(&plugin_color_picker);
     plugin_color_widget = NULL;
     for (int i = 0; i < PLUGIN_LIST_SCREEN_POOL_SIZE; i++) {
-        if (plugin_list_screens[i]) { lv_obj_delete(plugin_list_screens[i]); plugin_list_screens[i] = NULL; }
+        ui_delete(&plugin_list_screens[i]);
     }
     for (int i = 0; i < PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE; i++) {
-        if (plugin_settings_list_screens[i]) { lv_obj_delete(plugin_settings_list_screens[i]); plugin_settings_list_screens[i] = NULL; }
+        ui_delete(&plugin_settings_list_screens[i]);
         free(plugin_settings_list_titles[i]);
         plugin_settings_list_titles[i] = NULL;
         plugin_settings_list_slider_card_count[i] = 0;
@@ -1736,7 +1146,6 @@ void gui_plugins_teardown(void) {
         plugin_settings_fader_scroll_x[i] = 0;
     }
 }
-
 
 bool gui_plugin_refresh_library(const char * folder, bool * invalid_folder) {
     bool whole = !folder || !folder[0];

@@ -1,4 +1,5 @@
 #include "ui_draw_trace.h"
+#include "../../core/time/monotonic.h"
 #include "ui_blit_verify.h"
 
 #ifdef UI_PERF_TRACE
@@ -60,12 +61,6 @@ static uint32_t export_pos, export_left;
 static bool armed;
 static int32_t (*sw_dispatch)(lv_draw_unit_t *, lv_layer_t *);
 
-static uint64_t now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000000000ULL + (uint64_t) ts.tv_nsec;
-}
-
 static unsigned classify(const lv_draw_task_t * t) {
     const void * d = t->draw_dsc;
     switch (t->type) {
@@ -116,10 +111,10 @@ static void note_top(const lv_draw_task_t * t, unsigned cls, uint64_t ns, uint32
 static int32_t traced_dispatch(lv_draw_unit_t * unit, lv_layer_t * layer) {
     if (!armed) return sw_dispatch(unit, layer);
     lv_draw_task_t * t = lv_draw_get_available_task(layer, NULL, DRAW_UNIT_ID_SW);
-    uint64_t start = t ? now_ns() : 0;
+    uint64_t start = t ? monotonic_ns() : 0;
     int32_t ret = sw_dispatch(unit, layer);
     if (t && t->state == LV_DRAW_TASK_STATE_FINISHED) {
-        uint64_t ns = now_ns() - start;
+        uint64_t ns = monotonic_ns() - start;
         lv_area_t clipped;
         uint32_t px = lv_area_intersect(&clipped, &t->area, &t->clip_area)
                           ? (uint32_t) lv_area_get_size(&clipped) : 0;
@@ -145,7 +140,7 @@ static struct { lv_image_decoder_t * dec; lv_result_t (*open)(lv_image_decoder_t
 static unsigned font_n, dec_n_wrapped;
 
 static void add_time(uint32_t * n, uint32_t * ns, uint64_t t0) {
-    uint64_t d = now_ns() - t0;
+    uint64_t d = monotonic_ns() - t0;
     (*n)++;
     *ns += d > UINT32_MAX ? UINT32_MAX : (uint32_t) d;
 }
@@ -153,7 +148,7 @@ static void add_time(uint32_t * n, uint32_t * ns, uint64_t t0) {
 static bool wrap_glyph_dsc(const lv_font_t * font, lv_font_glyph_dsc_t * out, uint32_t cp, uint32_t next) {
     for (unsigned i = 0; i < font_n; i++) {
         if (fonts[i].key != font->dsc) continue;
-        uint64_t t0 = armed ? now_ns() : 0;
+        uint64_t t0 = armed ? monotonic_ns() : 0;
         bool r = fonts[i].dsc(font, out, cp, next);
         if (armed) add_time(&pending.ttf_dsc_n, &pending.ttf_dsc_ns, t0);
         return r;
@@ -164,7 +159,7 @@ static bool wrap_glyph_dsc(const lv_font_t * font, lv_font_glyph_dsc_t * out, ui
 static const void * wrap_glyph_bitmap(lv_font_glyph_dsc_t * g, lv_draw_buf_t * buf) {
     for (unsigned i = 0; i < font_n; i++) {
         if (fonts[i].key != g->resolved_font->dsc) continue;
-        uint64_t t0 = armed ? now_ns() : 0;
+        uint64_t t0 = armed ? monotonic_ns() : 0;
         const void * r = fonts[i].bmp(g, buf);
         if (armed) add_time(&pending.ttf_bmp_n, &pending.ttf_bmp_ns, t0);
         return r;
@@ -198,7 +193,7 @@ void ui_draw_trace_unwrap_font(const lv_font_t * font) {
 static lv_result_t wrap_decoder_open(lv_image_decoder_t * dec, lv_image_decoder_dsc_t * dsc) {
     for (unsigned i = 0; i < dec_n_wrapped; i++) {
         if (decs[i].dec != dec) continue;
-        uint64_t t0 = armed ? now_ns() : 0;
+        uint64_t t0 = armed ? monotonic_ns() : 0;
         lv_result_t r = decs[i].open(dec, dsc);
         if (armed) add_time(&pending.dec_n, &pending.dec_ns, t0);
         return r;
@@ -232,13 +227,13 @@ void ui_draw_trace_fb_bench(void) {
     uint8_t * a = malloc(n), * b = malloc(n);
     if (a && b) {
         for (int pass = 0; pass < 2; pass++) { /* second pass: pages and caches warm */
-            uint64_t t0 = now_ns();
+            uint64_t t0 = monotonic_ns();
             memcpy(a, page, n);
-            uint64_t t1 = now_ns();
+            uint64_t t1 = monotonic_ns();
             memcpy(page, a, n);
-            uint64_t t2 = now_ns();
+            uint64_t t2 = monotonic_ns();
             memcpy(b, a, n);
-            uint64_t t3 = now_ns();
+            uint64_t t3 = monotonic_ns();
             bench_read_us = (uint32_t) ((t1 - t0) / 1000u);
             bench_write_us = (uint32_t) ((t2 - t1) / 1000u);
             bench_ram_us = (uint32_t) ((t3 - t2) / 1000u);

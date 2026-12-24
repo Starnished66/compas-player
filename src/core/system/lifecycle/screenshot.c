@@ -1,4 +1,5 @@
 #include "screenshot.h"
+#include "../../storage/fd_write.h"
 #include "../../../ui/text/i18n/i18n.h"
 
 #include <pthread.h>
@@ -51,8 +52,8 @@ bool screenshot_is_busy(void) {
 #include <unistd.h>
 
 #include "../../lvgl/src/libs/lodepng/lodepng.h"
+#include "../../../library/browser/paths/library_paths.h"
 
-#define MUSIC_ROOT_DIR "/data/mnt/sd_0"
 #define SCREENSHOT_DIR MUSIC_ROOT_DIR "/Screenshots"
 #define SCREENSHOT_MAX_DIMENSION 8192U
 
@@ -198,17 +199,6 @@ static bool capture_visible_framebuffer(uint16_t ** out_pixels, unsigned * out_w
     return true;
 }
 
-static bool write_all(int fd, const unsigned char * data, size_t size) {
-    size_t done = 0;
-    while (done < size) {
-        ssize_t count = write(fd, data + done, size - done);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) return false;
-        done += (size_t) count;
-    }
-    return true;
-}
-
 static bool save_png_atomically(const unsigned char * png, size_t png_size,
                                 char * out_path, size_t out_path_size,
                                 char * out_reason, size_t out_reason_size) {
@@ -257,7 +247,7 @@ static bool save_png_atomically(const unsigned char * png, size_t png_size,
         return false;
     }
 
-    bool written = write_all(fd, png, png_size);
+    bool written = fd_write_all(fd, png, png_size);
     if (!written || fsync(fd) != 0) {
         snprintf(out_reason, out_reason_size, "write_failed");
         perror("screenshot: write or sync temporary file");

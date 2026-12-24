@@ -11,7 +11,6 @@ void gui_emulator_store_init(void);
 void gui_emulator_store_teardown(void);
 /* Checks Wi-Fi, loads the catalog behind the busy screen and opens the list. */
 void gui_emulator_store_open(void);
-bool gui_emulator_store_operation_active(void);
 void poll_emulator_store(void);
 
 #endif /* GUI_EMULATOR_STORE_H */

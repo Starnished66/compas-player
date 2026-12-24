@@ -33,7 +33,6 @@ bool gui_playlist_target_begin_paths(const char *const *paths, int count);
 uint64_t gui_playlist_target_begin_standalone(void);
 /* Owned copy of a path list for jobs that outlive the target. */
 char **gui_playlist_paths_copy(const char *const *paths, int count);
-void gui_playlist_paths_free(char **paths, int count);
 /* Clear the folder (or path list) and advance once, preserving the song path. Callers keep
  * request-validity decisions at their original point before UI side effects. */
 void gui_playlist_target_clear_folder(void);

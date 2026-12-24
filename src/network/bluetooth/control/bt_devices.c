@@ -350,18 +350,6 @@ static bool bt_reconnect_cancelled(bt_control_cancel_callback_t cancel_cb, void 
     return cancel_cb && cancel_cb(cancel_ctx);
 }
 
-static bool bt_reconnect_valid_mac(const char * mac) {
-    if (!mac || strlen(mac) != 17) return false;
-    for (int i = 0; i < 17; i++) {
-        if (i % 3 == 2) {
-            if (mac[i] != ':') return false;
-        } else if (!((mac[i] >= '0' && mac[i] <= '9') ||
-                     (mac[i] >= 'A' && mac[i] <= 'F') ||
-                     (mac[i] >= 'a' && mac[i] <= 'f'))) return false;
-    }
-    return true;
-}
-
 static bool bt_reconnect_run(char * const argv[], char * output, size_t output_size,
                              int timeout_ms, bt_control_cancel_callback_t cancel_cb,
                              void * cancel_ctx, int * exit_code) {
@@ -461,11 +449,90 @@ static bool bt_reconnect_disconnect_locked(const char * mac) {
            exit_code == 0 && strstr(output, "Failed") == NULL;
 }
 
+/* The one paired device that can play audio. False if there are none, or several to choose from. */
+static bool bt_reconnect_find_only_device(char target[18], bool * was_connected,
+                                          bt_control_cancel_callback_t cancel_cb, void * cancel_ctx) {
+    char devices[4096] = {0};
+    char * devices_argv[4];
+    if (!bt_control_paired_devices_argv_checked(devices_argv, BT_RECONNECT_QUERY_TIMEOUT_MS,
+                                                 cancel_cb, cancel_ctx)) return false;
+    int exit_code = -1;
+    if (!bt_reconnect_run(devices_argv, devices, sizeof(devices),
+                          BT_RECONNECT_QUERY_TIMEOUT_MS, cancel_cb, cancel_ctx, &exit_code)) return false;
+    size_t devices_len = strnlen(devices, sizeof(devices));
+    if (devices_len == 0 || devices_len >= sizeof(devices) - 1 || devices[devices_len - 1] != '\n') return false;
+    unsigned int eligible = 0;
+    char * save = NULL;
+    for (char * line = strtok_r(devices, "\r\n", &save); line;
+         line = strtok_r(NULL, "\r\n", &save)) {
+        if (bt_reconnect_cancelled(cancel_cb, cancel_ctx)) return false;
+        char candidate[18];
+        const char * name;
+        if (!bt_device_line_parse(line, candidate, &name)) continue;
+        if (!bt_control_mac_valid(candidate)) continue;
+        char candidate_info[4096] = {0};
+        bool candidate_connected = false;
+        if (!bt_reconnect_info(candidate, candidate_info, sizeof(candidate_info),
+                               cancel_cb, cancel_ctx)) return false;
+        if (bt_reconnect_info_eligible(candidate_info, &candidate_connected)) {
+            eligible++;
+            snprintf(target, 18, "%s", candidate);
+            *was_connected = candidate_connected;
+            if (eligible > 1) return false;
+        }
+    }
+    return eligible == 1;
+}
+
+/* Connects target. The caller holds the chip lock. */
+static bool bt_reconnect_connect_locked(char * target, unsigned int rate, bool prepare_daemon,
+                                        bt_control_cancel_callback_t cancel_cb, void * cancel_ctx) {
+    bool pcm_query_ok = false;
+    if (bt_reconnect_cancelled(cancel_cb, cancel_ctx) || !bt_reconnect_adapter_powered(cancel_cb, cancel_ctx) ||
+            bt_reconnect_audio_output_connected(cancel_cb, cancel_ctx, &pcm_query_ok) || !pcm_query_ok)
+        return false;
+    /* Refresh under the chip lock so a connection made by another path
+     * before lock acquisition is treated as preexisting. */
+    char locked_info[4096] = {0};
+    bool locked_connected = false;
+    if (!bt_reconnect_info(target, locked_info, sizeof(locked_info), NULL, NULL) ||
+            !bt_reconnect_info_eligible(locked_info, &locked_connected))
+        return false;
+    if (locked_connected)
+        return true;
+    if (bt_reconnect_cancelled(cancel_cb, cancel_ctx))
+        return false;
+    if (prepare_daemon) {
+        bool deferred = false;
+        if (!ensure_bluealsa_running_rate_ex(rate, &deferred) || deferred ||
+                bt_reconnect_cancelled(cancel_cb, cancel_ctx))
+            return false;
+    }
+    char * connect_argv[] = { (char *) "bluetoothctl", (char *) "--timeout", (char *) "5",
+                              (char *) "connect", target, NULL };
+    char connect_output[1024] = {0};
+    int exit_code = -1;
+    bool connect_ran = subprocess_run_checked(connect_argv, connect_output, sizeof(connect_output),
+                                              BT_RECONNECT_CONNECT_TIMEOUT_MS, &exit_code);
+    bool connect_ok = connect_ran && exit_code == 0 && strstr(connect_output, "Failed") == NULL;
+    /* Verify and, when cancellation raced the command, clean up using an
+     * uncancelled bounded read. The callback is intentionally not used
+     * for this cleanup observation. */
+    bool connected_after = false;
+    if (!bt_reconnect_info(target, locked_info, sizeof(locked_info), NULL, NULL) ||
+            !bt_reconnect_info_eligible(locked_info, &connected_after)) connected_after = false;
+    if (bt_reconnect_cancelled(cancel_cb, cancel_ctx)) {
+        (void) bt_reconnect_disconnect_locked(target);
+        return false;
+    }
+    return connect_ok && connected_after;
+}
+
 static bool bt_control_reconnect_paired_core(const char * preferred_mac, unsigned int rate,
                                             bool prepare_daemon,
                                             bt_control_cancel_callback_t cancel_cb,
                                             void * cancel_ctx) {
-    if (preferred_mac && (!bt_reconnect_valid_mac(preferred_mac) ||
+    if (preferred_mac && (!bt_control_mac_valid(preferred_mac) ||
                           bt_reconnect_cancelled(cancel_cb, cancel_ctx))) return false;
     if (!bt_reconnect_adapter_powered(cancel_cb, cancel_ctx)) return false;
     bool pcm_query_ok = false;
@@ -474,98 +541,20 @@ static bool bt_control_reconnect_paired_core(const char * preferred_mac, unsigne
     if (bt_reconnect_cancelled(cancel_cb, cancel_ctx)) return false;
 
     char target[18] = {0};
-    char info[4096] = {0};
     bool was_connected = false;
     if (preferred_mac) {
+        char info[4096] = {0};
         snprintf(target, sizeof(target), "%s", preferred_mac);
         if (!bt_reconnect_info(target, info, sizeof(info), cancel_cb, cancel_ctx) ||
                 !bt_reconnect_info_eligible(info, &was_connected)) return false;
-    } else {
-        char devices[4096] = {0};
-        char * devices_argv[4];
-        if (!bt_control_paired_devices_argv_checked(devices_argv, BT_RECONNECT_QUERY_TIMEOUT_MS,
-                                                     cancel_cb, cancel_ctx)) return false;
-        int exit_code = -1;
-        if (!bt_reconnect_run(devices_argv, devices, sizeof(devices),
-                              BT_RECONNECT_QUERY_TIMEOUT_MS, cancel_cb, cancel_ctx, &exit_code)) return false;
-        size_t devices_len = strnlen(devices, sizeof(devices));
-        if (devices_len == 0 || devices_len >= sizeof(devices) - 1 || devices[devices_len - 1] != '\n') return false;
-        unsigned int eligible = 0;
-        char * save = NULL;
-        for (char * line = strtok_r(devices, "\r\n", &save); line;
-             line = strtok_r(NULL, "\r\n", &save)) {
-            if (bt_reconnect_cancelled(cancel_cb, cancel_ctx)) return false;
-            char candidate[18];
-            const char * name;
-            if (!bt_device_line_parse(line, candidate, &name)) continue;
-            if (!bt_reconnect_valid_mac(candidate)) continue;
-            char candidate_info[4096] = {0};
-            bool candidate_connected = false;
-            if (!bt_reconnect_info(candidate, candidate_info, sizeof(candidate_info),
-                                   cancel_cb, cancel_ctx)) return false;
-            if (bt_reconnect_info_eligible(candidate_info, &candidate_connected)) {
-                eligible++;
-                snprintf(target, sizeof(target), "%s", candidate);
-                snprintf(info, sizeof(info), "%s", candidate_info);
-                was_connected = candidate_connected;
-                if (eligible > 1) return false;
-            }
-        }
-        if (eligible != 1) return false;
+    } else if (!bt_reconnect_find_only_device(target, &was_connected, cancel_cb, cancel_ctx)) {
+        return false;
     }
     if (was_connected) return true;
     if (bt_reconnect_cancelled(cancel_cb, cancel_ctx)) return false;
 
     pthread_mutex_lock(&bt_chip_mutex);
-    bool result = false;
-    bool connected_after = false;
-    if (!bt_reconnect_cancelled(cancel_cb, cancel_ctx) &&
-            bt_reconnect_adapter_powered(cancel_cb, cancel_ctx) &&
-            bt_reconnect_audio_output_connected(cancel_cb, cancel_ctx, &pcm_query_ok) == false &&
-            pcm_query_ok) {
-        /* Refresh under the chip lock so a connection made by another path
-         * before lock acquisition is treated as preexisting. */
-        char locked_info[4096] = {0};
-        bool locked_connected = false;
-        if (!bt_reconnect_info(target, locked_info, sizeof(locked_info), NULL, NULL) ||
-                !bt_reconnect_info_eligible(locked_info, &locked_connected)) {
-            pthread_mutex_unlock(&bt_chip_mutex);
-            return false;
-        }
-        if (locked_connected) {
-            pthread_mutex_unlock(&bt_chip_mutex);
-            return true;
-        }
-        if (bt_reconnect_cancelled(cancel_cb, cancel_ctx)) {
-            pthread_mutex_unlock(&bt_chip_mutex);
-            return false;
-        }
-        if (prepare_daemon) {
-            bool deferred = false;
-            if (!ensure_bluealsa_running_rate_ex(rate, &deferred) || deferred ||
-                    bt_reconnect_cancelled(cancel_cb, cancel_ctx)) {
-                pthread_mutex_unlock(&bt_chip_mutex);
-                return false;
-            }
-        }
-        char * connect_argv[] = { (char *) "bluetoothctl", (char *) "--timeout", (char *) "5",
-                                  (char *) "connect", target, NULL };
-        char connect_output[1024] = {0};
-        int exit_code = -1;
-        bool connect_ran = subprocess_run_checked(connect_argv, connect_output, sizeof(connect_output),
-                                                  BT_RECONNECT_CONNECT_TIMEOUT_MS, &exit_code);
-        bool connect_ok = connect_ran && exit_code == 0 && strstr(connect_output, "Failed") == NULL;
-        /* Verify and, when cancellation raced the command, clean up using an
-         * uncancelled bounded read. The callback is intentionally not used
-         * for this cleanup observation. */
-        if (bt_reconnect_info(target, info, sizeof(info), NULL, NULL))
-            connected_after = bt_reconnect_info_eligible(info, &was_connected) && was_connected;
-        if (bt_reconnect_cancelled(cancel_cb, cancel_ctx)) {
-            (void) bt_reconnect_disconnect_locked(target);
-        } else {
-            result = connect_ok && connected_after;
-        }
-    }
+    bool result = bt_reconnect_connect_locked(target, rate, prepare_daemon, cancel_cb, cancel_ctx);
     pthread_mutex_unlock(&bt_chip_mutex);
     return result;
 }
@@ -630,7 +619,7 @@ bool bt_control_reconnect_for_ssc_discovery(const char * mac, unsigned int rate,
                                             void * cancel_ctx) {
     bt_ssc_discovery_cancel_t cancel = { cancel_cb, cancel_ctx };
     unsigned int user_generation = atomic_load(&bt_user_disconnect_generation);
-    if (!bt_reconnect_valid_mac(mac) || bt_ssc_discovery_cancelled(&cancel)) return false;
+    if (!bt_control_mac_valid(mac) || bt_ssc_discovery_cancelled(&cancel)) return false;
     char expected[64];
     bt_mac_to_path(expected, sizeof(expected), "/dev_", mac, "/");
 

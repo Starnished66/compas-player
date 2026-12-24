@@ -777,79 +777,119 @@ static bool cue_seconds_to_frame(double seconds, unsigned int sample_rate, uint6
     return true;
 }
 
+static bool decoder_open_failed(decoder_t * dec, audio_error_t error) {
+    memset(dec, 0, sizeof(*dec));
+    dec->open_error = error;
+    return false;
+}
+
+/* Closes a decoder that opened but cannot play what was asked for. */
+static bool decoder_reject(decoder_t * dec) {
+    decoder_close(dec);
+    dec->open_error = AUDIO_ERROR_DECODER_FAILED;
+    return false;
+}
+
+/* Gets what is needed to stream a remote song. When waiting, only while it is still the one playing. */
+static bool decoder_remote_snapshot(const char * path, bool wait_for_remote, uint64_t generation,
+                                    bool generation_is_explicit, remote_track_meta_t * snapshot) {
+    uint64_t remote_generation = generation;
+    bool active = false;
+    pthread_mutex_lock(&audio_mutex);
+    if (!generation_is_explicit) remote_generation = playback_generation;
+    active = playback_generation == remote_generation && active_path && strcmp(active_path, path) == 0;
+    pthread_mutex_unlock(&audio_mutex);
+    if (wait_for_remote) {
+        if (!active) {
+            return false;
+        }
+        if (!remote_track_stream_wait(path, remote_generation, snapshot)) {
+            return false;
+        }
+        pthread_mutex_lock(&audio_mutex);
+        active = playback_generation == remote_generation && active_path && strcmp(active_path, path) == 0;
+        pthread_mutex_unlock(&audio_mutex);
+        if (!active) {
+            return false;
+        }
+    } else if (!remote_track_meta_copy_fresh_for_path(path, snapshot)) {
+        return false;
+    }
+    return true;
+}
+
+/* One track of a CUE sheet: a stretch of its audio file. */
+typedef struct {
+    char audio_path[600];
+    double start_seconds;
+    double end_seconds; /* -1: to the end of the file */
+} cue_segment_t;
+
+static bool cue_segment_resolve(const char * path, cue_segment_t * segment) {
+    cue_sheet_t sheet = {0};
+    unsigned ordinal = 0;
+    if (!cue_reference_resolve(path, &sheet, &ordinal) ||
+        ordinal == 0 || ordinal > (unsigned) sheet.track_count) {
+        cue_sheet_free(&sheet);
+        return false;
+    }
+    const cue_track_t * track = &sheet.tracks[ordinal - 1];
+    memcpy(segment->audio_path, track->audio_path, sizeof(segment->audio_path));
+    segment->audio_path[sizeof(segment->audio_path) - 1] = '\0';
+    segment->start_seconds = track->start_seconds;
+    segment->end_seconds = track->end_seconds;
+    cue_sheet_free(&sheet);
+    if (!isfinite(segment->start_seconds) || segment->start_seconds < 0.0 ||
+        (segment->end_seconds != -1.0 &&
+         (!isfinite(segment->end_seconds) || segment->end_seconds <= segment->start_seconds))) {
+        return false;
+    }
+    return true;
+}
+
+static bool decoder_limit_to_segment(decoder_t * dec, const cue_segment_t * segment) {
+    uint64_t start_frame = 0;
+    uint64_t end_frame = 0;
+    if (!dec->seekable || dec->total_frames == 0 ||
+        !cue_seconds_to_frame(segment->start_seconds, dec->sample_rate, &start_frame) ||
+        (segment->end_seconds != -1.0 && !cue_seconds_to_frame(segment->end_seconds, dec->sample_rate, &end_frame)) ||
+        start_frame >= dec->total_frames) {
+        return false;
+    }
+    if (segment->end_seconds == -1.0 || end_frame > dec->total_frames)
+        end_frame = dec->total_frames;
+    if (end_frame <= start_frame) {
+        return false;
+    }
+    dec->segmented = true;
+    dec->segment_start_frame = start_frame;
+    dec->segment_frame_count = end_frame - start_frame;
+    dec->segment_read_cursor = 0;
+    dec->total_frames = dec->segment_frame_count;
+    if (!decoder_seek_raw(dec, start_frame)) {
+        return false;
+    }
+    return true;
+}
+
 static bool decoder_open_policy(decoder_t * dec, const char * path, bool wait_for_remote,
                                 uint64_t generation, bool generation_is_explicit) {
     if (!path || !path[0]) {
-        memset(dec, 0, sizeof(*dec));
-        dec->open_error = AUDIO_ERROR_FILE_UNAVAILABLE;
-        return false;
+        return decoder_open_failed(dec, AUDIO_ERROR_FILE_UNAVAILABLE);
     }
     const char * open_path = path;
     remote_track_meta_t remote_snapshot;
     remote_track_meta_t * snapshot = NULL;
     if (remote_track_path_is_remote(path)) {
-        uint64_t remote_generation = generation;
-        bool active = false;
-        pthread_mutex_lock(&audio_mutex);
-        if (!generation_is_explicit) remote_generation = playback_generation;
-        active = playback_generation == remote_generation && active_path && strcmp(active_path, path) == 0;
-        pthread_mutex_unlock(&audio_mutex);
-        if (wait_for_remote) {
-            if (!active) {
-                memset(dec, 0, sizeof(*dec));
-                dec->open_error = AUDIO_ERROR_FILE_UNAVAILABLE;
-                return false;
-            }
-            if (!remote_track_stream_wait(path, remote_generation, &remote_snapshot)) {
-                memset(dec, 0, sizeof(*dec));
-                dec->open_error = AUDIO_ERROR_FILE_UNAVAILABLE;
-                return false;
-            }
-            pthread_mutex_lock(&audio_mutex);
-            active = playback_generation == remote_generation && active_path && strcmp(active_path, path) == 0;
-            pthread_mutex_unlock(&audio_mutex);
-            if (!active) {
-                memset(dec, 0, sizeof(*dec));
-                dec->open_error = AUDIO_ERROR_FILE_UNAVAILABLE;
-                return false;
-            }
-        } else if (!remote_track_meta_copy_fresh_for_path(path, &remote_snapshot)) {
-            memset(dec, 0, sizeof(*dec));
-            dec->open_error = AUDIO_ERROR_FILE_UNAVAILABLE;
-            return false;
-        }
+        if (!decoder_remote_snapshot(path, wait_for_remote, generation, generation_is_explicit, &remote_snapshot))
+            return decoder_open_failed(dec, AUDIO_ERROR_FILE_UNAVAILABLE);
         snapshot = &remote_snapshot;
     }
-    char cue_audio_path[600];
+    cue_segment_t segment;
     bool cue_reference = cue_reference_is(path);
-    uint64_t cue_start_frame = 0;
-    uint64_t cue_end_frame = 0;
-    double cue_start_seconds = 0.0;
-    double cue_end_seconds = -1.0;
     if (cue_reference) {
-        cue_sheet_t sheet = {0};
-        unsigned ordinal = 0;
-        if (!cue_reference_resolve(path, &sheet, &ordinal) ||
-            ordinal == 0 || ordinal > (unsigned) sheet.track_count) {
-            cue_sheet_free(&sheet);
-            memset(dec, 0, sizeof(*dec));
-            dec->open_error = AUDIO_ERROR_DECODER_FAILED;
-            return false;
-        }
-        const cue_track_t * track = &sheet.tracks[ordinal - 1];
-        memcpy(cue_audio_path, track->audio_path, sizeof(cue_audio_path));
-        cue_audio_path[sizeof(cue_audio_path) - 1] = '\0';
-        cue_start_seconds = track->start_seconds;
-        cue_end_seconds = track->end_seconds;
-        cue_sheet_free(&sheet);
-        open_path = cue_audio_path;
-        if (!isfinite(cue_start_seconds) || cue_start_seconds < 0.0 ||
-            (cue_end_seconds != -1.0 &&
-             (!isfinite(cue_end_seconds) || cue_end_seconds <= cue_start_seconds))) {
-            memset(dec, 0, sizeof(*dec));
-            dec->open_error = AUDIO_ERROR_DECODER_FAILED;
-            return false;
-        }
+        if (!cue_segment_resolve(path, &segment)) return decoder_open_failed(dec, AUDIO_ERROR_DECODER_FAILED);
+        open_path = segment.audio_path;
     }
     errno = 0;
     if (!decoder_open_internal(dec, open_path, snapshot, generation, generation_is_explicit)) {
@@ -869,33 +909,7 @@ static bool decoder_open_policy(decoder_t * dec, const char * path, bool wait_fo
     }
     if (!dec->net_stream)
         dec->seekable = true;
-    if (cue_reference) {
-        if (!dec->seekable || dec->total_frames == 0 ||
-            !cue_seconds_to_frame(cue_start_seconds, dec->sample_rate, &cue_start_frame) ||
-            (cue_end_seconds != -1.0 && !cue_seconds_to_frame(cue_end_seconds, dec->sample_rate, &cue_end_frame)) ||
-            cue_start_frame >= dec->total_frames) {
-            decoder_close(dec);
-            dec->open_error = AUDIO_ERROR_DECODER_FAILED;
-            return false;
-        }
-        if (cue_end_seconds == -1.0 || cue_end_frame > dec->total_frames)
-            cue_end_frame = dec->total_frames;
-        if (cue_end_frame <= cue_start_frame) {
-            decoder_close(dec);
-            dec->open_error = AUDIO_ERROR_DECODER_FAILED;
-            return false;
-        }
-        dec->segmented = true;
-        dec->segment_start_frame = cue_start_frame;
-        dec->segment_frame_count = cue_end_frame - cue_start_frame;
-        dec->segment_read_cursor = 0;
-        dec->total_frames = dec->segment_frame_count;
-        if (!decoder_seek_raw(dec, cue_start_frame)) {
-            decoder_close(dec);
-            dec->open_error = AUDIO_ERROR_DECODER_FAILED;
-            return false;
-        }
-    }
+    if (cue_reference && !decoder_limit_to_segment(dec, &segment)) return decoder_reject(dec);
     dec->open_error = AUDIO_ERROR_NONE;
     return true;
 }

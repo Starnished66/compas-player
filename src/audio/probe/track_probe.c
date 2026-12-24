@@ -1,7 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "track_probe.h"
+#include "../../core/time/monotonic.h"
 #include "../../core/process/worker_thread.h"
 #include "../../core/process/worker_notify.h"
+#include "../../core/system/runtime/crash_altstack.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -12,9 +14,6 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
-
-/* main.c defines the real hook. track_probe_test links this file alone. */
-extern void install_thread_crash_altstack(void) __attribute__((weak));
 
 /* decoder_open on HE-AAC v2 runs the same ~70 KiB faad2 chain as playback. */
 #define TRACK_PROBE_THREAD_STACK_SIZE (256 * 1024)
@@ -40,12 +39,6 @@ struct track_probe_job {
     const char * paths[TRACK_PROBE_MAX_TRACKS];
     track_probe_result_t results[TRACK_PROBE_MAX_TRACKS];
 };
-
-static uint64_t track_probe_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u;
-}
 
 static void * track_probe_worker(void * arg) {
 #ifdef __linux__
@@ -76,7 +69,7 @@ static void * track_probe_worker(void * arg) {
         atomic_store_explicit(&job->published, i + 1, memory_order_release);
         /* Fast files finish in bursts: one wake-up per ~16 ms is enough, and
          * the completion below always notifies. */
-        uint64_t now_ms = track_probe_now_ms();
+        uint64_t now_ms = monotonic_ms();
         if (i + 1 < job->count && now_ms - last_notify_ms >= 16) {
             last_notify_ms = now_ms;
             worker_notify_ui();

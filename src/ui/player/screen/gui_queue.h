@@ -7,7 +7,6 @@ void gui_queue_init(void);
  * UI reload can call gui_queue_init() again from a clean slate. */
 void gui_queue_teardown(void);
 void open_queue_screen(void);
-void populate_queue_screen(void);
 void gui_queue_poll(void);
 bool gui_queue_boot_prompt_blocked(void);
 bool gui_queue_song_context_menu_visible(void);

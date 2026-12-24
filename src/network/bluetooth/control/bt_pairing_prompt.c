@@ -1,4 +1,6 @@
 #include "bt_pairing_agent.h"
+#include "bt_dbus_util.h"
+#include "../../../core/time/monotonic.h"
 #include "bt_pairing_agent_internal.h"
 #include "bt_rc_trust.h"
 #include "../../../core/system/logging/db_log.h"
@@ -24,9 +26,7 @@ static atomic_bool pairing_ever_opened;
 static atomic_bool discoverable_wanted;
 
 uint32_t bt_agent_monotonic_tenths(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t) ((uint64_t) ts.tv_sec * 10 + (uint64_t) ts.tv_nsec / 100000000);
+    return (uint32_t) (monotonic_ms() / 100);
 }
 
 static bool deadline_passed(uint32_t deadline) {
@@ -56,7 +56,7 @@ bool bt_agent_pairing_allowed(DBusConnection * c, DBusMessage * msg, const char 
     if (bt_agent_pairing_window_open()) return true;
     DBG_LOG("bt_pairing_agent: %s %s rejected (pairing not allowed now)\n",
             dbus_message_get_member(msg), device);
-    bt_agent_send_error_reply(c, msg, "org.bluez.Error.Rejected", "Pairing not allowed now");
+    bt_dbus_reply_error(c, msg, "org.bluez.Error.Rejected", "Pairing not allowed now");
     return false;
 }
 
@@ -188,10 +188,10 @@ static void confirm_reply(DBusConnection * c, const struct ui_due * due) {
             bt_agent_send_basic_reply(c, due->msg, DBUS_TYPE_STRING, &pin);
         } else {
             if (due->accepted_mac[0]) bt_rc_trust_arm_grant(due->accepted_mac);
-            bt_agent_send_empty_reply(c, due->msg);
+            bt_dbus_reply_empty(c, due->msg);
         }
     } else {
-        bt_agent_send_error_reply(c, due->msg, "org.bluez.Error.Rejected", "Pairing rejected");
+        bt_dbus_reply_error(c, due->msg, "org.bluez.Error.Rejected", "Pairing rejected");
     }
     dbus_message_unref(due->msg);
 }

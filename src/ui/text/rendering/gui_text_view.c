@@ -1,4 +1,5 @@
 #include "gui_text_view.h"
+#include "../../../core/time/monotonic.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,12 +72,6 @@ typedef struct {
 static pending_close_t s_pending_close[PENDING_CLOSE_MAX];
 static int s_pending_close_count;
 static lv_timer_t * s_close_timer;
-
-static uint64_t get_time_us(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000000ULL + (uint64_t) ts.tv_nsec / 1000ULL;
-}
 
 static void update_footer(void) {
     if (!s_footer_label) return;
@@ -590,11 +585,11 @@ static void scan_timer_cb(lv_timer_t * timer) {
 
     /* Background scan budget: limit each 16 ms timer tick to 6 ms of CLOCK_MONOTONIC
      * to keep UI animations and touch responsiveness intact while paginating. */
-    uint64_t tick_start_us = get_time_us();
+    uint64_t tick_start_us = monotonic_us();
     bool page_changed = false;
 
     while (!s_scan_done && s_measured < GUI_TEXT_VIEW_MAX_PAGES) {
-        if (get_time_us() - tick_start_us >= 6000ULL) {
+        if (monotonic_us() - tick_start_us >= 6000ULL) {
             break;
         }
         measure_next_page();
@@ -790,15 +785,11 @@ static lv_obj_t * build_text_view_screen(void) {
     return scr;
 }
 
-bool gui_text_view_init(void) {
+void gui_text_view_init(void) {
     if (s_screen) {
         gui_text_view_teardown();
     }
     s_screen = build_text_view_screen();
-    if (!s_screen) {
-        return false;
-    }
-    return true;
 }
 
 void gui_text_view_teardown(void) {
@@ -900,6 +891,87 @@ static char ** images_copy(const gui_text_view_opts * opts, int * count, bool * 
     return copies;
 }
 
+/* Where the reader asked to start: a page, a place in the text, or the beginning. */
+typedef struct {
+    bool has_page;
+    int page;
+    bool has_offset;
+    size_t offset;
+} view_target_t;
+
+static void install_content(char * new_text, uint32_t * new_page_off, char ** new_images, int new_image_count) {
+    if (s_timer) {
+        lv_timer_del(s_timer);
+        s_timer = NULL;
+    }
+    free(s_text);
+    free(s_page_off);
+    images_free();
+    s_text = new_text;
+    s_text_len = (uint32_t) strlen(s_text); /* sanitize stops at an embedded NUL */
+    s_page_off = new_page_off;
+    s_images = new_images;
+    s_image_count = new_image_count;
+}
+
+static view_target_t read_target(const gui_text_view_opts * opts) {
+    view_target_t target = { .page = 1 };
+    if (!opts) return target;
+    if (opts->has_page) {
+        target.has_page = true;
+        target.page = opts->page < 1 ? 1 : opts->page;
+    } else if (opts->has_offset) {
+        target.has_offset = true;
+        target.offset = opts->offset;
+        if (target.offset > s_text_len) target.offset = s_text_len;
+        /* Back to the start of the character. */
+        while (target.offset < s_text_len && target.offset > 0 &&
+               (((uint8_t) s_text[target.offset]) & 0xC0) == 0x80) target.offset--;
+    }
+    return target;
+}
+
+static bool target_measured(const view_target_t * target) {
+    if (target->has_page) return s_measured >= (uint32_t) target->page;
+    if (target->has_offset) return s_page_off[s_measured] > target->offset;
+    return true;
+}
+
+/* Synchronous measurement budget: cap at 8 ms of CLOCK_MONOTONIC to avoid
+ * blocking the UI thread on show while ensuring page 1 is always ready. */
+static void measure_until(const view_target_t * target) {
+    uint64_t start_us = monotonic_us();
+    while (!s_scan_done && s_measured < GUI_TEXT_VIEW_MAX_PAGES) {
+        if (s_measured >= 1 && (target_measured(target) || monotonic_us() - start_us >= 8000ULL)) break;
+        measure_next_page();
+    }
+}
+
+/* The page to open on. One not measured yet is noted, and the scan timer goes to it later. */
+static int first_page_for(const view_target_t * target) {
+    int initial_page = 1;
+    s_target_pending_page = 0;
+    s_target_pending_offset = false;
+
+    if (target->has_page) {
+        if (s_measured >= (uint32_t) target->page) {
+            initial_page = target->page;
+        } else {
+            initial_page = s_measured >= 1 ? (int) s_measured : 1;
+            if (!s_scan_done) {
+                s_target_pending_page = target->page;
+            }
+        }
+    } else if (target->has_offset) {
+        initial_page = find_page_for_offset(target->offset);
+        if (!s_scan_done && s_page_off[s_measured] <= target->offset) {
+            s_target_pending_offset = true;
+            s_target_offset = target->offset;
+        }
+    }
+    return initial_page;
+}
+
 /* Shared by show and replace. Everything that can fail is allocated before
  * any view state changes, so a failed replace leaves the open view intact. */
 static bool show_content(const char * title, const void * text, size_t text_len,
@@ -939,18 +1011,7 @@ static bool show_content(const char * title, const void * text, size_t text_len,
     }
 
     /* Commit: from here the old content is gone. */
-    if (s_timer) {
-        lv_timer_del(s_timer);
-        s_timer = NULL;
-    }
-    free(s_text);
-    free(s_page_off);
-    images_free();
-    s_text = new_text;
-    s_text_len = (uint32_t) strlen(s_text); /* sanitize stops at an embedded NUL */
-    s_page_off = new_page_off;
-    s_images = new_images;
-    s_image_count = new_image_count;
+    install_content(new_text, new_page_off, new_images, new_image_count);
 
     char title_buf[128];
     utf8_truncate_safe(title_buf, title ? title : "", sizeof(title_buf));
@@ -973,87 +1034,17 @@ static bool show_content(const char * title, const void * text, size_t text_len,
     s_user = user;
     s_gesture_consumed = false;
 
-    int target_page = 1;
-    bool has_target_page = false;
-    size_t target_offset = 0;
-    bool has_target_offset = false;
-
-    if (opts) {
-        if (opts->has_page) {
-            has_target_page = true;
-            target_page = opts->page < 1 ? 1 : opts->page;
-        } else if (opts->has_offset) {
-            has_target_offset = true;
-            target_offset = opts->offset;
-            if (target_offset > s_text_len) {
-                target_offset = s_text_len;
-            } else if (target_offset < s_text_len) {
-                while (target_offset > 0 && (((uint8_t) s_text[target_offset]) & 0xC0) == 0x80) {
-                    target_offset--;
-                }
-            }
-        }
-    }
+    view_target_t target = read_target(opts);
 
     s_page_off[0] = 0;
     s_measured = 0;
     s_scan_done = false;
     s_pages_truncated = false;
 
-    /* Synchronous measurement budget: cap at 8 ms of CLOCK_MONOTONIC to avoid
-     * blocking the UI thread on show while ensuring page 1 is always ready. */
-    uint64_t start_us = get_time_us();
-    while (!s_scan_done && s_measured < GUI_TEXT_VIEW_MAX_PAGES) {
-        if (s_measured >= 1) {
-            bool target_reached = false;
-            if (has_target_page) {
-                if (s_measured >= (uint32_t) target_page) {
-                    target_reached = true;
-                }
-            } else if (has_target_offset) {
-                if (s_page_off[s_measured] > target_offset || s_scan_done) {
-                    target_reached = true;
-                }
-            } else {
-                target_reached = true;
-            }
-            if (target_reached) {
-                break;
-            }
-            if (get_time_us() - start_us >= 8000ULL) {
-                break;
-            }
-        }
-
-        measure_next_page();
-        if (s_scan_done) break;
-    }
+    measure_until(&target);
     note_page_cap();
 
-    int initial_page = 1;
-    s_target_pending_page = 0;
-    s_target_pending_offset = false;
-
-    if (has_target_page) {
-        if (s_measured >= (uint32_t) target_page) {
-            initial_page = target_page;
-        } else {
-            initial_page = s_measured >= 1 ? (int) s_measured : 1;
-            if (!s_scan_done) {
-                s_target_pending_page = target_page;
-            }
-        }
-    } else if (has_target_offset) {
-        initial_page = find_page_for_offset(target_offset);
-        if (!s_scan_done && s_page_off[s_measured] <= target_offset) {
-            s_target_pending_offset = true;
-            s_target_offset = target_offset;
-        }
-    } else {
-        initial_page = 1;
-    }
-
-    show_page(initial_page);
+    show_page(first_page_for(&target));
 
     s_open = true;
     s_initial_turn_pending = true;

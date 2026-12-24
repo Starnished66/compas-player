@@ -72,7 +72,6 @@ const char * settings_registry_error_code(setv_result_t result);
 size_t settings_registry_count(void);
 const setting_desc_t * settings_registry_at(size_t index);
 const setting_desc_t * settings_registry_find(const char * key);
-int settings_registry_index(const setting_desc_t * desc); /* -1 when not in the table */
 size_t settings_registry_group_count(void);
 const setting_group_t * settings_registry_group_at(size_t index);
 
@@ -113,5 +112,11 @@ uint32_t settings_registry_epoch(void);
 bool settings_registry_get_int(const setting_desc_t * desc, int * out);
 bool settings_registry_get_string(const setting_desc_t * desc, char * out, size_t out_size);
 uint32_t settings_registry_changed_at(const setting_desc_t * desc);
+
+/* The tables, one per file: settings_reg_audio.c and settings_reg_device.c. */
+extern const setting_desc_t settings_reg_audio[];
+extern const size_t settings_reg_audio_count;
+extern const setting_desc_t settings_reg_device[];
+extern const size_t settings_reg_device_count;
 
 #endif /* SETTINGS_REGISTRY_H */

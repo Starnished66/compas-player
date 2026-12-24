@@ -124,6 +124,91 @@ static int cmp_artist_song_sort_entry(const void * a, const void * b) {
  * metadata_db_get_groups_page() so buffer sizing matches accurately. */
 #define ARTIST_ALBUMS_ALL_SONGS_CAP 4000
 
+static bool cancelled(const atomic_bool * cancel) {
+    return cancel && atomic_load_explicit(cancel, memory_order_relaxed);
+}
+
+/* total is the size of the array: slots a failed fetch never reached are still zero. */
+static void free_sort_entries(artist_song_sort_entry_t * entries, int total) {
+    for (int i = 0; i < total; i++) {
+        free(entries[i].path);
+        free(entries[i].title);
+    }
+    free(entries);
+}
+
+/* Fills up to total zeroed entries. Returns how many, or -1 if cancelled or out of memory. */
+static int fetch_artist_songs(const char * artist_name, metadata_db_group_kind_t artist_kind,
+                              const atomic_bool * cancel, artist_song_sort_entry_t * entries, int total) {
+    int n = 0;
+    song_row_t page[64];
+    while (n < total) {
+        if (cancelled(cancel)) return -1;
+        int want = total - n;
+        if (want > 64) want = 64;
+        int got = artist_kind == METADATA_DB_GROUP_ALBUM_ARTIST
+                      ? metadata_db_get_album_artist_songs(artist_name, n, page, want)
+                      : metadata_db_get_artist_songs(artist_name, n, page, want);
+        if (got <= 0) break;
+        for (int i = 0; i < got; i++) {
+            char title[192];
+            format_music_submenu_identity(&page[i], title, sizeof(title));
+            artist_song_sort_entry_t * dst = &entries[n + i];
+            dst->path = strdup(page[i].path);
+            dst->title = strdup(title);
+            dst->song_id = page[i].id;
+            dst->artwork_key = song_album_thumbnail_key(&page[i]);
+            snprintf(dst->album, sizeof(dst->album), "%s", page[i].tags.album);
+            snprintf(dst->album_artist, sizeof(dst->album_artist), "%s", page[i].tags.album_artist);
+            dst->disc_number = page[i].tags.disc_number;
+            dst->track_number = page[i].tags.track_number;
+            if (!dst->path || !dst->title) return -1;
+        }
+        n += got;
+        if (got < want) break;
+    }
+    return n;
+}
+
+/* Rank each song's album by the order the artist page shows. One lookup per distinct
+ * (album, album artist) pair; not-found albums rank after every found one. */
+static bool rank_songs_by_album(const char * artist_name, metadata_db_group_kind_t artist_kind,
+                                metadata_db_album_sort_t album_sort, const atomic_bool * cancel,
+                                artist_song_sort_entry_t * entries, int n) {
+    struct { char album[128], album_artist[128]; int32_t rank; } * seen = NULL;
+    int seen_count = 0, seen_cap = 0;
+    bool ok = true;
+    for (int i = 0; i < n; i++) {
+        if (cancelled(cancel)) { ok = false; break; }
+        artist_song_sort_entry_t * e = &entries[i];
+        int hit = -1;
+        for (int k = seen_count - 1; k >= 0; k--) {
+            if (strcmp(seen[k].album, e->album) == 0 && strcmp(seen[k].album_artist, e->album_artist) == 0) {
+                hit = k;
+                break;
+            }
+        }
+        if (hit < 0) {
+            if (seen_count == seen_cap) {
+                int cap = seen_cap ? seen_cap * 2 : 16;
+                void * grown = realloc(seen, (size_t) cap * sizeof(*seen));
+                if (!grown) { ok = false; break; }
+                seen = grown;
+                seen_cap = cap;
+            }
+            int64_t pos = metadata_db_get_album_for_group_sorted_offset(artist_kind, artist_name, album_sort,
+                                                                        e->album, e->album_artist);
+            snprintf(seen[seen_count].album, sizeof(seen[seen_count].album), "%s", e->album);
+            snprintf(seen[seen_count].album_artist, sizeof(seen[seen_count].album_artist), "%s", e->album_artist);
+            seen[seen_count].rank = pos < 0 || pos >= INT32_MAX ? INT32_MAX : (int32_t) pos;
+            hit = seen_count++;
+        }
+        e->album_rank = seen[hit].rank;
+    }
+    free(seen);
+    return ok;
+}
+
 static group_song_entry_t * artist_songs_collect(const char * artist_name, metadata_db_group_kind_t artist_kind,
                                                  metadata_db_album_sort_t album_sort, const atomic_bool * cancel,
                                                  int * out_count, int * out_real_total) {
@@ -137,101 +222,13 @@ static group_song_entry_t * artist_songs_collect(const char * artist_name, metad
     if (real_total <= 0) return NULL;
     int total = real_total > ARTIST_ALBUMS_ALL_SONGS_CAP ? ARTIST_ALBUMS_ALL_SONGS_CAP : real_total;
 
-    /* calloc, not malloc -- a failure partway through the fetch loop below
-     * frees every one of these `total` slots unconditionally (see that
-     * branch's own comment), relying on the not-yet-reached ones staying
-     * NULL from this zero-init rather than holding garbage. */
     artist_song_sort_entry_t * sort_entries = calloc((size_t) total, sizeof(*sort_entries));
     if (!sort_entries) return NULL;
-
-    int n = 0;
-    bool failed = false;
-    song_row_t page[64];
-    while (n < total) {
-        if (cancel && atomic_load_explicit(cancel, memory_order_relaxed)) { failed = true; break; }
-        int want = total - n;
-        if (want > 64) want = 64;
-        int got = artist_kind == METADATA_DB_GROUP_ALBUM_ARTIST
-                      ? metadata_db_get_album_artist_songs(artist_name, n, page, want)
-                      : metadata_db_get_artist_songs(artist_name, n, page, want);
-        if (got <= 0) break;
-        for (int i = 0; i < got; i++) {
-            char title[192];
-            format_music_submenu_identity(&page[i], title, sizeof(title));
-            artist_song_sort_entry_t * dst = &sort_entries[n + i];
-            dst->path = strdup(page[i].path);
-            dst->title = strdup(title);
-            dst->song_id = page[i].id;
-            dst->artwork_key = song_album_thumbnail_key(&page[i]);
-            snprintf(dst->album, sizeof(dst->album), "%s", page[i].tags.album);
-            snprintf(dst->album_artist, sizeof(dst->album_artist), "%s", page[i].tags.album_artist);
-            dst->disc_number = page[i].tags.disc_number;
-            dst->track_number = page[i].tags.track_number;
-            if (!dst->path || !dst->title) {
-                failed = true;
-                break;
-            }
-        }
-        if (failed) break;
-        n += got;
-        if (got < want) break;
-    }
-
-    if (failed || n <= 0) {
-        /* `total`, not `n` -- covers the current, partially-filled batch
-         * (whatever this failure landed on) plus every never-reached slot,
-         * all still NULL/zeroed from the calloc above. free(NULL) is a
-         * no-op, so this is safe regardless of exactly how far the loop
-         * got. */
-        for (int i = 0; i < total; i++) {
-            free(sort_entries[i].path);
-            free(sort_entries[i].title);
-        }
-        free(sort_entries);
+    int n = fetch_artist_songs(artist_name, artist_kind, cancel, sort_entries, total);
+    if (n <= 0 || (album_sort != METADATA_DB_ALBUM_SORT_NAME &&
+                   !rank_songs_by_album(artist_name, artist_kind, album_sort, cancel, sort_entries, n))) {
+        free_sort_entries(sort_entries, total);
         return NULL;
-    }
-
-    /* Rank each song's album by the order the artist page shows. One lookup per distinct
-     * (album, album artist) pair; not-found albums rank after every found one. */
-    if (album_sort != METADATA_DB_ALBUM_SORT_NAME) {
-        struct { char album[128], album_artist[128]; int32_t rank; } * seen = NULL;
-        int seen_count = 0, seen_cap = 0;
-        for (int i = 0; i < n && !failed; i++) {
-            if (cancel && atomic_load_explicit(cancel, memory_order_relaxed)) { failed = true; break; }
-            artist_song_sort_entry_t * e = &sort_entries[i];
-            int hit = -1;
-            for (int k = seen_count - 1; k >= 0; k--) {
-                if (strcmp(seen[k].album, e->album) == 0 && strcmp(seen[k].album_artist, e->album_artist) == 0) {
-                    hit = k;
-                    break;
-                }
-            }
-            if (hit < 0) {
-                if (seen_count == seen_cap) {
-                    int cap = seen_cap ? seen_cap * 2 : 16;
-                    void * grown = realloc(seen, (size_t) cap * sizeof(*seen));
-                    if (!grown) { failed = true; break; }
-                    seen = grown;
-                    seen_cap = cap;
-                }
-                int64_t pos = metadata_db_get_album_for_group_sorted_offset(artist_kind, artist_name, album_sort,
-                                                                            e->album, e->album_artist);
-                snprintf(seen[seen_count].album, sizeof(seen[seen_count].album), "%s", e->album);
-                snprintf(seen[seen_count].album_artist, sizeof(seen[seen_count].album_artist), "%s", e->album_artist);
-                seen[seen_count].rank = pos < 0 || pos >= INT32_MAX ? INT32_MAX : (int32_t) pos;
-                hit = seen_count++;
-            }
-            e->album_rank = seen[hit].rank;
-        }
-        free(seen);
-        if (failed) {
-            for (int i = 0; i < total; i++) {
-                free(sort_entries[i].path);
-                free(sort_entries[i].title);
-            }
-            free(sort_entries);
-            return NULL;
-        }
     }
 
     /* Sort by album order, then disc and track order within each album. */
@@ -245,11 +242,7 @@ static group_song_entry_t * artist_songs_collect(const char * artist_name, metad
      * array for show_group_songs_take_ownership() to avoid duplicate allocations. */
     group_song_entry_t * entries = malloc(sizeof(*entries) * (size_t) n);
     if (!entries) {
-        for (int i = 0; i < n; i++) {
-            free(sort_entries[i].path);
-            free(sort_entries[i].title);
-        }
-        free(sort_entries);
+        free_sort_entries(sort_entries, total);
         return NULL;
     }
     for (int i = 0; i < n; i++) {
@@ -286,6 +279,9 @@ static void artist_songs_show(const char * artist_name, metadata_db_group_kind_t
     /* entries is now owned by group_songs_entries -- do not free here. */
 }
 
+static bool play_group_entries(const group_song_entry_t * entries, int count, const char * title,
+                               bool is_album, play_mode_t mode);
+
 /* Plays an artist's collected songs. The shared Songs page is rewritten to them only when
  * `populate` allows it (the user is still on the artist page and no group page is shown or in
  * the back stack); otherwise they play straight from `entries`, which are then freed, and the
@@ -307,7 +303,7 @@ static void artist_play_collected(const char * name, metadata_db_group_kind_t ki
 }
 
 bool artist_albums_show_all_songs_internal(bool push_screen, const char * artist_name,
-                                                    metadata_db_group_kind_t artist_kind) {
+                                           metadata_db_group_kind_t artist_kind) {
     int n = 0, real_total = 0;
     group_song_entry_t * entries = artist_songs_collect(artist_name, artist_kind, effective_group_album_sort(artist_kind), NULL,
                                                         &n, &real_total);
@@ -758,7 +754,7 @@ static void show_collection_menu(bool album) {
 }
 
 /* Starts playback from a list of entries, independent of the shared Songs page. */
-bool play_group_entries(const group_song_entry_t * entries, int count, const char * title,
+static bool play_group_entries(const group_song_entry_t * entries, int count, const char * title,
                                bool is_album, play_mode_t mode) {
     if (count <= 0) return false;
     char ** paths = calloc((size_t) count, sizeof(*paths));

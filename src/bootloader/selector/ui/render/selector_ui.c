@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "selector_ui.h"
+#include "../../../../core/math/byte_order.h"
 #include "../controller/selector_menu.h"
 
 #include <limits.h>
@@ -468,15 +469,6 @@ typedef struct {
     bool found;
 } validated_table_t;
 
-static uint16_t read_be16(const unsigned char * p) {
-    return (uint16_t)((uint16_t)p[0] << 8 | p[1]);
-}
-
-static uint32_t read_be32(const unsigned char * p) {
-    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
-           (uint32_t)p[2] << 8 | p[3];
-}
-
 static void ttf_read_at(FILE * f, size_t offset, void * data, size_t length) {
     ttf_stream_seek(f, (long)offset);
     ttf_stream_read(f, data, length);
@@ -519,47 +511,47 @@ static bool validate_cmap(FILE * f, const validated_table_t * cmap) {
     unsigned char header[4];
     if (cmap->length < sizeof(header)) return false;
     ttf_read_at(f, cmap->offset, header, sizeof(header));
-    if (read_be16(header) != 0) return false;
-    uint16_t records = read_be16(header + 2);
+    if (load_be16(header) != 0) return false;
+    uint16_t records = load_be16(header + 2);
     if (records == 0 || records > 256 || 4u + (uint32_t)records * 8u > cmap->length) return false;
     bool has_supported = false;
     for (uint16_t i = 0; i < records; i++) {
         unsigned char entry[8], sub[16];
         size_t entry_at = (size_t)cmap->offset + 4u + (size_t)i * 8u;
         ttf_read_at(f, entry_at, entry, sizeof(entry));
-        uint32_t sub_offset = read_be32(entry + 4);
+        uint32_t sub_offset = load_be32(entry + 4);
         if (sub_offset > cmap->length || cmap->length - sub_offset < 2) return false;
         size_t at = (size_t)cmap->offset + sub_offset;
         ttf_read_at(f, at, sub, 2);
-        uint16_t format = read_be16(sub);
+        uint16_t format = load_be16(sub);
         uint32_t sub_length = 0;
         if (format == 2) return false; /* This face does not need legacy cmap format 2. */
         if (format == 0 || format == 4 || format == 6) {
             if (cmap->length - sub_offset < 4) return false;
             ttf_read_at(f, at + 2, sub + 2, 2);
-            sub_length = read_be16(sub + 2);
+            sub_length = load_be16(sub + 2);
             if ((format == 0 && sub_length < 262) ||
                 (format == 4 && sub_length < 16) ||
                 (format == 6 && sub_length < 10)) return false;
             if (format == 4) {
                 ttf_read_at(f, at + 6, sub + 6, 2);
-                uint16_t seg_count = read_be16(sub + 6) / 2;
+                uint16_t seg_count = load_be16(sub + 6) / 2;
                 if (seg_count == 0 || seg_count > 2048 ||
                     16u + (uint32_t)seg_count * 8u > sub_length) return false;
             }
             if (format == 6) {
                 ttf_read_at(f, at + 8, sub + 8, 2);
-                uint16_t entries = read_be16(sub + 8);
+                uint16_t entries = load_be16(sub + 8);
                 if (10u + (uint32_t)entries * 2u > sub_length) return false;
             }
             if (format == 0 || format == 4 || format == 6) has_supported = true;
         } else if (format == 12 || format == 13) {
             if (cmap->length - sub_offset < 16) return false;
             ttf_read_at(f, at + 4, sub + 4, 4);
-            sub_length = read_be32(sub + 4);
+            sub_length = load_be32(sub + 4);
             if (sub_length < 16 || sub_length > cmap->length - sub_offset) return false;
             ttf_read_at(f, at + 12, sub + 12, 4);
-            uint32_t groups = read_be32(sub + 12);
+            uint32_t groups = load_be32(sub + 12);
             if (groups > (sub_length - 16) / 12) return false;
             has_supported = true;
         }
@@ -575,14 +567,14 @@ static bool validate_font(FILE * f, size_t size) {
     ttf_read_at(f, 0, header, sizeof(header));
     if (!(header[0] == 0 && header[1] == 1 && header[2] == 0 && header[3] == 0) &&
         memcmp(header, "true", 4) != 0) return false;
-    uint16_t count = read_be16(header + 4);
+    uint16_t count = load_be16(header + 4);
     if (count == 0 || count > 128 || 12u + (uint32_t)count * 16u > size) return false;
     validated_table_t head = {0}, hhea = {0}, hmtx = {0}, maxp = {0},
                       loca = {0}, glyf = {0}, cmap = {0};
     for (uint16_t i = 0; i < count; i++) {
         unsigned char record[16];
         ttf_read_at(f, 12u + (size_t)i * 16u, record, sizeof(record));
-        uint32_t offset = read_be32(record + 8), length = read_be32(record + 12);
+        uint32_t offset = load_be32(record + 8), length = load_be32(record + 12);
         if ((uint64_t)offset + length > size) return false;
         validated_table_t * table = NULL;
         if (!memcmp(record, "head", 4)) table = &head;
@@ -600,11 +592,11 @@ static bool validate_font(FILE * f, size_t size) {
         glyf.length == 0) return false;
     unsigned char values[4];
     ttf_read_at(f, (size_t)maxp.offset + 4, values, 2);
-    uint16_t glyph_count = read_be16(values);
+    uint16_t glyph_count = load_be16(values);
     ttf_read_at(f, (size_t)hhea.offset + 34, values, 2);
-    uint16_t metric_count = read_be16(values);
+    uint16_t metric_count = load_be16(values);
     ttf_read_at(f, (size_t)head.offset + 50, values, 2);
-    int16_t loca_format = (int16_t)read_be16(values);
+    int16_t loca_format = (int16_t)load_be16(values);
     if (glyph_count == 0 || metric_count == 0 || metric_count > glyph_count ||
         (loca_format != 0 && loca_format != 1)) return false;
     uint64_t required_hmtx = (uint64_t)metric_count * 4u +
@@ -617,7 +609,7 @@ static bool validate_font(FILE * f, size_t size) {
         unsigned char raw[4];
         size_t bytes = loca_format ? 4u : 2u;
         ttf_read_at(f, (size_t)loca.offset + (size_t)i * bytes, raw, bytes);
-        uint32_t current = loca_format ? read_be32(raw) : (uint32_t)read_be16(raw) * 2u;
+        uint32_t current = loca_format ? load_be32(raw) : (uint32_t)load_be16(raw) * 2u;
         if (current < previous || current > glyf.length) return false;
         previous = current;
     }

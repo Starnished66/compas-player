@@ -318,16 +318,20 @@ static bool backdrop_static_cache_key_matches(void) {
            current.recolor_opa == saved->recolor_opa && current.antialias == saved->antialias;
 }
 
+static bool frame_fits(const lv_draw_buf_t * frame, lv_color_format_t format, int32_t width, int32_t height) {
+    return frame && frame->header.cf == format &&
+           frame->header.w == (uint32_t) width && frame->header.h == (uint32_t) height &&
+           frame->header.stride >= (uint32_t) width * lv_color_format_get_size(format) &&
+           (uint64_t) frame->header.stride * frame->header.h <= frame->data_size;
+}
+
 static bool backdrop_static_snapshot_retained(void) {
     backdrop_static_cache_key_t key;
     if (!backdrop_ancestry_is_opaque_and_visible(backdrop_wrapper) ||
         !backdrop_static_cache_key_read(&key) ||
         (uint64_t) key.width * key.height * 2U > BACKDROP_MAX_BYTES) return false;
     lv_draw_buf_t * snapshot = lv_snapshot_take(backdrop_wrapper, LV_COLOR_FORMAT_RGB565);
-    if (!snapshot || snapshot->header.cf != LV_COLOR_FORMAT_RGB565 ||
-        snapshot->header.w != key.width || snapshot->header.h != key.height ||
-        snapshot->header.stride < key.width * 2U ||
-        (uint64_t) snapshot->header.stride * snapshot->header.h > snapshot->data_size ||
+    if (!frame_fits(snapshot, LV_COLOR_FORMAT_RGB565, (int32_t) key.width, (int32_t) key.height) ||
         snapshot->data_size > BACKDROP_MAX_BYTES) {
         if (snapshot) lv_draw_buf_destroy(snapshot);
         return false;
@@ -566,6 +570,62 @@ void player_lyrics_backdrop_teardown(void) {
     backdrop_teardown_internal(NULL);
 }
 
+static bool opacity_layers_overlap(void) {
+    /* Two overlapping opacity layers compose nonlinearly. A linear blend
+     * between two snapshots cannot preserve their intermediate pixels. */
+    lv_area_t dim_bounds, area_bounds, overlap;
+    lv_obj_get_coords(backdrop_dim, &dim_bounds);
+    lv_obj_get_coords(backdrop_area, &area_bounds);
+    lv_area_increase(&dim_bounds, lv_obj_get_ext_draw_size(backdrop_dim),
+                     lv_obj_get_ext_draw_size(backdrop_dim));
+    lv_area_increase(&area_bounds, lv_obj_get_ext_draw_size(backdrop_area),
+                     lv_obj_get_ext_draw_size(backdrop_area));
+    lv_obj_get_transformed_area(backdrop_dim, &dim_bounds, LV_OBJ_POINT_TRANSFORM_FLAG_RECURSIVE);
+    lv_obj_get_transformed_area(backdrop_area, &area_bounds, LV_OBJ_POINT_TRANSFORM_FLAG_RECURSIVE);
+    return lv_area_intersect(&overlap, &dim_bounds, &area_bounds);
+}
+
+static lv_color_format_t wrapper_format(void) {
+    return lv_obj_get_style_bg_opa(backdrop_wrapper, LV_PART_MAIN) == LV_OPA_COVER ? LV_COLOR_FORMAT_RGB565
+                                                                                   : LV_COLOR_FORMAT_ARGB8888;
+}
+
+static uint64_t frame_bytes(int32_t width, int32_t height, lv_color_format_t format) {
+    return (uint64_t) width * (uint64_t) height * lv_color_format_get_size(format);
+}
+
+static bool backdrop_snapshot_static(int32_t width, int32_t height) {
+    bool has_content = false;
+    uint32_t children = lv_obj_get_child_count(backdrop_wrapper);
+    for (uint32_t i = 0; i < children && !has_content; ++i) {
+        lv_obj_t * child = lv_obj_get_child(backdrop_wrapper, i);
+        has_content = child != backdrop_image && !lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN);
+    }
+    /* A solid fill is cheaper than a cached full-screen image. */
+    if (!has_content) return false;
+    backdrop_static_cache_key_t key;
+    if (backdrop_static_cache_key_read(&key)) {
+        /* An unmodified native image already costs only a direct copy per
+         * refresh. Retain the rendered form when recoloring is enabled,
+         * since that work is repeated for every source pixel otherwise. */
+        if (key.recolor_opa == LV_OPA_TRANSP) return false;
+        if (backdrop_static_retained && backdrop_static_cache_key_matches()) return true;
+        if (backdrop_static_snapshot_retained()) return true;
+    }
+    lv_color_format_t format = wrapper_format();
+    if (frame_bytes(width, height, format) > BACKDROP_MAX_BYTES) return false;
+    backdrop_closed = lv_snapshot_take(backdrop_wrapper, format);
+    if (!frame_fits(backdrop_closed, format, width, height) || backdrop_closed->data_size > BACKDROP_MAX_BYTES) {
+        backdrop_free_frames();
+        return false;
+    }
+    /* Transparent containers can hold an opaque image. Reuse this allocation
+     * as a faster RGB565 image when every rendered pixel is opaque. */
+    if (format == LV_COLOR_FORMAT_ARGB8888) (void) transition_compositor_pack_opaque(backdrop_closed);
+    lv_image_set_src(backdrop_image, backdrop_closed);
+    return true;
+}
+
 static bool backdrop_snapshot_pair(void) {
     /* A warm capture can run during an ancestor's enter/track fade. Such
      * opacity would be baked into the pixels and applied again at playback. */
@@ -577,82 +637,10 @@ static bool backdrop_snapshot_pair(void) {
     if (!backdrop_static &&
         backdrop_open_dim_transition.start_value != backdrop_open_dim_transition.end_value &&
         backdrop_open_area_transition.start_value != backdrop_open_area_transition.end_value) {
-        /* Two overlapping opacity layers compose nonlinearly. A linear blend
-         * between two snapshots cannot preserve their intermediate pixels. */
-        lv_area_t dim_bounds, area_bounds, overlap;
-        lv_obj_get_coords(backdrop_dim, &dim_bounds);
-        lv_obj_get_coords(backdrop_area, &area_bounds);
-        lv_area_increase(&dim_bounds, lv_obj_get_ext_draw_size(backdrop_dim),
-                         lv_obj_get_ext_draw_size(backdrop_dim));
-        lv_area_increase(&area_bounds, lv_obj_get_ext_draw_size(backdrop_area),
-                         lv_obj_get_ext_draw_size(backdrop_area));
-        lv_obj_get_transformed_area(backdrop_dim, &dim_bounds, LV_OBJ_POINT_TRANSFORM_FLAG_RECURSIVE);
-        lv_obj_get_transformed_area(backdrop_area, &area_bounds, LV_OBJ_POINT_TRANSFORM_FLAG_RECURSIVE);
-        if (lv_area_intersect(&overlap, &dim_bounds, &area_bounds)) return false;
+        if (opacity_layers_overlap()) return false;
     }
-    if (backdrop_static) {
-        bool has_content = false;
-        uint32_t children = lv_obj_get_child_count(backdrop_wrapper);
-        for (uint32_t i = 0; i < children && !has_content; ++i) {
-            lv_obj_t * child = lv_obj_get_child(backdrop_wrapper, i);
-            has_content = child != backdrop_image && !lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN);
-        }
-        /* A solid fill is cheaper than a cached full-screen image. */
-        if (!has_content) return false;
-        backdrop_static_cache_key_t key;
-        if (backdrop_static_cache_key_read(&key)) {
-            /* An unmodified native image already costs only a direct copy per
-             * refresh. Retain the rendered form when recoloring is enabled,
-             * since that work is repeated for every source pixel otherwise. */
-            if (key.recolor_opa == LV_OPA_TRANSP) return false;
-            if (backdrop_static_retained && backdrop_static_cache_key_matches()) return true;
-            if (backdrop_static_snapshot_retained()) return true;
-        }
-    }
-    bool opaque = lv_obj_get_style_bg_opa(backdrop_wrapper, LV_PART_MAIN) == LV_OPA_COVER;
-    lv_color_format_t format = opaque ? LV_COLOR_FORMAT_RGB565 : LV_COLOR_FORMAT_ARGB8888;
-    uint32_t pixel_bytes = lv_color_format_get_size(format);
-    uint64_t max_data = (uint64_t) width * (uint64_t) height * pixel_bytes;
-    if (max_data * (backdrop_static ? 1U : 3U) > BACKDROP_MAX_BYTES) return false;
-    if (backdrop_static) {
-        backdrop_closed = lv_snapshot_take(backdrop_wrapper, format);
-        if (!backdrop_closed || backdrop_closed->header.cf != format ||
-            backdrop_closed->header.w != (uint32_t) width ||
-            backdrop_closed->header.h != (uint32_t) height ||
-            backdrop_closed->header.stride < (uint32_t) width * pixel_bytes ||
-            (uint64_t) backdrop_closed->header.stride * backdrop_closed->header.h > backdrop_closed->data_size ||
-            backdrop_closed->data_size > BACKDROP_MAX_BYTES) {
-            backdrop_free_frames();
-            return false;
-        }
-        if (format == LV_COLOR_FORMAT_ARGB8888) {
-            /* Transparent containers can hold an opaque image. Inspect the
-             * rendered alpha, then reuse this allocation as a faster RGB565
-             * image only when every pixel is proven opaque. */
-            opaque = true;
-            for (uint32_t y = 0; y < backdrop_closed->header.h && opaque; ++y) {
-                const uint8_t * row = backdrop_closed->data + (size_t)y * backdrop_closed->header.stride;
-                for (uint32_t x = 0; x < backdrop_closed->header.w; ++x) {
-                    if (row[(size_t)x * 4U + 3U] != LV_OPA_COVER) {
-                        opaque = false;
-                        break;
-                    }
-                }
-            }
-            if (opaque) {
-                uint32_t source_stride = backdrop_closed->header.stride;
-                uint32_t stride = lv_draw_buf_width_to_stride(width, LV_COLOR_FORMAT_RGB565);
-                /* Forward conversion is safe in place: each output row is
-                 * shorter than its input row, and reads precede writes. */
-                transition_compositor_blend_argb8888_over_rgb565(backdrop_closed->data, stride,
-                    backdrop_closed->data, source_stride, width, height);
-                lv_draw_buf_reshape(backdrop_closed, LV_COLOR_FORMAT_RGB565, width, height, stride);
-                lv_draw_buf_clear_flag(backdrop_closed, LV_IMAGE_FLAGS_PREMULTIPLIED);
-            }
-        }
-        lv_image_set_src(backdrop_image, backdrop_closed);
-        return true;
-    }
+    if (backdrop_static) return backdrop_snapshot_static(width, height);
+    if (frame_bytes(width, height, wrapper_format()) * 3U > BACKDROP_MAX_BYTES) return false;
 
     lv_opa_t saved_dim = lv_obj_get_style_bg_opa(backdrop_dim, 0);
     lv_opa_t saved_area = lv_obj_get_style_bg_opa(backdrop_area, 0);
@@ -667,29 +655,15 @@ static bool backdrop_snapshot_pair(void) {
     lv_obj_set_style_bg_opa(backdrop_dim, saved_dim, 0);
     lv_obj_set_style_bg_opa(backdrop_area, saved_area, 0);
     lv_obj_invalidate(backdrop_wrapper);
-    if (!backdrop_closed || !backdrop_open ||
-        backdrop_closed->header.cf != LV_COLOR_FORMAT_RGB565 ||
-        backdrop_open->header.cf != LV_COLOR_FORMAT_RGB565 ||
-        backdrop_closed->header.w != backdrop_open->header.w ||
-        backdrop_closed->header.h != backdrop_open->header.h ||
-        backdrop_closed->header.w != (uint32_t) width ||
-        backdrop_closed->header.h != (uint32_t) height ||
-        backdrop_closed->header.stride < (uint32_t) width * 2U ||
-        backdrop_open->header.stride < (uint32_t) width * 2U ||
-        (uint64_t) backdrop_closed->header.stride * backdrop_closed->header.h > backdrop_closed->data_size ||
-        (uint64_t) backdrop_open->header.stride * backdrop_open->header.h > backdrop_open->data_size ||
+    if (!frame_fits(backdrop_closed, LV_COLOR_FORMAT_RGB565, width, height) ||
+        !frame_fits(backdrop_open, LV_COLOR_FORMAT_RGB565, width, height) ||
         (uint64_t) backdrop_closed->data_size + backdrop_open->data_size > BACKDROP_MAX_BYTES) {
         backdrop_free_frames();
         return false;
     }
 
     backdrop_frame = lv_draw_buf_create(width, height, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
-    if (!backdrop_frame ||
-        backdrop_frame->header.cf != LV_COLOR_FORMAT_RGB565 ||
-        backdrop_frame->header.w != backdrop_closed->header.w ||
-        backdrop_frame->header.h != backdrop_closed->header.h ||
-        backdrop_frame->header.stride < (uint32_t) width * 2U ||
-        (uint64_t) backdrop_frame->header.stride * backdrop_frame->header.h > backdrop_frame->data_size ||
+    if (!frame_fits(backdrop_frame, LV_COLOR_FORMAT_RGB565, width, height) ||
         (uint64_t) backdrop_closed->data_size + backdrop_open->data_size + backdrop_frame->data_size > BACKDROP_MAX_BYTES) {
         backdrop_free_frames();
         return false;

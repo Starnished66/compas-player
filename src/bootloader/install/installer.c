@@ -2,6 +2,7 @@
  * packaged executable. The player also provides explicit update actions. */
 #define _POSIX_C_SOURCE 200809L
 #include "installer.h"
+#include "../../core/storage/fd_write.h"
 #include "../scan/scanner.h"
 #include "../../core/updates/player_install.h"
 #include "../display/fb_draw.h"
@@ -250,18 +251,6 @@ static int read_player_version_cache(const char * cache_path, const char * packa
     return 1;
 }
 
-static bool write_all(int fd, const void * data, size_t length) {
-    const unsigned char * p = data;
-    while (length) {
-        ssize_t n = write(fd, p, length);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        p += n;
-        length -= (size_t)n;
-    }
-    return true;
-}
-
 static void write_player_version_cache(const char * cache_path, const char * packaged,
                                       const char * installed, const char * packaged_stamp,
                                       const char * installed_stamp, const struct stat * packaged_st,
@@ -299,7 +288,7 @@ static void write_player_version_cache(const char * cache_path, const char * pac
         if (fd >= 0 || errno != EEXIST) break;
     }
     if (fd < 0) return;
-    bool ok = write_all(fd, &cache, sizeof(cache));
+    bool ok = fd_write_all(fd, &cache, sizeof(cache));
     if (ok) (void)fsync(fd);
     if (close(fd) != 0) ok = false;
     struct stat current;

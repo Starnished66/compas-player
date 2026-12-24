@@ -48,14 +48,6 @@ void button_mapping_reset(button_mapping_context_t *context) {
     button_mapping_init(context);
 }
 
-bool button_mapping_get(const button_mapping_context_t *context,
-                        button_mapping_button_t button,
-                        button_mapping_binding_t *out_binding) {
-    if (!context || !out_binding || !valid_button(button)) return false;
-    *out_binding = context->bindings[button];
-    return true;
-}
-
 bool button_mapping_set(button_mapping_context_t *context,
                         button_mapping_button_t button,
                         const button_mapping_binding_t *binding) {

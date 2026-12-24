@@ -124,10 +124,6 @@ void ui_marquee_list_enable(lv_obj_t * list);
 void ui_marquee_list_changed(lv_obj_t * list);
 /* Every scrollable view uses this one scrollbar (style_theme_scrollbar). */
 void screen_builders_configure_scrollbar(lv_obj_t * obj);
-/* Restarts every circular-scroll label under root from offset 0 with its
- * pause, so a screen that was built before it became visible does not show
- * marquees already mid-scroll. */
-void ui_restart_marquees(lv_obj_t * root);
 /* Makes every newly loaded screen restart its marquees. Call once at UI init. */
 void ui_marquee_init(void);
 /* Call on every screen-power poll: pauses scrolling text nobody can see (hidden
@@ -143,9 +139,6 @@ static inline int32_t ui_music_row_height(void) { return ui_list_row_height(); }
 /* Container rows shared by bounded playlist/queue pages. */
 lv_obj_t * build_music_list_row(lv_obj_t * parent, const char * title, const char * subtitle,
                                int32_t trailing_space);
-/* Aligns a row's trailing status label to its metadata line, or to the title
- * when the row has no subtitle. Alignment is recomputed after font changes. */
-void music_list_row_align_badge(lv_obj_t * row, lv_obj_t * badge);
 lv_obj_t * build_list_section(lv_obj_t * parent, const char * title);
 lv_obj_t * build_list_message(lv_obj_t * parent, const char * title, const char * detail);
 /* Sizes a bounded scrolling row label tall enough for glyph descenders without shifting vertical position,
@@ -186,8 +179,6 @@ extern lv_style_t style_theme_scrollbar;
 extern lv_style_t style_theme_switch_track;
 extern lv_style_t style_theme_switch_knob;
 void screen_builders_init_list_row_style(void);
-/* Styles the settings dropdown and its native option list. */
-void gui_style_settings_dropdown(lv_obj_t * dropdown);
 
 /* Prints the text for one setting value (seconds, minutes, percent...). */
 typedef void (*setting_value_fmt_t)(char * buf, size_t size, int value);
@@ -219,7 +210,6 @@ typedef struct {
     setting_value_fmt_t fmt;
 } fill_slider_t;
 
-void style_fill_slider(lv_obj_t * slider, int32_t radius);
 fill_slider_t build_fill_slider(lv_obj_t * parent, const fill_slider_cfg_t * cfg);
 void fill_slider_set_greyed(lv_obj_t * slider, bool greyed);
 /* In step mode, value is an index into the caller-owned steps table. */
@@ -560,6 +550,8 @@ bool gui_popup_backdrop_visible(void);
 bool gui_popup_dismiss_top(void);
 void gui_popup_hide(gui_popup_t * p);
 void gui_popup_teardown(gui_popup_t * p);
+/* Deletes *object, if there is one, and clears the pointer. */
+void ui_delete(lv_obj_t ** object);
 bool gui_popup_is_visible(const gui_popup_t * p);
 void gui_popup_confirm(gui_popup_t * p, const char * title, const char * body,
                        const char * confirm_text, lv_event_cb_t confirm_cb);
@@ -638,9 +630,6 @@ lv_obj_t * build_setting_toggle_card(lv_obj_t * parent, const char * label, cons
                                      lv_event_cb_t switch_cb, lv_obj_t ** out_switch);
 /* Muted wrapped note, inset like the text inside a settings card. */
 lv_obj_t * build_setting_hint(lv_obj_t * parent, const char * text);
-/* Card with a label row and nothing else. *out_row is the row to add the
- * control to (it sits at the right end). Returns the card. */
-lv_obj_t * build_setting_label_card(lv_obj_t * parent, const char * label, lv_obj_t ** out_row);
 /* Dims `obj` to 40% and disables it and its children, or restores it. */
 void ui_set_greyed(lv_obj_t * obj, bool greyed);
 /* Greys out and disables the control, or restores it. */
@@ -653,7 +642,6 @@ void setting_slider_set_index(const setting_slider_t * s, int32_t index);
 void setting_slider_set_max_index(const setting_slider_t * s, int32_t max_index);
 
 lv_obj_t * build_font_change_mask(int target);
-
 
 /* Label width inside a row of width `row_w`: the row's border and left padding
  * come off first, then the label's x offset and the space kept free on the
@@ -683,7 +671,6 @@ void ui_clear_flag_on_press_cb(lv_event_t * e);
 /* Persistent off/on letters drawn inside the standard switch knob. */
 lv_obj_t * add_pill_letter_toggle_row(lv_obj_t * parent, const char * label_text,
                                      bool checked, const char * letters, lv_event_cb_t on_click);
-
 
 /* Options are copied; selection callbacks may rebuild/delete the owning row. */
 typedef void (*gui_option_selected_cb_t)(unsigned selected);

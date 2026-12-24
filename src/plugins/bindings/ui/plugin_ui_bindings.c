@@ -386,6 +386,175 @@ int32_t check_int32_field(lua_State * L, lua_Integer value, const char * fn_name
 /* Replaces the single in-memory Home layout (not persisted; later plugins
  * overwrite earlier ones). Tile keys and order IDs resolve later at Home build
  * time for load-order independence; sizes and gaps are clamped at render time. */
+static home_tile_override_t * home_tile_for_key(lua_State * L, home_layout_config_t * config, const char * key) {
+    /* A repeated key within one call cleanly replaces the earlier entry
+     * rather than merging fields across the two -- without this, a
+     * second { key = "music", text_color = ... } entry would keep
+     * whatever an earlier { key = "music", bg_color = ... } entry set,
+     * silently combining two calls' worth of fields into one tile. */
+    int idx = -1;
+    for (int t = 0; t < config->tile_count; t++) {
+        if (strcmp(config->tiles[t].key, key) == 0) { idx = t; break; }
+    }
+    if (idx < 0) {
+        if (config->tile_count >= HOME_LAYOUT_MAX_TILES) {
+            luaL_error(L, "plugin.set_home_layout: too many distinct tile keys (max %d)",
+                        HOME_LAYOUT_MAX_TILES);
+        }
+        idx = config->tile_count++;
+        snprintf(config->tiles[idx].key, sizeof(config->tiles[idx].key), "%s", key);
+    }
+    return &config->tiles[idx].override;
+}
+
+/* Reads tile `number`, the table at the top of the stack. */
+static void read_home_tile(lua_State * L, home_layout_config_t * config, int number) {
+    if (!lua_istable(L, -1)) {
+        luaL_error(L, "plugin.set_home_layout: tile %d must be a table", number);
+    }
+
+    lua_getfield(L, -1, "key");
+    const char * key = lua_tostring(L, -1);
+    if (!key || key[0] == '\0') {
+        luaL_error(L, "plugin.set_home_layout: tile %d has a missing or empty key", number);
+    }
+    if (strlen(key) >= sizeof(config->tiles[0].key)) {
+        luaL_error(L, "plugin.set_home_layout: tile %d's key '%s' is too long", number, key);
+    }
+    char key_copy[sizeof(config->tiles[0].key)];
+    snprintf(key_copy, sizeof(key_copy), "%s", key);
+    lua_pop(L, 1); /* key string */
+
+    home_tile_override_t * ov = home_tile_for_key(L, config, key_copy);
+    memset(ov, 0, sizeof(*ov));
+    int row_idx = lua_gettop(L); /* the tile table itself, still on the stack */
+
+    get_opt_color_field(L, row_idx, "bg_color", &ov->has_bg_color, &ov->bg_color);
+    get_opt_color_field(L, row_idx, "text_color", &ov->has_text_color, &ov->text_color);
+
+    lua_getfield(L, row_idx, "radius");
+    if (!lua_isnil(L, -1)) {
+        lua_Integer radius = luaL_checkinteger(L, -1);
+        if (radius < 0) {
+            lua_pop(L, 1);
+            luaL_error(L, "plugin.set_home_layout: tile %d has a negative radius", number);
+        }
+        ov->has_radius = true;
+        ov->radius = check_int32_field(L, radius, "plugin.set_home_layout", "radius");
+    }
+    lua_pop(L, 1);
+
+    ov->height = check_int32_field(L, plugin_lua_opt_integer_field(L, row_idx, "height", 0), "plugin.set_home_layout", "height");
+
+    ov->width = check_int32_field(L, plugin_lua_opt_integer_field(L, row_idx, "width", 0), "plugin.set_home_layout", "width");
+
+    lua_getfield(L, row_idx, "align");
+    const char * align = lua_tostring(L, -1);
+    if (align) {
+        if (strcmp(align, "left") != 0 && strcmp(align, "center") != 0 && strcmp(align, "right") != 0) {
+            lua_pop(L, 1);
+            luaL_error(L, "plugin.set_home_layout: tile %d has an unknown align '%s' "
+                        "(expected \"left\", \"center\", or \"right\")", number, align);
+        }
+        snprintf(ov->align, sizeof(ov->align), "%s", align);
+    }
+    lua_pop(L, 1);
+
+    get_opt_bool_field(L, row_idx, "accessory", &ov->has_accessory, &ov->accessory);
+    get_opt_bool_field(L, row_idx, "icon", &ov->has_icon, &ov->icon);
+
+    lua_getfield(L, row_idx, "text_size");
+    const char * text_size = lua_tostring(L, -1);
+    if (text_size) {
+        if (!is_valid_text_size(text_size)) {
+            lua_pop(L, 1);
+            luaL_error(L, "plugin.set_home_layout: tile %d has an unknown text_size '%s' "
+                        "(expected \"small\", \"medium\", \"large\", or \"mono\")", number, text_size);
+        }
+        snprintf(ov->text_size, sizeof(ov->text_size), "%s", text_size);
+    }
+    lua_pop(L, 1);
+}
+
+/* Reads options.order, at the top of the stack. */
+static void read_home_order(lua_State * L, home_layout_config_t * config) {
+    if (!lua_istable(L, -1)) {
+        luaL_error(L, "plugin.set_home_layout: options.order must be an array table");
+    }
+    lua_Unsigned order_n = lua_rawlen(L, -1);
+    if (order_n > (lua_Unsigned) HOME_LAYOUT_MAX_TILES) {
+        luaL_error(L, "plugin.set_home_layout: options.order has %I entries, more than the %d-tile limit",
+                    (LUAI_UACINT) order_n, HOME_LAYOUT_MAX_TILES);
+    }
+    int order_idx = lua_gettop(L); /* the order table itself, still on the stack */
+    int order_n_int = (int) order_n;
+    for (int i = 0; i < order_n_int; i++) {
+        lua_rawgeti(L, order_idx, i + 1);
+        const char * entry = lua_tostring(L, -1);
+        if (!entry || entry[0] == '\0') {
+            luaL_error(L, "plugin.set_home_layout: options.order entry %d must be a non-empty string",
+                        i + 1);
+        }
+        if (strlen(entry) >= sizeof(config->order[0])) {
+            luaL_error(L, "plugin.set_home_layout: options.order entry %d ('%s') is too long",
+                        i + 1, entry);
+        }
+        /* Unlike an unresolved-key name (which may just not have
+         * registered yet, see this function's own doc comment), a
+         * literal duplicate within one `order` array is unambiguous
+         * -- reject immediately rather than defer. */
+        for (int j = 0; j < i; j++) {
+            if (strcmp(config->order[j], entry) == 0) {
+                luaL_error(L, "plugin.set_home_layout: options.order has a duplicate entry '%s'", entry);
+            }
+        }
+        snprintf(config->order[i], sizeof(config->order[i]), "%s", entry);
+        lua_pop(L, 1); /* entry string */
+    }
+    config->order_count = order_n_int;
+}
+
+/* Reads the options table, argument 2. */
+static void read_home_options(lua_State * L, home_layout_config_t * config) {
+    lua_getfield(L, 2, "mode");
+    const char * mode = lua_tostring(L, -1);
+    if (mode) {
+        if (strcmp(mode, "tile") == 0) config->list_mode = false;
+        else if (strcmp(mode, "list") == 0) config->list_mode = true;
+        else {
+            lua_pop(L, 1);
+            luaL_error(L, "plugin.set_home_layout: unknown mode '%s' (expected \"tile\" or \"list\")", mode);
+        }
+    }
+    lua_pop(L, 1);
+
+    config->tile_gap = check_int32_field(L, plugin_lua_opt_integer_field(L, 2, "tile_gap", 0), "plugin.set_home_layout", "tile_gap");
+
+    config->row_gap = check_int32_field(L, plugin_lua_opt_integer_field(L, 2, "row_gap", 0), "plugin.set_home_layout", "row_gap");
+
+#ifndef HOST_BUILD
+    lua_getfield(L, 2, "background_image");
+    if (!lua_isnil(L, -1)) {
+        const char * source_path = plugin_lua_check_external_path(L, -1, "plugin.set_home_layout");
+        set_home_background_image(L, source_path, config);
+    }
+    lua_pop(L, 1);
+#endif
+
+    lua_getfield(L, 2, "order");
+    if (!lua_isnil(L, -1)) {
+        read_home_order(L, config);
+    }
+    lua_pop(L, 1); /* order (nil or table) */
+
+    /* Icon grid mode cannot scroll (its vertical scroll flag only avoids back-swipe
+     * capture), so reject >6 tiles (2x3 reference rows) instead of hiding tiles off-screen. */
+    if (!config->list_mode && config->order_count > 6) {
+        luaL_error(L, "plugin.set_home_layout: tile mode supports at most 6 tiles (got %d in "
+                    "options.order) -- use { mode = \"list\" } for more", config->order_count);
+    }
+}
+
 static int l_plugin_set_home_layout(lua_State * L) {
     luaL_checktype(L, 1, LUA_TTABLE);
 
@@ -405,89 +574,7 @@ static int l_plugin_set_home_layout(lua_State * L) {
     int n = (int) raw_n;
     for (int i = 0; i < n; i++) {
         lua_rawgeti(L, 1, i + 1); /* tile table -> stack top */
-        if (!lua_istable(L, -1)) {
-            return luaL_error(L, "plugin.set_home_layout: tile %d must be a table", i + 1);
-        }
-
-        lua_getfield(L, -1, "key");
-        const char * key = lua_tostring(L, -1);
-        if (!key || key[0] == '\0') {
-            return luaL_error(L, "plugin.set_home_layout: tile %d has a missing or empty key", i + 1);
-        }
-        if (strlen(key) >= sizeof(config.tiles[0].key)) {
-            return luaL_error(L, "plugin.set_home_layout: tile %d's key '%s' is too long", i + 1, key);
-        }
-        char key_copy[sizeof(config.tiles[0].key)];
-        snprintf(key_copy, sizeof(key_copy), "%s", key);
-        lua_pop(L, 1); /* key string */
-
-        /* A repeated key within one call cleanly replaces the earlier entry
-         * rather than merging fields across the two -- without this, a
-         * second { key = "music", text_color = ... } entry would keep
-         * whatever an earlier { key = "music", bg_color = ... } entry set,
-         * silently combining two calls' worth of fields into one tile. */
-        int idx = -1;
-        for (int t = 0; t < config.tile_count; t++) {
-            if (strcmp(config.tiles[t].key, key_copy) == 0) { idx = t; break; }
-        }
-        if (idx < 0) {
-            if (config.tile_count >= HOME_LAYOUT_MAX_TILES) {
-                return luaL_error(L, "plugin.set_home_layout: too many distinct tile keys (max %d)",
-                                   HOME_LAYOUT_MAX_TILES);
-            }
-            idx = config.tile_count++;
-            snprintf(config.tiles[idx].key, sizeof(config.tiles[idx].key), "%s", key_copy);
-        }
-        home_tile_override_t * ov = &config.tiles[idx].override;
-        memset(ov, 0, sizeof(*ov));
-        int row_idx = lua_gettop(L); /* the tile table itself, still on the stack */
-
-        get_opt_color_field(L, row_idx, "bg_color", &ov->has_bg_color, &ov->bg_color);
-        get_opt_color_field(L, row_idx, "text_color", &ov->has_text_color, &ov->text_color);
-
-        lua_getfield(L, row_idx, "radius");
-        if (!lua_isnil(L, -1)) {
-            lua_Integer radius = luaL_checkinteger(L, -1);
-            if (radius < 0) {
-                lua_pop(L, 1);
-                return luaL_error(L, "plugin.set_home_layout: tile %d has a negative radius", i + 1);
-            }
-            ov->has_radius = true;
-            ov->radius = check_int32_field(L, radius, "plugin.set_home_layout", "radius");
-        }
-        lua_pop(L, 1);
-
-        ov->height = check_int32_field(L, plugin_lua_opt_integer_field(L, row_idx, "height", 0), "plugin.set_home_layout", "height");
-
-        ov->width = check_int32_field(L, plugin_lua_opt_integer_field(L, row_idx, "width", 0), "plugin.set_home_layout", "width");
-
-        lua_getfield(L, row_idx, "align");
-        const char * align = lua_tostring(L, -1);
-        if (align) {
-            if (strcmp(align, "left") != 0 && strcmp(align, "center") != 0 && strcmp(align, "right") != 0) {
-                lua_pop(L, 1);
-                return luaL_error(L, "plugin.set_home_layout: tile %d has an unknown align '%s' "
-                                   "(expected \"left\", \"center\", or \"right\")", i + 1, align);
-            }
-            snprintf(ov->align, sizeof(ov->align), "%s", align);
-        }
-        lua_pop(L, 1);
-
-        get_opt_bool_field(L, row_idx, "accessory", &ov->has_accessory, &ov->accessory);
-        get_opt_bool_field(L, row_idx, "icon", &ov->has_icon, &ov->icon);
-
-        lua_getfield(L, row_idx, "text_size");
-        const char * text_size = lua_tostring(L, -1);
-        if (text_size) {
-            if (!is_valid_text_size(text_size)) {
-                lua_pop(L, 1);
-                return luaL_error(L, "plugin.set_home_layout: tile %d has an unknown text_size '%s' "
-                                   "(expected \"small\", \"medium\", \"large\", or \"mono\")", i + 1, text_size);
-            }
-            snprintf(ov->text_size, sizeof(ov->text_size), "%s", text_size);
-        }
-        lua_pop(L, 1);
-
+        read_home_tile(L, &config, i + 1);
         lua_pop(L, 1); /* tile table */
     }
 
@@ -501,76 +588,7 @@ static int l_plugin_set_home_layout(lua_State * L) {
         return luaL_error(L, "plugin.set_home_layout: options must be a table");
     }
     if (lua_gettop(L) >= 2 && lua_istable(L, 2)) {
-        lua_getfield(L, 2, "mode");
-        const char * mode = lua_tostring(L, -1);
-        if (mode) {
-            if (strcmp(mode, "tile") == 0) config.list_mode = false;
-            else if (strcmp(mode, "list") == 0) config.list_mode = true;
-            else {
-                lua_pop(L, 1);
-                return luaL_error(L, "plugin.set_home_layout: unknown mode '%s' (expected \"tile\" or \"list\")", mode);
-            }
-        }
-        lua_pop(L, 1);
-
-        config.tile_gap = check_int32_field(L, plugin_lua_opt_integer_field(L, 2, "tile_gap", 0), "plugin.set_home_layout", "tile_gap");
-
-        config.row_gap = check_int32_field(L, plugin_lua_opt_integer_field(L, 2, "row_gap", 0), "plugin.set_home_layout", "row_gap");
-
-#ifndef HOST_BUILD
-        lua_getfield(L, 2, "background_image");
-        if (!lua_isnil(L, -1)) {
-            const char * source_path = plugin_lua_check_external_path(L, -1, "plugin.set_home_layout");
-            set_home_background_image(L, source_path, &config);
-        }
-        lua_pop(L, 1);
-#endif
-
-        lua_getfield(L, 2, "order");
-        if (!lua_isnil(L, -1)) {
-            if (!lua_istable(L, -1)) {
-                return luaL_error(L, "plugin.set_home_layout: options.order must be an array table");
-            }
-            lua_Unsigned order_n = lua_rawlen(L, -1);
-            if (order_n > (lua_Unsigned) HOME_LAYOUT_MAX_TILES) {
-                return luaL_error(L, "plugin.set_home_layout: options.order has %I entries, more than the %d-tile limit",
-                                   (LUAI_UACINT) order_n, HOME_LAYOUT_MAX_TILES);
-            }
-            int order_idx = lua_gettop(L); /* the order table itself, still on the stack */
-            int order_n_int = (int) order_n;
-            for (int i = 0; i < order_n_int; i++) {
-                lua_rawgeti(L, order_idx, i + 1);
-                const char * entry = lua_tostring(L, -1);
-                if (!entry || entry[0] == '\0') {
-                    return luaL_error(L, "plugin.set_home_layout: options.order entry %d must be a non-empty string",
-                                       i + 1);
-                }
-                if (strlen(entry) >= sizeof(config.order[0])) {
-                    return luaL_error(L, "plugin.set_home_layout: options.order entry %d ('%s') is too long",
-                                       i + 1, entry);
-                }
-                /* Unlike an unresolved-key name (which may just not have
-                 * registered yet, see this function's own doc comment), a
-                 * literal duplicate within one `order` array is unambiguous
-                 * -- reject immediately rather than defer. */
-                for (int j = 0; j < i; j++) {
-                    if (strcmp(config.order[j], entry) == 0) {
-                        return luaL_error(L, "plugin.set_home_layout: options.order has a duplicate entry '%s'", entry);
-                    }
-                }
-                snprintf(config.order[i], sizeof(config.order[i]), "%s", entry);
-                lua_pop(L, 1); /* entry string */
-            }
-            config.order_count = order_n_int;
-        }
-        lua_pop(L, 1); /* order (nil or table) */
-
-        /* Icon grid mode cannot scroll (its vertical scroll flag only avoids back-swipe
-         * capture), so reject >6 tiles (2x3 reference rows) instead of hiding tiles off-screen. */
-        if (!config.list_mode && config.order_count > 6) {
-            return luaL_error(L, "plugin.set_home_layout: tile mode supports at most 6 tiles (got %d in "
-                               "options.order) -- use { mode = \"list\" } for more", config.order_count);
-        }
+        read_home_options(L, &config);
     }
 
     gui_plugin_set_home_layout(&config);

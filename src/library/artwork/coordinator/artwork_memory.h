@@ -38,9 +38,6 @@ size_t system_get_mem_available_bytes(void);
  * /proc/meminfo read of system_get_mem_available_bytes(). */
 bool system_swap_under_pressure(void);
 
-/* Test hook: inject mock available memory (0 to disable mock) */
-void system_set_mock_mem_available(size_t bytes);
-
 /* Estimates peak decode RAM in bytes, or returns SIZE_MAX on overflow or invalid dimensions.
  * native_w/native_h: post-scale output size for JPEG/JPEG_PROGRESSIVE/JPEG_LIBJPEG_BASELINE; true source size for PNG, PNG_STREAMING, and BMP.
  * PNG_STREAMING derives its downscaled output internally while billing native-width row buffers.

@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "player_install.h"
+#include "../math/byte_order.h"
 #include "../../bootloader/scan/scanner.h"
 #include "mbedtls/sha256.h"
 #include <errno.h>
@@ -31,36 +32,29 @@ const char *player_install_board_asset(void) {
 #endif
 }
 
-static uint16_t u16(const unsigned char *p) {
-    return (uint16_t)p[0] | (uint16_t)((uint16_t)p[1] << 8);
-}
-static uint32_t u32(const unsigned char *p) {
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
 static bool elf_valid(int fd, const struct stat *st) {
     unsigned char h[52], p[32];
     if (!S_ISREG(st->st_mode) || st->st_nlink != 1 || st->st_size < 84 ||
         st->st_size > PLAYER_INSTALL_MAX_BYTES || pread(fd, h, sizeof(h), 0) != (ssize_t)sizeof(h))
         return false;
-    if (memcmp(h, "\177ELF", 4) || h[4] != 1 || h[5] != 1 || h[6] != 1 || u16(h + 16) != 2 ||
-        u16(h + 18) != 8 || u32(h + 20) != 1)
+    if (memcmp(h, "\177ELF", 4) || h[4] != 1 || h[5] != 1 || h[6] != 1 || load_le16(h + 16) != 2 ||
+        load_le16(h + 18) != 8 || load_le32(h + 20) != 1)
         return false;
-    uint32_t flags = u32(h + 36), abi = flags & 0xf000u, arch = flags & 0xf0000000u;
+    uint32_t flags = load_le32(h + 36), abi = flags & 0xf000u, arch = flags & 0xf0000000u;
     if ((flags & 0x20u) || (abi && abi != 0x1000u) ||
         (arch && arch != 0x10000000u && arch != 0x50000000u && arch != 0x70000000u) ||
         (flags & 0x0f000000u))
         return false;
-    uint32_t phoff = u32(h + 28), entry = u32(h + 24);
-    uint16_t ents = u16(h + 42), count = u16(h + 44);
+    uint32_t phoff = load_le32(h + 28), entry = load_le32(h + 24);
+    uint16_t ents = load_le16(h + 42), count = load_le16(h + 44);
     if (ents < 32 || !count || (uint64_t)phoff + (uint64_t)ents * count > (uint64_t)st->st_size)
         return false;
     bool entry_ok = false;
     for (uint16_t i = 0; i < count; i++) {
         if (pread(fd, p, sizeof(p), (off_t)phoff + (off_t)i * ents) != (ssize_t)sizeof(p))
             return false;
-        uint32_t type = u32(p), off = u32(p + 4), va = u32(p + 8), fs = u32(p + 16),
-                 ms = u32(p + 20), fl = u32(p + 24);
+        uint32_t type = load_le32(p), off = load_le32(p + 4), va = load_le32(p + 8), fs = load_le32(p + 16),
+                 ms = load_le32(p + 20), fl = load_le32(p + 24);
         if (type == 3)
             return false;
         if (type != 1)
@@ -74,7 +68,8 @@ static bool elf_valid(int fd, const struct stat *st) {
     return entry_ok;
 }
 
-bool player_install_sha256_fd(int fd, uint64_t max_size, uint64_t *size_out, char hex[65]) {
+/* Hash a pinned descriptor, bounded to PLAYER_INSTALL_MAX_BYTES. */
+static bool player_install_sha256_fd(int fd, uint64_t max_size, uint64_t *size_out, char hex[65]) {
     if (fd < 0 || !size_out || !hex)
         return false;
     mbedtls_sha256_context c;
@@ -366,6 +361,66 @@ static bool copy_fd_exact(int src, int out, uint64_t size) {
     return copied == size;
 }
 
+/* Copies the new player next to the old one and checks the copy. Leaves nothing behind on failure. */
+static bool prepare_new_player(int source_fd, const struct stat *source_before, uint64_t size,
+                               const char *expected, int data, char *error, size_t error_size) {
+    struct stat tmpst;
+    if (fstatat(data, TEMP_NAME, &tmpst, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (!S_ISREG(tmpst.st_mode) || tmpst.st_nlink != 1 || unlinkat(data, TEMP_NAME, 0) != 0) {
+            snprintf(error, error_size, "%s", ERR("Player update temporary is unsafe."));
+            return false;
+        }
+    } else if (errno != ENOENT) {
+        snprintf(error, error_size, "%s", ERR("Cannot inspect player update storage."));
+        return false;
+    }
+    int out = openat(data, TEMP_NAME, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (out < 0) {
+        snprintf(error, error_size, "%s", ERR("Could not prepare the player update."));
+        return false;
+    }
+    bool ok = copy_fd_exact(source_fd, out, size);
+    struct stat outst;
+    uint64_t copied_size = 0;
+    char copied_sha[65];
+    if (ok)
+        ok = fchmod(out, 0755) == 0 && fsync(out) == 0 &&
+             fstat(out, &outst) == 0 && elf_valid(out, &outst) &&
+             player_install_sha256_fd(out, PLAYER_INSTALL_MAX_BYTES, &copied_size, copied_sha) &&
+             copied_size == size && !strcmp(copied_sha, expected);
+    struct stat srcnow;
+    if (ok)
+        ok = fstat(source_fd, &srcnow) == 0 && same_stat(source_before, &srcnow);
+    if (close(out) != 0)
+        ok = false;
+    if (!ok) {
+        unlinkat(data, TEMP_NAME, 0);
+        snprintf(error, error_size, "%s", ERR("Player copy could not be verified."));
+        return false;
+    }
+    return true;
+}
+
+/* Puts the player taken from the SD card back in its place. */
+static void restore_sd_player(int sddir, const char *archived) {
+    struct stat a, leaf;
+    if (fstatat(sddir, archived, &a, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(a.st_mode) &&
+        a.st_nlink == 1 &&
+        fstatat(sddir, "compas_player", &leaf, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT)
+        (void)renameat(sddir, archived, sddir, "compas_player");
+    (void)fsync(sddir);
+}
+
+static void delete_archived_player(int sddir, const char *archived, const struct stat *snapshot) {
+    struct stat archived_now;
+    if (fstatat(sddir, archived, &archived_now, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISREG(archived_now.st_mode) && archived_now.st_nlink == 1 &&
+        same_stat(snapshot, &archived_now)) {
+        if (unlinkat(sddir, archived, 0) == 0)
+            (void)fsync(sddir);
+    }
+}
+
 static bool install_verified(int source_fd, uint64_t size, const char *expected_sha256,
                              const char *sd_source_path, const struct stat *sd_snapshot,
                              char *error, size_t error_size) {
@@ -395,42 +450,8 @@ static bool install_verified(int source_fd, uint64_t size, const char *expected_
         snprintf(error, error_size, "%s", ERR("Installed player path is unsafe."));
         return false;
     }
-    struct stat tmpst;
-    if (fstatat(data, TEMP_NAME, &tmpst, AT_SYMLINK_NOFOLLOW) == 0) {
-        if (!S_ISREG(tmpst.st_mode) || tmpst.st_nlink != 1 || unlinkat(data, TEMP_NAME, 0) != 0) {
-            close(data);
-            snprintf(error, error_size, "%s", ERR("Player update temporary is unsafe."));
-            return false;
-        }
-    } else if (errno != ENOENT) {
+    if (!prepare_new_player(source_fd, &source_before, size, expected, data, error, error_size)) {
         close(data);
-        snprintf(error, error_size, "%s", ERR("Cannot inspect player update storage."));
-        return false;
-    }
-    int out = openat(data, TEMP_NAME, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (out < 0) {
-        close(data);
-        snprintf(error, error_size, "%s", ERR("Could not prepare the player update."));
-        return false;
-    }
-    bool ok = copy_fd_exact(source_fd, out, size);
-    struct stat outst;
-    uint64_t copied_size = 0;
-    char copied_sha[65];
-    if (ok)
-        ok = fchmod(out, 0755) == 0 && fsync(out) == 0 &&
-             fstat(out, &outst) == 0 && elf_valid(out, &outst) &&
-             player_install_sha256_fd(out, PLAYER_INSTALL_MAX_BYTES, &copied_size, copied_sha) &&
-             copied_size == size && !strcmp(copied_sha, expected);
-    struct stat srcnow;
-    if (ok)
-        ok = fstat(source_fd, &srcnow) == 0 && same_stat(&source_before, &srcnow);
-    if (close(out) != 0)
-        ok = false;
-    if (!ok) {
-        unlinkat(data, TEMP_NAME, 0);
-        close(data);
-        snprintf(error, error_size, "%s", ERR("Player copy could not be verified."));
         return false;
     }
     int sddir = -1;
@@ -444,7 +465,7 @@ static bool install_verified(int source_fd, uint64_t size, const char *expected_
     }
     struct stat now;
     bool exists = fstatat(data, "compas_player", &now, AT_SYMLINK_NOFOLLOW) == 0;
-    ok = had_old ? (exists && S_ISREG(now.st_mode) && now.st_nlink == 1 &&
+    bool ok = had_old ? (exists && S_ISREG(now.st_mode) && now.st_nlink == 1 &&
                     now.st_dev == old.st_dev && now.st_ino == old.st_ino)
                  : (!exists && errno == ENOENT);
     bool committed = ok && renameat(data, TEMP_NAME, data, "compas_player") == 0;
@@ -454,12 +475,7 @@ static bool install_verified(int source_fd, uint64_t size, const char *expected_
     if (!committed) {
         unlinkat(data, TEMP_NAME, 0);
         if (sddir >= 0) {
-            struct stat a, leaf;
-            if (fstatat(sddir, archived, &a, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(a.st_mode) &&
-                a.st_nlink == 1 &&
-                fstatat(sddir, "compas_player", &leaf, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT)
-                (void)renameat(sddir, archived, sddir, "compas_player");
-            (void)fsync(sddir);
+            restore_sd_player(sddir, archived);
             close(sddir);
         }
         close(data);
@@ -469,13 +485,7 @@ static bool install_verified(int source_fd, uint64_t size, const char *expected_
         return false;
     }
     if (sddir >= 0 && durable) {
-        struct stat archived_now;
-        if (fstatat(sddir, archived, &archived_now, AT_SYMLINK_NOFOLLOW) == 0 &&
-            S_ISREG(archived_now.st_mode) && archived_now.st_nlink == 1 &&
-            same_stat(&archived_snapshot, &archived_now)) {
-            if (unlinkat(sddir, archived, 0) == 0)
-                (void)fsync(sddir);
-        }
+        delete_archived_player(sddir, archived, &archived_snapshot);
     }
     if (sddir >= 0)
         close(sddir);

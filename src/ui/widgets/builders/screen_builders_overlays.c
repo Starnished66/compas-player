@@ -678,17 +678,16 @@ void gui_popup_hide(gui_popup_t * p) {
     if (p->popup) lv_obj_add_flag(p->popup, LV_OBJ_FLAG_HIDDEN);
 }
 
+void ui_delete(lv_obj_t ** object) {
+    if (*object) lv_obj_delete(*object);
+    *object = NULL;
+}
+
 void gui_popup_teardown(gui_popup_t * p) {
     if (!p) return;
     gui_popup_hide(p);
-    if (p->popup) {
-        lv_obj_delete(p->popup);
-        p->popup = NULL;
-    }
-    if (p->backdrop) {
-        lv_obj_delete(p->backdrop);
-        p->backdrop = NULL;
-    }
+    ui_delete(&p->popup);
+    ui_delete(&p->backdrop);
 }
 
 bool gui_popup_is_visible(const gui_popup_t * p) {

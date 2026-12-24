@@ -51,9 +51,6 @@ size_t i18n_language_count(void);
 const char * i18n_language_code(size_t index);
 const char * i18n_language_name(size_t index);
 
-/* Plural form index for a language code and count (exposed for tests). */
-unsigned i18n_plural_index(const char * code, long n);
-
 #define TR(s) i18n_tr(s)
 #define TR_N(singular, plural, n) i18n_tr_n((singular), (plural), (n))
 /* Marks text in a static table; the display site calls TR() on it. */

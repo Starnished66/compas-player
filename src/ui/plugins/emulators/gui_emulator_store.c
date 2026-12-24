@@ -34,7 +34,7 @@ static lv_obj_t * detail_title, * detail_body, * remove_title, * error_title;
 
 static void populate_store_screen(void);
 
-bool gui_emulator_store_operation_active(void) {
+static bool gui_emulator_store_operation_active(void) {
     return store_ui_active || store_push_pending || emulator_store_busy();
 }
 

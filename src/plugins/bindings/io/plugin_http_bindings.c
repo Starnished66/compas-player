@@ -9,6 +9,7 @@
 #include "plugin_archive_bindings.h"
 
 #include "lauxlib.h"
+#include "../../../core/system/runtime/crash_altstack.h"
 
 #include <limits.h>
 #include <pthread.h>
@@ -33,9 +34,6 @@
 #define PLUGIN_ASYNC_HTTP_DEFAULT_MAX (512U * 1024U)
 #define PLUGIN_ASYNC_HTTP_MAX_RESPONSE (2U * 1024U * 1024U)
 #define PLUGIN_ASYNC_HTTP_MAX_REQUEST (1024U * 1024U)
-
-/* Weak: host unit tests include this file without main.c. */
-extern void install_thread_crash_altstack(void) __attribute__((weak));
 
 typedef struct {
     bool active;
@@ -132,13 +130,6 @@ static void * plugin_async_http_thread_func(void * arg) {
     if (req->is_download) {
         req->ok = plugin_async_download(req);
     } else {
-        /* plugin.http_request()'s plain (non-download) path -- shares the
-         * extended http_request_ex() (headers, methods beyond GET/POST,
-         * timeouts, redirects, response headers, real cancellation) with
-         * the future authenticated audio-stream reader, per this app's
-         * own remote-provider design (see http_client.h's own comment on
-         * why this is separate, new code rather than a rework of the
-         * do_get()/do_post()-based functions used elsewhere). */
         http_request_t hreq;
         memset(&hreq, 0, sizeof(hreq));
         snprintf(hreq.url, sizeof(hreq.url), "%s", req->url);

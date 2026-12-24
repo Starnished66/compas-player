@@ -48,15 +48,12 @@ void cover_flow_tilt_destroy(cover_flow_tilt_t * tilt);
 size_t cover_flow_tilt_bytes(const cover_flow_tilt_t * tilt, int step);
 
 /* Warps the face_px x face_px RGB565 `src` into `dst` (cover_flow_tilt_bytes()
- * bytes, width x out_h, stride width * 2). The bitmap is opaque: outside the
+ * bytes, width x out_h, stride width * 2), destination columns [left, right) only;
+ * 0 and the step's width give the whole cover. The bitmap is opaque: outside the
  * trapezoid it is `bg`, and the soft top edge and the fading reflection are
  * blended into `bg`, so it only suits a solid background of that colour.
  * `near_left` puts the near edge at the left (covers left of the centre); false
  * puts it at the right. The artwork is never mirrored. Step 0 may be warped in place:
  * `dst` == `src`, which then holds out_h rows. */
-void cover_flow_tilt_warp(const cover_flow_tilt_t * tilt, int step, bool near_left,
-                          const uint16_t * src, uint16_t * dst, uint16_t bg);
-
-/* Same pixels, only destination columns [left, right); all other columns are untouched. */
 void cover_flow_tilt_warp_columns(const cover_flow_tilt_t * tilt, int step, bool near_left,
                                   const uint16_t * src, uint16_t * dst, uint16_t bg, int left, int right);

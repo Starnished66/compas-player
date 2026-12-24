@@ -1,4 +1,5 @@
 #include "plugin_store_internal.h"
+#include "../../../core/time/monotonic.h"
 #include "store_common.h"
 #include "../../download/download.h"
 #include "../../../core/files/file_integrity.h"
@@ -62,12 +63,6 @@ typedef struct {
     preview_item_t items[STORE_PREVIEW_COUNT];
 } preview_job_t;
 static int preview_dir_fd = -1, preview_lock_fd = -1;
-
-static uint64_t preview_now_ms(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t) now.tv_sec * 1000 + (uint64_t) now.tv_nsec / 1000000;
-}
 
 /* Failed previews are retried only when a later viewport request arrives.
  * Keep network/validation failures slower than decoder contention, and cap
@@ -265,7 +260,7 @@ static void preview_finish_item(preview_job_t * job, const preview_item_t * item
                                 bool ready, bool decoder_busy) {
     pthread_mutex_lock(&store_mutex);
     preview_complete_entry(&preview_cache[item->slot], item->preview.sha256, preview_epoch,
-                           job->epoch, ready, decoder_busy, preview_now_ms());
+                           job->epoch, ready, decoder_busy, monotonic_ms());
     pthread_mutex_unlock(&store_mutex);
 }
 
@@ -426,7 +421,7 @@ static bool preview_launch(preview_job_t * job) {
         pthread_mutex_lock(&store_mutex);
         preview_worker_running = false;
         preview_spawn_attempts++;
-        preview_spawn_retry_ms = preview_now_ms() + 1000;
+        preview_spawn_retry_ms = monotonic_ms() + 1000;
         for (size_t i = 0; i < job->count; i++) {
             /* No worker ran: keep old files and their ownership so a failed
              * thread start cannot orphan evicted files in the RAM cache. */
@@ -445,7 +440,7 @@ bool plugin_store_prepare_previews(const char * const * ids, size_t count) {
     if (!ids || !count) return false;
     if (count > STORE_PREVIEW_COUNT) count = STORE_PREVIEW_COUNT;
     pthread_mutex_lock(&store_mutex);
-    uint64_t now = preview_now_ms();
+    uint64_t now = monotonic_ms();
     if (!preview_spawn_allowed_locked(now)) {
         pthread_mutex_unlock(&store_mutex); return false;
     }
@@ -545,7 +540,7 @@ plugin_store_preview_state_t plugin_store_preview_state(const char * id) {
     if (plugin && !ps_preview_eligible(plugin)) {
         state = PLUGIN_STORE_PREVIEW_NONE;
     } else if (plugin) {
-        uint64_t now = preview_now_ms();
+        uint64_t now = monotonic_ms();
         int slot = preview_slot_find_locked(plugin->preview.sha256);
         state = slot >= 0 ? preview_state_cached_locked(&preview_cache[slot], now)
                           : preview_state_uncached_locked(now);

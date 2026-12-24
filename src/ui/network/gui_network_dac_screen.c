@@ -64,7 +64,7 @@ static lv_obj_t * transport_button(lv_obj_t * row, const char * asset, int direc
     return button;
 }
 
-void gui_network_dac_screen_transport(gui_dac_screen_t * screen, lv_event_cb_t callback) {
+static void gui_network_dac_screen_transport(gui_dac_screen_t * screen, lv_event_cb_t callback) {
     screen->transport = plain_column(screen->hero);
     lv_obj_set_flex_flow(screen->transport, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(screen->transport, BOARD_SCALE_PX(48), 0);

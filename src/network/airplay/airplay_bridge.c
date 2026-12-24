@@ -100,13 +100,63 @@ bool airplay_bridge_is_stopped(void) {
 }
 
 #ifndef HOST_BUILD
-static void run_session(uint8_t * buf, size_t buf_bytes, uint64_t * total_bytes_read) {
-    /* Carries 1-3 partial-frame bytes across pipe read()s (pipes do not preserve
-     * 4-byte stereo s16 boundaries; dropping them permanently misaligns samples).
-     * Reset when streaming starts, not on every FIFO open. */
-    uint8_t leftover[FRAME_BYTES];
+/* Plays one session, until its writer closes the FIFO or a stop is requested. True if any audio came. */
+static bool play_from_fifo(int fifo_fd, uint8_t * buf, size_t buf_bytes, uint64_t * total_bytes_read) {
+    /* Remains in LISTENING state without touching audio_output until real
+     * audio bytes arrive. Toggling AirPlay on does not interrupt local
+     * playback until an incoming stream begins. */
+    bool session_active = false;
+    /* 1-3 bytes of a partial frame, kept at the start of buf: a pipe does not preserve the
+     * 4-byte frame boundaries, and dropping those bytes would misalign every later sample. */
     size_t leftover_len = 0;
 
+    while (!stop_requested) {
+        struct pollfd pfd = { .fd = fifo_fd, .events = POLLIN };
+        int pr = poll(&pfd, 1, POLL_INTERVAL_MS);
+        if (pr <= 0) continue; /* timeout or poll() error -- recheck stop_requested */
+
+        ssize_t n = read(fifo_fd, buf + leftover_len, buf_bytes - leftover_len);
+        if (n < 0) {
+            if (errno == EAGAIN) continue; /* nothing ready despite POLLIN -- keep polling */
+            break; /* genuine read error: the caller reopens the FIFO */
+        }
+        if (n == 0) break; /* every writer closed -- shairport session ended */
+
+        if (!session_active) {
+            /* Transition to STREAMING. Stops local playback and waits
+             * for the audio thread to release audio output before claiming it. */
+            if (!set_handoff_pending(true)) break;
+            audio_stop();
+            while (!stop_requested && !audio_is_idle()) usleep(20000);
+            if (stop_requested || !set_streaming(true)) break;
+            session_active = true;
+        }
+
+        *total_bytes_read += (uint64_t) n;
+        /* Real-time streaming uses low-latency output configuration. */
+        audio_output_ensure(BRIDGE_CHANNELS, BRIDGE_SAMPLE_RATE, true, false);
+
+        size_t total = leftover_len + (size_t) n;
+        size_t frame_count = total / FRAME_BYTES;
+        size_t used_bytes = frame_count * FRAME_BYTES;
+
+        /* AirPlay PCM reaches USB unscaled; follow the player volume like
+         * local playback does. Whole frames only, never the leftover. */
+        if (audio_output_is_usb_active())
+            apply_gain((int16_t *) buf, frame_count * BRIDGE_CHANNELS, audio_get_usb_gain());
+
+        /* Ignore write failure: no per-frame recovery here, same as
+         * usb_dac_bridge.c -- audio_output_ensure() at the top of the
+         * next chunk handles reconnection if the output device died. */
+        (void) audio_output_write((int16_t *) buf, frame_count, BRIDGE_CHANNELS, NULL);
+
+        leftover_len = total - used_bytes;
+        if (leftover_len > 0) memmove(buf, buf + used_bytes, leftover_len);
+    }
+    return session_active;
+}
+
+static void run_session(uint8_t * buf, size_t buf_bytes, uint64_t * total_bytes_read) {
     /* Outer loop: one iteration per shairport connection/writer. A FIFO fd
      * that has already seen EOF (every writer closed) keeps reporting EOF
      * forever even after a NEW writer later opens the same path -- only a
@@ -129,60 +179,7 @@ static void run_session(uint8_t * buf, size_t buf_bytes, uint64_t * total_bytes_
             continue;
         }
 
-        /* Remains in LISTENING state without touching audio_output until real
-         * audio bytes arrive. Toggling AirPlay on does not interrupt local
-         * playback until an incoming stream begins. */
-        bool session_active = false;
-        leftover_len = 0;
-
-        bool stopped_mid_session = false;
-        while (!stop_requested) {
-            struct pollfd pfd = { .fd = fifo_fd, .events = POLLIN };
-            int pr = poll(&pfd, 1, POLL_INTERVAL_MS);
-            if (pr <= 0) continue; /* timeout or poll() error -- recheck stop_requested */
-
-            ssize_t n = read(fifo_fd, buf + leftover_len, buf_bytes - leftover_len);
-            if (n < 0) {
-                if (errno == EAGAIN) continue; /* nothing ready despite POLLIN -- keep polling */
-                break; /* genuine read error -- close and retry fresh below */
-            }
-            if (n == 0) break; /* every writer closed -- shairport session ended */
-
-            if (!session_active) {
-                /* Transition to STREAMING. Stops local playback and waits
-                 * for the audio thread to release audio output before claiming it. */
-                if (!set_handoff_pending(true)) break;
-                audio_stop();
-                while (!stop_requested && !audio_is_idle()) usleep(20000);
-                if (stop_requested || !set_streaming(true)) break;
-                session_active = true;
-                leftover_len = 0;
-            }
-
-            *total_bytes_read += (uint64_t) n;
-            /* Real-time streaming uses low-latency output configuration. */
-            audio_output_ensure(BRIDGE_CHANNELS, BRIDGE_SAMPLE_RATE, true, false);
-
-            size_t total = leftover_len + (size_t) n;
-            size_t frame_count = total / FRAME_BYTES;
-            size_t used_bytes = frame_count * FRAME_BYTES;
-
-            /* AirPlay PCM reaches USB unscaled; follow the player volume like
-             * local playback does. Whole frames only, never the leftover. */
-            if (audio_output_is_usb_active())
-                apply_gain((int16_t *) buf, frame_count * BRIDGE_CHANNELS, audio_get_usb_gain());
-
-            /* Ignore write failure: no per-frame recovery here, same as
-             * usb_dac_bridge.c -- audio_output_ensure() at the top of the
-             * next chunk handles reconnection if the output device died. */
-            (void) audio_output_write((int16_t *) buf, frame_count, BRIDGE_CHANNELS, NULL);
-
-            size_t remainder = total - used_bytes;
-            if (remainder > 0) memmove(leftover, buf + used_bytes, remainder);
-            leftover_len = remainder;
-            if (leftover_len > 0) memcpy(buf, leftover, leftover_len);
-        }
-        if (stop_requested) stopped_mid_session = true;
+        bool session_active = play_from_fifo(fifo_fd, buf, buf_bytes, total_bytes_read);
         set_handoff_pending(false);
 
         if (session_active) {
@@ -200,9 +197,6 @@ static void run_session(uint8_t * buf, size_t buf_bytes, uint64_t * total_bytes_
         }
 
         close(fifo_fd);
-        if (stopped_mid_session) break;
-        /* Otherwise: writer disconnected normally -- loop back to
-         * LISTENING and wait for the next one. */
     }
 }
 

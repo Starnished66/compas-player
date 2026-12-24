@@ -1,4 +1,5 @@
 #include "../../application/gui.h"
+#include "../../../core/text/string_list.h"
 #include "../../../core/process/worker_thread.h"
 #include "../../text/i18n/i18n.h"
 #include "gui_subsonic.h"
@@ -16,6 +17,7 @@
 #include "../../../core/files/file_integrity.h"
 #include "../../../core/system/logging/debug_log.h"
 #include "../../../library/artwork/albumart/albumart.h"
+#include "../../../library/browser/paths/library_paths.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -43,7 +45,6 @@ typedef struct {
     char download_subfolder[SETTINGS_SUBFOLDER_MAX];
     int download_layout;
 } subsonic_library_download_request_t;
-#define PLAYLISTS_DIR MUSIC_ROOT_DIR "/Playlists"
 #define SUBSONIC_FILE_CONNECT_TIMEOUT_MS 10000U
 #define SUBSONIC_FILE_READ_TIMEOUT_MS 30000U
 
@@ -406,7 +407,6 @@ static bool subsonic_download_cover_temp(const subsonic_server_t * server, const
     char cover_url[1536];
     subsonic_build_cover_art_url(server, cover_art_id, 0, cover_url, sizeof(cover_url)); /* saved next to the files: keep the original */
 
-
     int n = snprintf(temp_path, 1024, "%s/cover.tmp", album_dir);
     if (n < 0 || (size_t) n >= 1024) return false;
     remove(temp_path);
@@ -471,7 +471,6 @@ static void subsonic_fetch_album_artwork_if_needed(const subsonic_server_t * ser
     subsonic_install_cover_file(album_dir, temp_path);
 }
 
-
 static pthread_t subsonic_library_download_thread;
 static http_cancel_token_t subsonic_library_download_cancel;
 
@@ -485,17 +484,12 @@ static atomic_int subsonic_library_download_total = 0;    /* 0 while still expan
 
 static int subsonic_library_download_success_count = 0;
 static bool subsonic_library_expansion_failed;
-static void free_id_list(char ** ids, int count) {
-    for (int i = 0; ids && i < count; i++) free(ids[i]);
-    free(ids);
-}
-
 /* Own copies of the ids: the album rows belong to the screen and can be freed by a reload. */
 char ** gui_subsonic_copy_album_ids(const subsonic_album_t * albums, int count) {
     char ** ids = calloc((size_t) count, sizeof(*ids));
     for (int i = 0; ids && i < count; i++) {
         ids[i] = strdup(albums[i].id);
-        if (!ids[i]) { free_id_list(ids, count); return NULL; }
+        if (!ids[i]) { string_list_free(ids, count); return NULL; }
     }
     return ids;
 }
@@ -544,7 +538,7 @@ static void subsonic_expand_albums(subsonic_library_download_request_t * req,
     *song_count = count;
     subsonic_library_expansion_failed = expansion_failed;
     subsonic_library_download_total = *song_count; /* Keep the original plain atomic store. */
-    free_id_list(req->album_ids, req->album_to_expand_count);
+    string_list_free(req->album_ids, req->album_to_expand_count);
     req->album_ids = NULL;
 }
 
@@ -634,7 +628,7 @@ static void * subsonic_library_download_thread_func(void * arg) {
 
 static void subsonic_library_request_free(subsonic_library_download_request_t * req) {
     free(req->songs);
-    free_id_list(req->album_ids, req->album_to_expand_count);
+    string_list_free(req->album_ids, req->album_to_expand_count);
     free(req);
 }
 
@@ -644,7 +638,7 @@ static subsonic_library_download_request_t * subsonic_library_request_new(
     subsonic_library_download_request_t * req = malloc(sizeof(*req));
     if (!req) {
         free(songs);
-        free_id_list(album_ids, album_to_expand_count);
+        string_list_free(album_ids, album_to_expand_count);
         show_error_toast(TR("Not enough memory to start download"));
         return NULL;
     }
@@ -670,7 +664,7 @@ void gui_subsonic_download_library(subsonic_song_t * songs, int song_count,
                                               const char * playlist_name, const char * progress_label) {
     if (gui_subsonic_downloads_active()) {
         free(songs);
-        free_id_list(album_ids, album_to_expand_count);
+        string_list_free(album_ids, album_to_expand_count);
         show_info_toast(TR("Previous request still finishing"));
         return;
     }
@@ -736,7 +730,6 @@ void poll_subsonic_library_download(void) {
         show_error_toast(TR("Download failed"));
     }
 }
-
 
 bool gui_subsonic_downloads_active(void) {
     return download_active || subsonic_library_download_active;

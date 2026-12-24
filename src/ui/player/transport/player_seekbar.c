@@ -191,6 +191,82 @@ static int32_t slider_progress_x(const lv_obj_t * slider, const lv_area_t * boun
     return bounds->x1 + (int64_t)(lv_area_get_width(bounds) - 1) * value / span;
 }
 
+static void draw_waiting_rail(lv_layer_t * layer, const seekbar_ctx_t * ctx, const lv_area_t * bounds,
+                              int32_t progress_x, lv_color_t accent, lv_color_t neutral)
+{
+    lv_opa_t object_opa = layer->opa;
+    int32_t height = lv_area_get_height(bounds);
+    int32_t mid_y = bounds->y1 + (height - 1) / 2;
+    /* Keep a quiet neutral rail and a compact accent thumb until the
+     * asynchronous waveform request returns. */
+    int32_t rail_h = height >= 14 ? 3 : 2;
+    lv_area_t rail = { bounds->x1, mid_y - rail_h / 2,
+                       bounds->x2, mid_y + rail_h / 2 };
+    lv_opa_t rail_opa = multiply_opa(ctx->rail_opa, object_opa);
+    draw_rect(layer, &rail, neutral, rail_opa, rail_h / 2);
+    lv_area_t played_rail = rail;
+    played_rail.x2 = progress_x;
+    if (played_rail.x2 > bounds->x2) played_rail.x2 = bounds->x2;
+    draw_rect(layer, &played_rail, accent, rail_opa, rail_h / 2);
+
+    int32_t x = progress_x;
+    int32_t thumb_r = height >= 14 ? 5 : 4;
+    lv_area_t thumb = { x - thumb_r, mid_y - thumb_r,
+                        x + thumb_r, mid_y + thumb_r };
+    if (thumb.x1 < bounds->x1) thumb.x1 = bounds->x1;
+    if (thumb.x2 > bounds->x2) thumb.x2 = bounds->x2;
+    if (thumb.y1 < bounds->y1) thumb.y1 = bounds->y1;
+    if (thumb.y2 > bounds->y2) thumb.y2 = bounds->y2;
+    draw_rect(layer, &thumb, accent, object_opa, thumb_r);
+}
+
+/* Bar i of count, as high as the loudest part of the track it covers. */
+static lv_area_t waveform_bar(const seekbar_ctx_t * ctx, const lv_area_t * bounds, int32_t i, int32_t count)
+{
+    int32_t width = lv_area_get_width(bounds);
+    int32_t height = lv_area_get_height(bounds);
+    int32_t mid_y = bounds->y1 + (height - 1) / 2;
+    int32_t max_h = height - 2;
+    int32_t first = i * WAVEFORM_BINS / count;
+    int32_t last = (i + 1) * WAVEFORM_BINS / count;
+    uint8_t amplitude = 0;
+    for (int32_t j = first; j < last; ++j) {
+        if (ctx->bins[j] > amplitude) amplitude = ctx->bins[j];
+    }
+    int32_t bar_h = (max_h * amplitude + 254) / 255;
+    if (bar_h < 2) bar_h = 2;
+    if (bar_h > max_h) bar_h = max_h;
+    int32_t x1 = bounds->x1 + (int64_t)i * width / count;
+    int32_t x2 = bounds->x1 + (int64_t)(i + 1) * width / count - 1;
+    if (ctx->style == SEEKBAR_GRADIENT) {
+        /* One-pixel separation between these new gradient bars. */
+        x2 -= 1;
+    }
+    else {
+        int32_t inset = ctx->style == SEEKBAR_ENVELOPE ? 0 : 1;
+        x1 += inset;
+        x2 -= inset;
+    }
+    if (x1 > x2) x1 = x2;
+
+    lv_area_t bar;
+    if (ctx->style == SEEKBAR_HALF) {
+        int32_t baseline = bounds->y2 - 1;
+        bar = (lv_area_t){ x1, baseline - bar_h + 1, x2, baseline };
+    }
+    else {
+        int32_t top_h = (bar_h + 1) / 2;
+        int32_t bottom_h = bar_h / 2;
+        if (top_h < 1) top_h = 1;
+        if (bottom_h < 1) bottom_h = 1;
+        bar = (lv_area_t){ x1, mid_y - top_h + 1, x2,
+                           mid_y + bottom_h };
+    }
+    if (bar.y1 < bounds->y1) bar.y1 = bounds->y1;
+    if (bar.y2 > bounds->y2) bar.y2 = bounds->y2;
+    return bar;
+}
+
 static void seekbar_draw(lv_event_t * event)
 {
     lv_obj_t * slider = lv_event_get_target(event);
@@ -216,30 +292,9 @@ static void seekbar_draw(lv_event_t * event)
         gradient_deep = lv_color_darken(accent, 80);
     }
     int32_t progress_x = slider_progress_x(slider, &bounds);
-    int32_t mid_y = bounds.y1 + (height - 1) / 2;
 
     if (!ctx->ready) {
-        /* Keep a quiet neutral rail and a compact accent thumb until the
-         * asynchronous waveform request returns. */
-        int32_t rail_h = height >= 14 ? 3 : 2;
-        lv_area_t rail = { bounds.x1, mid_y - rail_h / 2,
-                           bounds.x2, mid_y + rail_h / 2 };
-        lv_opa_t rail_opa = multiply_opa(ctx->rail_opa, object_opa);
-        draw_rect(layer, &rail, neutral, rail_opa, rail_h / 2);
-        lv_area_t played_rail = rail;
-        played_rail.x2 = progress_x;
-        if (played_rail.x2 > bounds.x2) played_rail.x2 = bounds.x2;
-        draw_rect(layer, &played_rail, accent, rail_opa, rail_h / 2);
-
-        int32_t x = progress_x;
-        int32_t thumb_r = height >= 14 ? 5 : 4;
-        lv_area_t thumb = { x - thumb_r, mid_y - thumb_r,
-                            x + thumb_r, mid_y + thumb_r };
-        if (thumb.x1 < bounds.x1) thumb.x1 = bounds.x1;
-        if (thumb.x2 > bounds.x2) thumb.x2 = bounds.x2;
-        if (thumb.y1 < bounds.y1) thumb.y1 = bounds.y1;
-        if (thumb.y2 > bounds.y2) thumb.y2 = bounds.y2;
-        draw_rect(layer, &thumb, accent, object_opa, thumb_r);
+        draw_waiting_rail(layer, ctx, &bounds, progress_x, accent, neutral);
         return;
     }
 
@@ -248,46 +303,9 @@ static void seekbar_draw(lv_event_t * event)
     if (count > 72) count = 72;
     if (count > WAVEFORM_BINS) count = WAVEFORM_BINS;
     if (count < 1) count = 1;
-    int32_t max_h = height - 2;
-    int32_t baseline = ctx->style == SEEKBAR_HALF ? bounds.y2 - 1 : mid_y;
 
     for (int32_t i = 0; i < count; ++i) {
-        int32_t first = i * WAVEFORM_BINS / count;
-        int32_t last = (i + 1) * WAVEFORM_BINS / count;
-        uint8_t amplitude = 0;
-        for (int32_t j = first; j < last; ++j) {
-            if (ctx->bins[j] > amplitude) amplitude = ctx->bins[j];
-        }
-        int32_t bar_h = (max_h * amplitude + 254) / 255;
-        if (bar_h < 2) bar_h = 2;
-        if (bar_h > max_h) bar_h = max_h;
-        int32_t x1 = bounds.x1 + (int64_t)i * width / count;
-        int32_t x2 = bounds.x1 + (int64_t)(i + 1) * width / count - 1;
-        if (ctx->style == SEEKBAR_GRADIENT) {
-            /* One-pixel separation between these new gradient bars. */
-            x2 -= 1;
-        }
-        else {
-            int32_t inset = ctx->style == SEEKBAR_ENVELOPE ? 0 : 1;
-            x1 += inset;
-            x2 -= inset;
-        }
-        if (x1 > x2) x1 = x2;
-
-        lv_area_t bar;
-        if (ctx->style == SEEKBAR_HALF) {
-            bar = (lv_area_t){ x1, baseline - bar_h + 1, x2, baseline };
-        }
-        else {
-            int32_t top_h = (bar_h + 1) / 2;
-            int32_t bottom_h = bar_h / 2;
-            if (top_h < 1) top_h = 1;
-            if (bottom_h < 1) bottom_h = 1;
-            bar = (lv_area_t){ x1, mid_y - top_h + 1, x2,
-                               mid_y + bottom_h };
-        }
-        if (bar.y1 < bounds.y1) bar.y1 = bounds.y1;
-        if (bar.y2 > bounds.y2) bar.y2 = bounds.y2;
+        lv_area_t bar = waveform_bar(ctx, &bounds, i, count);
         lv_color_t bar_accent = accent;
         lv_color_t bar_neutral = neutral;
         if (ctx->style == SEEKBAR_GRADIENT) {

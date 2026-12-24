@@ -73,7 +73,6 @@ static void mark_bt_media_player_enable_pending(void) {
 /* Shared Bluetooth device scan results, referenced by both
  * refresh_bt_icon_thread_func() and the Bluetooth settings screen
  * (populate_bt_screen()). */
-#define BT_MAX_RESULTS 32
 bt_device_t bt_scan_results[BT_MAX_RESULTS];
 int bt_scan_result_count = 0;
 
@@ -329,41 +328,25 @@ static void bt_reconnect_begin_new_cycle(void) {
     bt_reconnect_observed_powered = false;
     bt_reconnect_cycle_suppressed = false;
 }
-void poll_refresh_bt_icon(void) {
-    if (!refresh_bt_icon_job.active) {
-        if (bt_output_snapshot_requested) start_refresh_bt_icon();
-        return;
-    }
-    if (!shell_job_reap(&refresh_bt_icon_job)) return;
-
-    if (bt_worker_output_snapshot_requested) {
-        if (bt_paired_states_count >= 0) {
-            bt_output_device_count = 0;
-            for (int i = 0; i < bt_paired_states_count && bt_output_device_count < BT_MAX_RESULTS; ++i) {
-                const bt_device_t * device = &bt_paired_states_result[i];
-                if (!device->paired || !device->audio_sink) continue;
-                gui_shell_bt_output_device_t * output = &bt_output_devices[bt_output_device_count++];
-                utf8_truncate_safe(output->mac, device->mac, sizeof(output->mac));
-                utf8_truncate_safe(output->name, device->name, sizeof(output->name));
-                output->connected = device->connected;
-            }
-            bt_output_snapshot_valid = true;
+static void publish_bt_output_snapshot(void) {
+    if (bt_paired_states_count >= 0) {
+        bt_output_device_count = 0;
+        for (int i = 0; i < bt_paired_states_count && bt_output_device_count < BT_MAX_RESULTS; ++i) {
+            const bt_device_t * device = &bt_paired_states_result[i];
+            if (!device->paired || !device->audio_sink) continue;
+            gui_shell_bt_output_device_t * output = &bt_output_devices[bt_output_device_count++];
+            utf8_truncate_safe(output->mac, device->mac, sizeof(output->mac));
+            utf8_truncate_safe(output->name, device->name, sizeof(output->name));
+            output->connected = device->connected;
         }
-        bt_output_snapshot_requested = false;
-        gui_network_bt_output_snapshot_ready();
+        bt_output_snapshot_valid = true;
     }
+    bt_output_snapshot_requested = false;
+    gui_network_bt_output_snapshot_ready();
+}
 
-    /* While a manual toggle is in-flight (bt_toggle_active), ignore the
-     * background poll result to prevent overwriting the optimistic state
-     * with stale pre-toggle hardware readings. */
-    if (bt_toggle_active) return;
-    if (bt_worker_toggle_epoch != bt_toggle_epoch) {
-        start_refresh_bt_icon();
-        return;
-    }
-
-    bool display_powered = refresh_bt_icon_result_powered;
-
+/* A real power-on arms one reconnect attempt. */
+static void track_bt_power(bool display_powered) {
     bool powered_rising = display_powered &&
         (!bt_reconnect_observed_power_valid || !bt_reconnect_observed_powered);
     if (!display_powered) {
@@ -378,6 +361,104 @@ void poll_refresh_bt_icon(void) {
             !current_settings.bt_dac_mode_enabled)
             bt_reconnect_pending = true;
     }
+}
+
+static void set_connected_bt_device(const char * mac) {
+    char previous_mac[sizeof(bt_connected_mac_cached)];
+    snprintf(previous_mac, sizeof(previous_mac), "%s", bt_connected_mac_cached);
+    snprintf(bt_connected_mac_cached, sizeof(bt_connected_mac_cached), "%s", mac);
+    if (strcmp(previous_mac, bt_connected_mac_cached) != 0) {
+        const char *name = "";
+        for (int i = 0; i < bt_paired_states_count; ++i)
+            if (strcmp(bt_paired_states_result[i].mac, bt_connected_mac_cached) == 0)
+                name = bt_paired_states_result[i].name;
+        headset_set_device(bt_connected_mac_cached, name);
+        /* The right transport rate belongs to the accessory, so the effective
+         * one follows whatever is connected: 44.1 kHz headphones and a 96 kHz
+         * LDAC speaker each keep their own. Only on a real change, so a
+         * rate being applied right now is not overwritten by a routine
+         * refresh that happens to see the link mid-cycle. */
+        bt_control_set_sample_rate(settings_bt_rate_for(&current_settings, bt_connected_mac_cached));
+        gui_network_notify_bt_device_changed();
+    }
+}
+
+static void show_bt_powered_off(void) {
+    if (current_settings.bt_dac_mode_enabled && !gui_shell_bt_dac_suspended())
+        gui_shell_bt_dac_remember(true);
+    clear_bt_audio_route_now();
+    lv_obj_add_flag(bt_status_icon, LV_OBJ_FLAG_HIDDEN);
+    topbar_hide_bt_audio_icons();
+    sync_topbar_status_icon_positions();
+    /* Bluetooth screen's own toggle row + everything gated on it reads
+     * bt_is_powered_cached too -- rebuilt only while that screen is visible. */
+    if (gui_navigation_is_top(gui_network_get_bt_screen())) populate_bt_screen();
+}
+
+static void merge_paired_states_into_scan(void) {
+    /* Update scan results in-place by MAC match against the fresh paired states
+     * snapshot from the background poll. If bt_paired_states_count is negative,
+     * the query failed, so skip merge to retain current state. */
+    if (bt_paired_states_count < 0) return;
+    for (int j = 0; j < bt_scan_result_count; j++) {
+        bool found = false;
+        for (int i = 0; i < bt_paired_states_count; i++) {
+            if (strcmp(bt_scan_results[j].mac, bt_paired_states_result[i].mac) == 0) {
+                bt_scan_results[j].paired = bt_paired_states_result[i].paired;
+                bt_scan_results[j].connected = bt_paired_states_result[i].connected;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            bt_scan_results[j].paired = false;
+            bt_scan_results[j].connected = false;
+        }
+    }
+}
+
+static void route_audio_to_bt(bool use_bt_output) {
+    audio_set_bt_output(use_bt_output);
+
+    /* Volume synchronization with Bluetooth audio output devices. */
+    /* Keep the BlueALSA source monitor alive for local software gain too;
+     * only its inbound AVRCP-to-player direction is mode-gated. */
+    bt_monitor_want_volume = use_bt_output;
+    bt_monitor_want_output = use_bt_output;
+    /* Retry missing monitors, without creating a thread on every healthy
+     * radio poll. Failed starts and unexpected EOF are both retried here. */
+    bt_monitor_refresh_requested =
+        (bt_monitor_want_volume && !bt_control_source_volume_sync_is_running()) ||
+        (bt_monitor_want_output && !bt_control_output_disconnect_watch_is_running());
+    poll_bt_monitor_lifecycle();
+
+    /* Mirror Bluetooth output setting to USB DAC bridge when active. */
+    usb_dac_bridge_set_bt_output(use_bt_output);
+}
+
+void poll_refresh_bt_icon(void) {
+    if (!refresh_bt_icon_job.active) {
+        if (bt_output_snapshot_requested) start_refresh_bt_icon();
+        return;
+    }
+    if (!shell_job_reap(&refresh_bt_icon_job)) return;
+
+    if (bt_worker_output_snapshot_requested) {
+        publish_bt_output_snapshot();
+    }
+
+    /* While a manual toggle is in-flight (bt_toggle_active), ignore the
+     * background poll result to prevent overwriting the optimistic state
+     * with stale pre-toggle hardware readings. */
+    if (bt_toggle_active) return;
+    if (bt_worker_toggle_epoch != bt_toggle_epoch) {
+        start_refresh_bt_icon();
+        return;
+    }
+
+    bool display_powered = refresh_bt_icon_result_powered;
+
+    track_bt_power(display_powered);
 
 #ifndef HOST_BUILD
     if (display_powered &&
@@ -399,23 +480,7 @@ void poll_refresh_bt_icon(void) {
     bt_is_a2dp_connected_ui = a2dp_connected;
     bt_power_status_generation++;
 
-    char previous_mac[sizeof(bt_connected_mac_cached)];
-    snprintf(previous_mac, sizeof(previous_mac), "%s", bt_connected_mac_cached);
-    snprintf(bt_connected_mac_cached, sizeof(bt_connected_mac_cached), "%s", a2dp_connected ? refresh_bt_icon_result_mac : "");
-    if (strcmp(previous_mac, bt_connected_mac_cached) != 0) {
-        const char *name = "";
-        for (int i = 0; i < bt_paired_states_count; ++i)
-            if (strcmp(bt_paired_states_result[i].mac, bt_connected_mac_cached) == 0)
-                name = bt_paired_states_result[i].name;
-        headset_set_device(bt_connected_mac_cached, name);
-        /* The right transport rate belongs to the accessory, so the effective
-         * one follows whatever is connected: 44.1 kHz headphones and a 96 kHz
-         * LDAC speaker each keep their own. Only on a real change, so a
-         * rate being applied right now is not overwritten by a routine
-         * refresh that happens to see the link mid-cycle. */
-        bt_control_set_sample_rate(settings_bt_rate_for(&current_settings, bt_connected_mac_cached));
-        gui_network_notify_bt_device_changed();
-    }
+    set_connected_bt_device(a2dp_connected ? refresh_bt_icon_result_mac : "");
     snprintf(bt_connected_codec_cached, sizeof(bt_connected_codec_cached), "%s", a2dp_connected ? refresh_bt_icon_result_codec : "");
     bt_connected_rate_cached = a2dp_connected ? refresh_bt_icon_result_rate : 0;
     if (quick_drawer_bt_icon) {
@@ -426,15 +491,7 @@ void poll_refresh_bt_icon(void) {
     quick_drawer_set_toggle_state(1, display_powered);
 
     if (!display_powered) {
-        if (current_settings.bt_dac_mode_enabled && !gui_shell_bt_dac_suspended())
-            gui_shell_bt_dac_remember(true);
-        clear_bt_audio_route_now();
-        lv_obj_add_flag(bt_status_icon, LV_OBJ_FLAG_HIDDEN);
-        topbar_hide_bt_audio_icons();
-        sync_topbar_status_icon_positions();
-        /* Bluetooth screen's own toggle row + everything gated on it reads
-         * bt_is_powered_cached too -- rebuilt only while that screen is visible. */
-        if (gui_navigation_is_top(gui_network_get_bt_screen())) populate_bt_screen();
+        show_bt_powered_off();
         return;
     }
     lv_obj_remove_flag(bt_status_icon, LV_OBJ_FLAG_HIDDEN);
@@ -445,26 +502,7 @@ void poll_refresh_bt_icon(void) {
     lv_obj_set_flag(a2dp_status_icon, LV_OBJ_FLAG_HIDDEN, !a2dp_connected);
     sync_bt_codec_status_icon();
 
-    /* Update scan results in-place by MAC match against the fresh paired states
-     * snapshot from the background poll. If bt_paired_states_count is negative,
-     * the query failed, so skip merge to retain current state. */
-    if (bt_paired_states_count >= 0) {
-        for (int j = 0; j < bt_scan_result_count; j++) {
-            bool found = false;
-            for (int i = 0; i < bt_paired_states_count; i++) {
-                if (strcmp(bt_scan_results[j].mac, bt_paired_states_result[i].mac) == 0) {
-                    bt_scan_results[j].paired = bt_paired_states_result[i].paired;
-                    bt_scan_results[j].connected = bt_paired_states_result[i].connected;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                bt_scan_results[j].paired = false;
-                bt_scan_results[j].connected = false;
-            }
-        }
-    }
+    merge_paired_states_into_scan();
     /* Rebuild Bluetooth screen only when it is currently on top to avoid
      * UI stutter on other screens. */
     if (gui_navigation_is_top(gui_network_get_bt_screen())) populate_bt_screen();
@@ -472,23 +510,7 @@ void poll_refresh_bt_icon(void) {
 
     /* Route audio to Bluetooth when connected, unless Bluetooth DAC mode is
      * enabled (which runs bluealsa as an A2DP sink rather than source). */
-    bool use_bt_output = a2dp_connected && !current_settings.bt_dac_mode_enabled;
-    audio_set_bt_output(use_bt_output);
-
-    /* Volume synchronization with Bluetooth audio output devices. */
-    /* Keep the BlueALSA source monitor alive for local software gain too;
-     * only its inbound AVRCP-to-player direction is mode-gated. */
-    bt_monitor_want_volume = use_bt_output;
-    bt_monitor_want_output = use_bt_output;
-    /* Retry missing monitors, without creating a thread on every healthy
-     * radio poll. Failed starts and unexpected EOF are both retried here. */
-    bt_monitor_refresh_requested =
-        (bt_monitor_want_volume && !bt_control_source_volume_sync_is_running()) ||
-        (bt_monitor_want_output && !bt_control_output_disconnect_watch_is_running());
-    poll_bt_monitor_lifecycle();
-
-    /* Mirror Bluetooth output setting to USB DAC bridge when active. */
-    usb_dac_bridge_set_bt_output(use_bt_output);
+    route_audio_to_bt(a2dp_connected && !current_settings.bt_dac_mode_enabled);
 
     /* Persist only a verified A2DP snapshot from this refresh worker. The
      * epoch check above prevents a stale pre-disconnect result from becoming

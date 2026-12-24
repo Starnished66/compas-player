@@ -29,19 +29,18 @@ void gui_shell_set_status_bar_screen_context(lv_obj_t * screen) {
     shell_theme_styles_init();
 
     /* The bar is the theme's screen color with glyphs in its text color.
-     * Player and Lyrics draw edge-to-edge artwork, as can Home with a
+     * The player draws edge-to-edge artwork, as can Home with a
      * background image, so there it is translucent. Keeping this on the
      * persistent band also lets transition snapshots composite it. */
     bool home_background = screen && screen == home_screen &&
                            lv_obj_get_style_bg_image_src(screen, LV_PART_MAIN) != NULL;
-    bool over_artwork = screen == gui_player_get_screen() || screen == gui_lyrics_get_screen() ||
-                        home_background;
+    bool over_artwork = screen == gui_player_get_screen() || home_background;
     /* An open drawer is a themed surface of its own, whatever is under it. */
     lv_color_t band = shell_bar_color, glyph = shell_bar_glyph_color;
     bool recolor = !shell_theme_native;
     if (over_artwork && !quick_drawer_open) {
         /* Over the frost, follow what the player's text picked for it.
-         * Lyrics and Home wallpapers stay on the classic dark scrim. */
+         * Home wallpapers stay on the classic dark scrim. */
         lv_style_value_t text;
         bool player = screen == gui_player_get_screen() &&
                       lv_style_get_prop(gui_player_backdrop_text_style(false), LV_STYLE_TEXT_COLOR, &text) ==
@@ -62,29 +61,14 @@ void gui_shell_set_status_bar_screen_context(lv_obj_t * screen) {
 }
 #if defined(BOARD_TEMPOTEC_V1)
 bool gui_shell_player_topbar_hidden(lv_obj_t * screen) {
-    if (!screen) return false;
-
-    bool player_or_lyrics = screen == gui_player_get_screen() || screen == gui_lyrics_get_screen();
-    lv_obj_t * player_screen = gui_player_get_screen();
-    if (player_screen && screen == player_screen) return true;
-    return current_settings.hide_player_topbar && player_or_lyrics;
+    return screen && screen == gui_player_get_screen();
 }
 #endif
 void sync_player_topbar_visibility(lv_obj_t * screen) {
-    /* Settings > Personalize > Top bar > Player top bar -- hides the global
-     * status bar while the Player or its fullscreen Lyrics view is active;
-     * every other screen keeps its status bar as normal regardless of this
-     * setting. player_dismiss_btn (Player's own standalone back arrow) is
-     * additionally tied to the same setting, Player-only -- when the
-     * status bar is hidden there's no other visible way back short of the
-     * swipe/hardware-button gesture, matching the immersive intent; Lyrics
-     * has no equivalent standalone back button of its own. Real, live
-     * object state here is allowed to reflect "whatever the user last
-     * navigated to" -- correctness for the Phase 2 transition CACHE (built
-     * while Player is inactive, so this function's own object-flag state
-     * can't be trusted for it) is handled independently by
-     * build_flattened_transition_frame()'s own temporary-flag-then-restore
-     * approach, not by this function. */
+    /* Settings > Personalize > Top bar > Player top bar hides the status bar
+     * on the player, and with it player_dismiss_btn: leaving is by swipe or
+     * button. This is the live state; build_flattened_transition_frame() sets
+     * its own flags for a frame of an inactive player. */
     bool hide = gui_shell_player_topbar_hidden(screen) || screen == gui_lock_screen_get_screen();
     /* The quick drawer wins while it is open. It deliberately keeps the
      * status bar above itself (see open_quick_drawer()), which does nothing
@@ -334,7 +318,7 @@ void refresh_battery_topbar(void) {
     }
     if (percent > 100) percent = 100;
 
-    /* charge_limiter_is_holding() (voltage cap applied) is true for the
+    /* The voltage cap is applied for the
      * entire time the limiter is on and charging is active, independent of
      * percentage -- not a useful "suppress the bolt" signal by itself.
      * charge_limiter_is_confirmed_off() only goes true once charging has
@@ -500,10 +484,7 @@ void topbar_load_volume_warn_threshold(void) {
     }
 }
 void topbar_teardown(void) {
-    if (status_bar_band) {
-        lv_obj_delete(status_bar_band);
-        status_bar_band = NULL;
-    }
+    ui_delete(&status_bar_band);
     clock_topbar_group = NULL;
     clock_topbar_ampm = NULL;
     for (int i = 0; i < 5; i++) clock_topbar_digit[i] = NULL;

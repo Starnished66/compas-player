@@ -408,11 +408,10 @@ void gui_books_home_tile_cb(lv_event_t * e) {
 }
 
 
-bool gui_books_init(void) {
+void gui_books_init(void) {
     books_files_screen = build_books_files_screen();
     text_reader_screen = build_text_reader_screen();
     books_screen = build_books_screen();
-    return true;
 }
 
 /* For gui_reload.c's in-process UI reload -- deletes every screen this
@@ -430,9 +429,9 @@ void gui_books_teardown(void) {
     if (text_reader_scroll) book_position_save(NULL);
     text_reader_scroll = NULL;
     books_refresh_icon = NULL;
-    if (books_files_screen) { lv_obj_delete(books_files_screen); books_files_screen = NULL; }
-    if (text_reader_screen) { lv_obj_delete(text_reader_screen); text_reader_screen = NULL; }
-    if (books_screen) { lv_obj_delete(books_screen); books_screen = NULL; }
+    ui_delete(&books_files_screen);
+    ui_delete(&text_reader_screen);
+    ui_delete(&books_screen);
 }
 
 void gui_books_rescan(void) {

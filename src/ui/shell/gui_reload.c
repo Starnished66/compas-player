@@ -65,8 +65,78 @@ static int32_t reload_display_height(void) {
     return height > 0 ? height : BOARD_SCREEN_HEIGHT;
 }
 
-static void gui_soft_reload_with_artwork(bool preserve_artwork,
-                                         const gui_nav_reload_state_t * restore_state) {
+typedef struct {
+    const char * name;
+    void (*run)(void);
+} reload_step_t;
+
+#define STEP(fn) { #fn ": before", fn }
+
+static const reload_step_t teardown_steps[] = {
+    STEP(gui_navigation_teardown),
+    STEP(gui_setup_teardown),
+    STEP(gui_themes_teardown),
+    STEP(gui_player_teardown),
+    STEP(gui_lyrics_teardown),
+    STEP(gui_text_input_teardown),
+    STEP(gui_text_view_teardown),
+    STEP(gui_subsonic_teardown),
+    STEP(gui_library_teardown),
+    STEP(gui_network_teardown),
+    STEP(gui_settings_teardown),
+    STEP(gui_plugin_manage_teardown),
+    STEP(gui_plugin_store_teardown),
+    STEP(gui_lock_screen_teardown),
+    STEP(gui_file_manager_teardown),
+    STEP(gui_books_teardown),
+    STEP(gui_emulators_teardown),
+    STEP(gui_emulator_store_teardown),
+    STEP(gui_apps_teardown),
+    STEP(gui_queue_teardown),
+    STEP(gui_rating_popup_teardown),
+    STEP(cover_flow_shutdown),
+    STEP(gui_plugins_teardown),
+    STEP(gui_stream_media_teardown),
+    STEP(gui_shell_teardown),
+};
+
+static const reload_step_t init_steps[] = {
+    STEP(gui_lyrics_init),
+    STEP(gui_text_input_init),
+    STEP(gui_text_view_init),
+    STEP(gui_stream_media_rebuild),
+    STEP(gui_subsonic_init),
+    STEP(gui_library_init),
+    STEP(gui_network_init),
+    STEP(gui_settings_init),
+    STEP(gui_plugin_manage_init),
+    STEP(gui_plugin_store_init),
+    STEP(gui_emulator_store_init),
+    STEP(gui_lock_screen_init),
+    STEP(gui_books_init),
+    STEP(build_power_off_countdown_popup),
+    STEP(gui_queue_init),
+    STEP(gui_plugins_init),
+};
+
+#undef STEP
+
+static void run_steps(const reload_step_t * steps, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        if (!steps[i].run) continue; /* a weak function this build does not have */
+        reload_diag(steps[i].name);
+        steps[i].run();
+    }
+}
+
+/* Synchronous -- runs the full teardown/rebuild sequence inline. Must ONLY
+ * be called from the main loop (gui.c's while(1), via lv_timer_handler()),
+ * never from inside a plugin_call(): it lua_close()s every plugin's
+ * lua_State, and closing the state a currently-executing Lua call lives on
+ * is undefined behavior. plugin.reload_ui() does NOT call this directly --
+ * see gui_reload_request() below. */
+static void gui_soft_reload(bool preserve_artwork,
+                            const gui_nav_reload_state_t * restore_state) {
     gui_nav_reload_state_t settings_path;
     if (!restore_state && gui_navigation_capture_settings_path(&settings_path)) restore_state = &settings_path;
     reload_diag("gui_soft_reload: begin");
@@ -80,53 +150,7 @@ static void gui_soft_reload_with_artwork(bool preserve_artwork,
     gui_library_prepare_for_ui_reload(preserve_artwork);
     reload_diag("reset_swipe_dead_zones: before");
     reset_swipe_dead_zones();
-    reload_diag("gui_navigation_teardown: before");
-    gui_navigation_teardown();
-    gui_setup_teardown();
-
-    reload_diag("gui_themes_teardown: before");
-    gui_themes_teardown();
-    reload_diag("gui_player_teardown: before");
-    gui_player_teardown();
-    reload_diag("gui_lyrics_teardown: before");
-    gui_lyrics_teardown();
-    reload_diag("gui_text_input_teardown: before");
-    gui_text_input_teardown();
-    gui_text_view_teardown();
-    reload_diag("gui_subsonic_teardown: before");
-    gui_subsonic_teardown();
-    reload_diag("gui_library_teardown: before");
-    gui_library_teardown();
-    reload_diag("gui_network_teardown: before");
-    gui_network_teardown();
-    reload_diag("gui_settings_teardown: before");
-    gui_settings_teardown();
-    reload_diag("gui_plugin_manage_teardown: before");
-    gui_plugin_manage_teardown();
-    reload_diag("gui_plugin_store_teardown: before");
-    gui_plugin_store_teardown();
-    reload_diag("gui_lock_screen_teardown: before");
-    gui_lock_screen_teardown();
-    reload_diag("gui_file_manager_teardown: before");
-    gui_file_manager_teardown();
-    reload_diag("gui_books_teardown: before");
-    gui_books_teardown();
-    reload_diag("gui_emulators_teardown: before");
-    gui_emulators_teardown();
-    reload_diag("gui_emulator_store_teardown: before");
-    gui_emulator_store_teardown();
-    reload_diag("gui_apps_teardown: before");
-    gui_apps_teardown();
-    reload_diag("gui_queue_teardown: before");
-    gui_queue_teardown();
-    gui_rating_popup_teardown();
-    if (cover_flow_shutdown) cover_flow_shutdown();
-    reload_diag("gui_plugins_teardown: before");
-    gui_plugins_teardown();
-    reload_diag("gui_stream_media_teardown: before");
-    gui_stream_media_teardown();
-    reload_diag("gui_shell_teardown: before");
-    gui_shell_teardown();
+    run_steps(teardown_steps, sizeof(teardown_steps) / sizeof(teardown_steps[0]));
 
     reload_diag("lv_image_cache_drop: before");
     lv_image_cache_drop(NULL);
@@ -152,37 +176,7 @@ static void gui_soft_reload_with_artwork(bool preserve_artwork,
 
     reload_diag("gui_player_init: before");
     gui_player_init((uint32_t) screen_width, (uint32_t) screen_height);
-    reload_diag("gui_lyrics_init: before");
-    gui_lyrics_init();
-    reload_diag("gui_text_input_init: before");
-    gui_text_input_init();
-    gui_text_view_init();
-    reload_diag("gui_stream_media_rebuild: before");
-    gui_stream_media_rebuild();
-    reload_diag("gui_subsonic_init: before");
-    gui_subsonic_init();
-    reload_diag("gui_library_init: before");
-    gui_library_init();
-    reload_diag("gui_network_init: before");
-    gui_network_init();
-    reload_diag("gui_settings_init: before");
-    gui_settings_init();
-    reload_diag("gui_plugin_manage_init: before");
-    gui_plugin_manage_init();
-    reload_diag("gui_plugin_store_init: before");
-    gui_plugin_store_init();
-    reload_diag("gui_emulator_store_init: before");
-    gui_emulator_store_init();
-    reload_diag("gui_lock_screen_init: before");
-    gui_lock_screen_init();
-    reload_diag("gui_books_init: before");
-    gui_books_init();
-    reload_diag("build_power_off_countdown_popup: before");
-    build_power_off_countdown_popup();
-    reload_diag("gui_queue_init: before");
-    gui_queue_init();
-    reload_diag("gui_plugins_init: before");
-    gui_plugins_init();
+    run_steps(init_steps, sizeof(init_steps) / sizeof(init_steps[0]));
     reload_diag("gui_shell_build_screens: before");
     gui_shell_build_screens((uint32_t) screen_width, (uint32_t) screen_height);
     /* Theme setters ran mid-rebuild and skipped these (see gui_plugins.c). */
@@ -195,10 +189,6 @@ static void gui_soft_reload_with_artwork(bool preserve_artwork,
     gui_setup_show_if_needed();
     gui_setup_after_reload();
     reload_diag("gui_soft_reload: end");
-}
-
-void gui_soft_reload(void) {
-    gui_soft_reload_with_artwork(false, NULL);
 }
 
 /* gui_reload_request()'s scheduling state -- see its own comment. */
@@ -252,7 +242,7 @@ static void reload_trigger_cb(lv_timer_t * timer) {
     }
     lv_timer_del(timer);
     reload_scheduled = false;
-    /* Set before gui_soft_reload_with_artwork(): reload_scheduled is already cleared and last_reload_tick is stale,
+    /* Set before gui_soft_reload(): reload_scheduled is already cleared and last_reload_tick is stale,
      * so this flag blocks nested gui_reload_request() calls from plugin top-level code during plugin_manager_init(). */
     reload_in_progress = true;
     bool preserve_artwork = reload_preserve_artwork;
@@ -264,7 +254,7 @@ static void reload_trigger_cb(lv_timer_t * timer) {
         !gui_navigation_capture_plugin_manager_path(&restore_state)) {
         restore_plugin_manager = false;
     }
-    gui_soft_reload_with_artwork(preserve_artwork,
+    gui_soft_reload(preserve_artwork,
                                  restore_plugin_manager ? &restore_state : NULL);
     reload_in_progress = false;
     last_reload_tick = lv_tick_get();

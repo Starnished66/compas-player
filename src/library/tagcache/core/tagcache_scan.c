@@ -200,7 +200,7 @@ struct scan_numeric_change {
 static void scan_journal_stats(int32_t slot, const struct index_entry *idx) {
     struct scan_numeric_change change = {slot, idx->tag_seek[tag_rating], idx->tag_seek[tag_playcount],
                                          idx->tag_seek[tag_lastplayed]};
-    if (!write_fully(scan_numeric_fd, &change, sizeof(change))) update_failed = true;
+    if (!fd_write_all(scan_numeric_fd, &change, sizeof(change))) update_failed = true;
 }
 
 bool replay_scan_numeric(int fd) {

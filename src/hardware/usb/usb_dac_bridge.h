@@ -32,7 +32,7 @@ void usb_dac_bridge_set_output_allowed(bool allowed);
 /* Starts the bridge workers without interrupting local playback. The writer
  * waits for output permission and an active host stream before opening the
  * shared output. Safe to call again while already running
- * (no-op). Must only be called after usb_mode_control_apply(USB_MODE_DAC)
+ * (no-op). Must only be called after usb_mode_control_apply_with_status(USB_MODE_DAC)
  * has brought the gadget up. Start/stop calls are serialized. Restarting after
  * a timed-out stop waits for the old workers to be joined before reusing any
  * resources, and can block until a stalled output recovers. */

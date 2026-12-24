@@ -76,8 +76,6 @@ void player_layouts_rescan(void);
  * Returns false when the id or table is unusable. May be called before
  * player_layouts_init(). */
 bool player_layouts_register_c(const char * id, const char * display_name, player_layout_create_fn create);
-bool player_layouts_register_c_ex(const char * id, const char * display_name, player_layout_create_fn create,
-                                  player_layout_timeline_fn timeline);
 
 /* True for an id player_layouts_register_c() / a plugin may use. */
 bool player_layouts_id_is_valid(const char * id);
@@ -128,7 +126,6 @@ bool player_layouts_set_plugin_owner(const char * layout_id, const char * owner)
 void player_layouts_clear_plugin_owner(const char * owner);
 const char * player_layouts_set_plugin_value(const char * owner, const char * name,
                                             const char * value, bool image);
-bool player_layouts_dispatch_action(const char * action);
 bool player_layouts_dispatch_action_from(lv_obj_t * target, const char * action);
 
 /* Session selection if any and still registered, else

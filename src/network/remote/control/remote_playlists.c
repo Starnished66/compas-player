@@ -1,4 +1,5 @@
 #include "remote_control_internal.h"
+#include "../../../core/text/string_list.h"
 #include "../../../library/playlists/playlist_files.h"
 #include "../../../library/artwork/support/library_endian.h"
 #include "../../../library/browser/paths/library_paths.h"
@@ -14,8 +15,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAYLISTS_DIR MUSIC_ROOT_DIR "/Playlists"
-
 /* The playlist name becomes a path component (PLAYLISTS_DIR "/" name ".m3u")
  * and is reachable by remote clients, so reject empty names and anything
  * containing a path separator or "..". */
@@ -30,11 +29,6 @@ bool playlist_name_is_safe(const char * name) {
 static bool playlist_m3u_path(const char * name, char * out, size_t size) {
     int n = snprintf(out, size, "%s/%s.m3u", PLAYLISTS_DIR, name);
     return n >= 0 && (size_t) n < size;
-}
-
-static void free_path_list(char ** paths, int count) {
-    for (int i = 0; i < count; i++) free(paths[i]);
-    free(paths);
 }
 
 /* Fixed bytes of the built-in playlists and the closing syntax, and of one
@@ -55,7 +49,7 @@ void handle_playlists_get(int cfd) {
     for (int i = 0; i < count; i++) out_size += PLAYLISTS_JSON_ROW_OVERHEAD + 12 * strlen(paths[i]);
     char * out = json_alloc_or_500(cfd, out_size);
     if (!out) {
-        free_path_list(paths, count);
+        string_list_free(paths, count);
         return;
     }
 
@@ -93,7 +87,7 @@ void handle_playlists_get(int cfd) {
     }
     json_builder_appendf(&json, "]}");
 
-    free_path_list(paths, count);
+    string_list_free(paths, count);
     send_json_free(cfd, out);
 }
 
@@ -154,7 +148,7 @@ void handle_playlist_songs_request(int cfd, const char * path) {
 
     char * json_buf = malloc(65536);
     if (!json_buf) {
-        free_path_list(paths, count);
+        string_list_free(paths, count);
         send_response(cfd, "500 Internal Server Error", "text/plain", "Out of memory");
         return;
     }
@@ -164,7 +158,7 @@ void handle_playlist_songs_request(int cfd, const char * path) {
     uint64_t start = 0;
     if (!catalog_query_number(path, "offset", 0, INT_MAX, &start)) {
         free(json_buf);
-        free_path_list(paths, count);
+        string_list_free(paths, count);
         send_response(cfd, "400 Bad Request", "text/plain", "Bad Request");
         return;
     }
@@ -198,7 +192,7 @@ void handle_playlist_songs_request(int cfd, const char * path) {
     send_response(cfd, "200 OK", "application/json", json_buf);
 
     free(json_buf);
-    free_path_list(paths, count);
+    string_list_free(paths, count);
 }
 
 /* ---- Playlist management ---- */
@@ -262,7 +256,7 @@ static bool playlist_current_revision(const char * m3u_path, char revision[20]) 
     playlist_read_status_t status = playlist_files_read_ex(m3u_path, &paths, &count);
     if (status != PLAYLIST_READ_OK && status != PLAYLIST_READ_EMPTY) return false;
     playlist_revision_of(paths, count, revision);
-    free_path_list(paths, count);
+    string_list_free(paths, count);
     return true;
 }
 
@@ -370,7 +364,7 @@ void handle_playlist_entry_request(int cfd, const char * path, bool move) {
         playlist_read_status_t read = playlist_files_read_ex(m3u_path, &paths, &count);
         bool readable = read == PLAYLIST_READ_OK || read == PLAYLIST_READ_EMPTY;
         bool accepted = readable && playlist_entry_check(&check, paths, count);
-        free_path_list(paths, count);
+        string_list_free(paths, count);
         if (!readable) {
             send_api_error(cfd, "500 Internal Server Error", "playlist_error", "read_failed");
             return;
@@ -482,7 +476,7 @@ void handle_playlist_import_request(int cfd, const char * path, long long conten
         for (int j = 0; j < batch; j++) if (rows[j].id >= 0) matched++;
     }
     free(rows);
-    free_path_list(paths, count);
+    string_list_free(paths, count);
     char key_esc[PLAYLIST_NAME_MAX_BYTES * 6 + 1] = {0}, json[PLAYLIST_NAME_MAX_BYTES * 12 + 160];
     json_escape_append(key_esc, sizeof(key_esc), name);
     snprintf(json, sizeof(json),

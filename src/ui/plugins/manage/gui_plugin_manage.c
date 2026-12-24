@@ -121,7 +121,7 @@ static void plugin_manage_toggle_cb(lv_event_t * e) {
     show_info_toast(TR("Couldn't save. The plugin change was not applied"));
 }
 
-lv_obj_t * gui_plugin_manage_build_screen(void) {
+static lv_obj_t * gui_plugin_manage_build_screen(void) {
     manage_entry_count = plugin_manager_scan_available(manage_entries, PLUGIN_MANAGE_MAX_ROWS);
 
     static pill_list_item_t items[2 + PLUGIN_MANAGE_MAX_ROWS];
@@ -179,10 +179,7 @@ void gui_plugin_manage_restore_scroll_y(int32_t scroll_y) {
 }
 
 void gui_plugin_manage_teardown(void) {
-    if (plugin_manage_screen) {
-        lv_obj_delete(plugin_manage_screen);
-        plugin_manage_screen = NULL;
-    }
+    ui_delete(&plugin_manage_screen);
 }
 
 void gui_plugin_manage_poll(void) {
@@ -190,10 +187,6 @@ void gui_plugin_manage_poll(void) {
      * without another unload event. */
     if (manage_changes_dirty && plugin_manage_screen && !gui_navigation_contains(plugin_manage_screen))
         plugin_manage_apply_changes();
-}
-
-void gui_setup_open_plugins(void) {
-    nav_push(plugin_manage_screen);
 }
 
 void gui_plugin_manage_row_cb(lv_event_t * e) {

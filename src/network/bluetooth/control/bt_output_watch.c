@@ -338,6 +338,34 @@ static void bt_output_disconnect_publish_if_due(char * pending_path, uint32_t * 
     *pending_deadline = 0;
 }
 
+/* Reads everything already queued. False once the monitor is gone. */
+static bool bt_output_disconnect_drain(int read_fd, char * buf, size_t * used, char * pending_path,
+                                       uint32_t * pending_deadline, char added_paths[][256], int * added_count) {
+    struct pollfd drain = { .fd = read_fd, .events = POLLIN };
+    while (atomic_load(&bt_output_disconnect_active) && poll(&drain, 1, 0) > 0) {
+        if (!(drain.revents & POLLIN)) {
+            return (drain.revents & (POLLERR | POLLNVAL | POLLHUP)) == 0;
+        }
+        if (!bt_output_disconnect_read_batch(read_fd, buf, used, pending_path,
+                                             pending_deadline, added_paths, added_count)) {
+            return false;
+        }
+        drain.revents = 0;
+    }
+    return true;
+}
+
+static void bt_output_apply_preferences(char added_paths[][256], int added_count) {
+    for (int i = 0; i < added_count; i++) {
+        if (!bt_pref_request(added_paths[i])) {
+            /* No worker (thread creation failed): apply inline. */
+            bluealsa_apply_codec_preference(added_paths[i]);
+            bluealsa_apply_rate_preference(added_paths[i]);
+            bluealsa_apply_soft_volume(added_paths[i]);
+        }
+    }
+}
+
 static void * bt_output_disconnect_thread_func(void * arg) {
     (void) prctl(PR_SET_NAME, "bt_outdisc");
     (void) arg;
@@ -399,21 +427,9 @@ static void * bt_output_disconnect_thread_func(void * arg) {
             scanned_on_fallback = true;
             bt_pref_request_scan();
         }
-        if (!terminal) {
-            struct pollfd drain = { .fd = read_fd, .events = POLLIN };
-            while (atomic_load(&bt_output_disconnect_active) && poll(&drain, 1, 0) > 0) {
-                if (!(drain.revents & POLLIN)) {
-                    terminal = (drain.revents & (POLLERR | POLLNVAL | POLLHUP)) != 0;
-                    break;
-                }
-                if (!bt_output_disconnect_read_batch(read_fd, buf, &used, pending_path,
-                                                     &pending_deadline, added_paths, &added_count)) {
-                    terminal = true;
-                    break;
-                }
-                drain.revents = 0;
-            }
-        }
+        if (!terminal)
+            terminal = !bt_output_disconnect_drain(read_fd, buf, &used, pending_path,
+                                                   &pending_deadline, added_paths, &added_count);
         if (!atomic_load(&bt_output_disconnect_active)) break;
         if (terminal || (pr > 0 && (pfd.revents & (POLLERR | POLLNVAL | POLLHUP)))) {
             /* A failed monitor may have missed the replacement. Leave an
@@ -427,14 +443,7 @@ static void * bt_output_disconnect_thread_func(void * arg) {
         /* Do not let volume subprocesses delay reading a replacement while
          * a removal is pending. Keep the bounded queue until it settles. */
         if (!pending_path[0]) {
-            for (int i = 0; i < added_count; i++) {
-                if (!bt_pref_request(added_paths[i])) {
-                    /* No worker (thread creation failed): apply inline. */
-                    bluealsa_apply_codec_preference(added_paths[i]);
-                    bluealsa_apply_rate_preference(added_paths[i]);
-                    bluealsa_apply_soft_volume(added_paths[i]);
-                }
-            }
+            bt_output_apply_preferences(added_paths, added_count);
             added_count = 0;
         }
     }

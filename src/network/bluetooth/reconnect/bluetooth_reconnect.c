@@ -28,18 +28,6 @@ static atomic_bool reconnect_active = false;
 static atomic_bool reconnect_done = false;
 static atomic_uint reconnect_generation = 0;
 
-static bool reconnect_valid_mac(const char * mac) {
-    if (!mac || strlen(mac) != 17) return false;
-    for (int i = 0; i < 17; i++) {
-        if (i % 3 == 2) {
-            if (mac[i] != ':') return false;
-        } else if (!((mac[i] >= '0' && mac[i] <= '9') ||
-                     (mac[i] >= 'A' && mac[i] <= 'F') ||
-                     (mac[i] >= 'a' && mac[i] <= 'f'))) return false;
-    }
-    return true;
-}
-
 static bool reconnect_cancelled(void * ctx) {
     const bt_reconnect_job_t * job = ctx;
     return !job || atomic_load_explicit(&reconnect_generation, memory_order_acquire) != job->generation;
@@ -87,7 +75,7 @@ static void * reconnect_thread_func(void * arg) {
 }
 
 static bool reconnect_start(const char * preferred_mac, bt_reconnect_reason_t reason, unsigned int rate) {
-    if (preferred_mac && !reconnect_valid_mac(preferred_mac)) return false;
+    if (preferred_mac && !bt_control_mac_valid(preferred_mac)) return false;
     bool correction = reason == BT_RECONNECT_SSC_RATE;
     if (correction && rate != 44100) return false;
     pthread_mutex_lock(&reconnect_state_mutex);
@@ -121,10 +109,6 @@ static bool reconnect_start(const char * preferred_mac, bt_reconnect_reason_t re
     }
     pthread_mutex_unlock(&reconnect_state_mutex);
     return true;
-}
-
-bool bt_reconnect_start(const char * preferred_mac) {
-    return reconnect_start(preferred_mac, BT_RECONNECT_NORMAL, bt_control_get_sample_rate());
 }
 
 bool bt_reconnect_start_with_rate(const char * preferred_mac, unsigned int rate) {

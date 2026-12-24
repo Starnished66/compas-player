@@ -77,7 +77,7 @@ void build_delete_song_popup(void) {
 
 /* ---- The "more" 3-row menu itself ---- */
 
-void hide_more_menu_popup(void) {
+static void hide_more_menu_popup(void) {
     hide_song_context_menu_popup();
 }
 

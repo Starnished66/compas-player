@@ -3,6 +3,7 @@
 #include "../albumart/albumart.h"
 #include "cover_decode.h"
 #include "../../metadata/parsing/metadata.h"
+#include "../../browser/paths/library_paths.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -12,11 +13,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#ifdef HOST_BUILD
-#define MUSIC_ROOT_DIR "./music"
-#else
-#define MUSIC_ROOT_DIR "/data/mnt/sd_0"
-#endif
 
 static bool thumbnail_directory_of(const char * path, char * out, size_t out_size) {
     if (!path || !path[0] || !out || out_size == 0) return false;
@@ -262,6 +258,81 @@ static artist_thumbnail_result_t artist_thumbnail_from_album_group(
     return ARTIST_THUMB_MISSING;
 }
 
+static bool is_artist_photo(const char * path) {
+    const char * name = thumbnail_directory_name(path);
+    return !strcasecmp(name, "artist.jpg") || !strcasecmp(name, "artist.png");
+}
+
+/* The picture in the artist's own folder. MISSING if it cannot be used. */
+static artist_thumbnail_result_t artist_thumbnail_load_own(
+        const char * artist, const char * source_path, artwork_priority_t prio,
+        artwork_cancel_fn cancel_cb, void * cancel_user_data, artist_thumbnail_resolution_t * resolution) {
+    bool real_photo = is_artist_photo(source_path);
+    struct stat source_st;
+    uint32_t source_mtime = stat(source_path, &source_st) == 0
+                                ? (uint32_t) source_st.st_mtime : 0;
+    bool cache_temporary = false;
+    if (artist_thumbnail_load_persistent(artist, source_mtime, prio,
+            cancel_cb, cancel_user_data,
+            &resolution->pixels, &cache_temporary, real_photo))
+        return ARTIST_THUMB_FOUND;
+    if (cache_temporary) return ARTIST_THUMB_TEMPORARY;
+
+    uint8_t * data = NULL;
+    uint32_t size = 0;
+    albumart_load_result_t load = albumart_load_file_ex(source_path, &data, &size,
+                            THUMBNAIL_SIDECAR_MAX_BYTES, prio);
+    if (load == ALBUMART_LOAD_TEMPORARY) return ARTIST_THUMB_TEMPORARY;
+    if (load == ALBUMART_LOAD_OK) {
+        cover_decode_result_t decoded = cover_decode_to_rgb565_ex(data, size,
+                ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX, prio,
+                cancel_cb, cancel_user_data, &resolution->pixels);
+        free(data);
+        data = NULL;
+        if (decoded == COVER_DECODE_OK && resolution->pixels) {
+            (real_photo ? albumart_artist_photo_store_rgb565 : albumart_artist_store_rgb565)(artist, source_mtime, ALBUM_THUMBNAIL_PX,
+                                         ALBUM_THUMBNAIL_PX, resolution->pixels);
+            return ARTIST_THUMB_FOUND;
+        }
+        if (decoded == COVER_DECODE_FAIL_CANCELLED) return ARTIST_THUMB_CANCELLED;
+        if (cover_decode_result_is_temporary(decoded)) return ARTIST_THUMB_TEMPORARY;
+    }
+    free(data);
+    return ARTIST_THUMB_MISSING;
+}
+
+/* The album cover chosen for this artist before, if that album is still theirs and its thumbnail is fresh. */
+static bool artist_thumbnail_load_stored_alias(
+        const char * artist, metadata_db_group_kind_t group_kind, artwork_priority_t prio,
+        artwork_cancel_fn cancel_cb, void * cancel_user_data, artist_thumbnail_resolution_t * resolution) {
+    uint64_t stored_album_key = 0;
+    int64_t stored_album_song_id = 0;
+    if (!albumart_artist_alias_load(artist, (unsigned int) group_kind,
+                                    &stored_album_key, &stored_album_song_id)) return false;
+    song_row_t stored_album_song;
+    albumart_info_t stored_album_info;
+    char found[PATH_MAX];
+    bool valid = metadata_db_get_song_by_id(stored_album_song_id, &stored_album_song) &&
+                 song_album_thumbnail_key(&stored_album_song) == stored_album_key &&
+                 stored_album_song.tags.album[0] &&
+                 metadata_db_get_album_for_group_offset(group_kind, artist,
+                     stored_album_song.tags.album, stored_album_song.tags.album_artist) >= 0;
+    if (valid) {
+        albumart_info_from_song_row(&stored_album_song, &stored_album_info);
+        valid = albumart_sized_thumb_fresh(&stored_album_info,
+                     ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX, found, sizeof(found));
+    }
+    if (valid) {
+        artist_thumbnail_set_alias(stored_album_key, stored_album_song_id, resolution);
+        if (prio == ARTWORK_PRIO_THUMBNAIL)
+            artist_thumbnail_load_alias_pixels(found, stored_album_key, stored_album_song_id,
+                                               prio, cancel_cb, cancel_user_data, resolution);
+        return true;
+    }
+    albumart_artist_alias_remove(artist, (unsigned int) group_kind);
+    return false;
+}
+
 static artist_thumbnail_result_t artist_thumbnail_load(
         int64_t representative_song_id, metadata_db_group_kind_t group_kind, const char * artist_name,
         artwork_priority_t prio, bool load_own_image, bool photo_only,
@@ -283,44 +354,12 @@ static artist_thumbnail_result_t artist_thumbnail_load(
     char source_path[PATH_MAX];
     bool have_artist_source = have_artist_dir &&
         albumart_find_artist_sidecar(artist_dir, source_path, sizeof(source_path));
-    if (have_artist_source && photo_only) {
-        const char * name = thumbnail_directory_name(source_path);
-        have_artist_source = !strcasecmp(name, "artist.jpg") || !strcasecmp(name, "artist.png");
-    }
+    if (have_artist_source && photo_only) have_artist_source = is_artist_photo(source_path);
     if (have_artist_source && !load_own_image) return ARTIST_THUMB_OWN_IMAGE;
     if (have_artist_source) {
-        const char * name = thumbnail_directory_name(source_path);
-        bool real_photo = !strcasecmp(name, "artist.jpg") || !strcasecmp(name, "artist.png");
-        struct stat source_st;
-        uint32_t source_mtime = stat(source_path, &source_st) == 0
-                                    ? (uint32_t) source_st.st_mtime : 0;
-        bool cache_temporary = false;
-        if (artist_thumbnail_load_persistent(artist, source_mtime, prio,
-                cancel_cb, cancel_user_data,
-                &resolution->pixels, &cache_temporary, real_photo))
-            return ARTIST_THUMB_FOUND;
-        if (cache_temporary) return ARTIST_THUMB_TEMPORARY;
-
-        uint8_t * data = NULL;
-        uint32_t size = 0;
-        albumart_load_result_t load = albumart_load_file_ex(source_path, &data, &size,
-                                THUMBNAIL_SIDECAR_MAX_BYTES, prio);
-        if (load == ALBUMART_LOAD_TEMPORARY) return ARTIST_THUMB_TEMPORARY;
-        if (load == ALBUMART_LOAD_OK) {
-            cover_decode_result_t decoded = cover_decode_to_rgb565_ex(data, size,
-                    ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX, prio,
-                    cancel_cb, cancel_user_data, &resolution->pixels);
-            free(data);
-            data = NULL;
-            if (decoded == COVER_DECODE_OK && resolution->pixels) {
-                (real_photo ? albumart_artist_photo_store_rgb565 : albumart_artist_store_rgb565)(artist, source_mtime, ALBUM_THUMBNAIL_PX,
-                                             ALBUM_THUMBNAIL_PX, resolution->pixels);
-                return ARTIST_THUMB_FOUND;
-            }
-            if (decoded == COVER_DECODE_FAIL_CANCELLED) return ARTIST_THUMB_CANCELLED;
-            if (cover_decode_result_is_temporary(decoded)) return ARTIST_THUMB_TEMPORARY;
-        }
-        free(data);
+        artist_thumbnail_result_t own = artist_thumbnail_load_own(artist, source_path, prio, cancel_cb,
+                                                                  cancel_user_data, resolution);
+        if (own != ARTIST_THUMB_MISSING) return own;
     }
 
     if (photo_only) {
@@ -328,32 +367,8 @@ static artist_thumbnail_result_t artist_thumbnail_load(
         return ARTIST_THUMB_MISSING;
     }
 
-    uint64_t stored_album_key = 0;
-    int64_t stored_album_song_id = 0;
-    if (albumart_artist_alias_load(artist, (unsigned int) group_kind,
-                                   &stored_album_key, &stored_album_song_id)) {
-        song_row_t stored_album_song;
-        albumart_info_t stored_album_info;
-        char found[PATH_MAX];
-        bool valid = metadata_db_get_song_by_id(stored_album_song_id, &stored_album_song) &&
-                     song_album_thumbnail_key(&stored_album_song) == stored_album_key &&
-                     stored_album_song.tags.album[0] &&
-                     metadata_db_get_album_for_group_offset(group_kind, artist,
-                         stored_album_song.tags.album, stored_album_song.tags.album_artist) >= 0;
-        if (valid) {
-            albumart_info_from_song_row(&stored_album_song, &stored_album_info);
-            valid = albumart_sized_thumb_fresh(&stored_album_info,
-                         ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX, found, sizeof(found));
-        }
-        if (valid) {
-            artist_thumbnail_set_alias(stored_album_key, stored_album_song_id, resolution);
-            if (prio == ARTWORK_PRIO_THUMBNAIL)
-                artist_thumbnail_load_alias_pixels(found, stored_album_key, stored_album_song_id,
-                                                   prio, cancel_cb, cancel_user_data, resolution);
-            return ARTIST_THUMB_FOUND;
-        }
-        albumart_artist_alias_remove(artist, (unsigned int) group_kind);
-    }
+    if (artist_thumbnail_load_stored_alias(artist, group_kind, prio, cancel_cb, cancel_user_data, resolution))
+        return ARTIST_THUMB_FOUND;
 
     /* The signature stats every album of this artist, so compute it only
      * when a no-art marker exists to validate or is about to be written;

@@ -1,4 +1,5 @@
 #include "gui_playlist_target.h"
+#include "../../../core/text/string_list.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,18 +29,13 @@ char **gui_playlist_paths_copy(const char *const *paths, int count) {
     if (!copy) return NULL;
     for (int i = 0; i < count; i++) {
         copy[i] = paths[i] ? strdup(paths[i]) : NULL;
-        if (!copy[i]) { gui_playlist_paths_free(copy, count); return NULL; }
+        if (!copy[i]) { string_list_free(copy, count); return NULL; }
     }
     return copy;
 }
 
-void gui_playlist_paths_free(char **paths, int count) {
-    for (int i = 0; paths && i < count; i++) free(paths[i]);
-    free(paths);
-}
-
 static void release_target_paths(void) {
-    gui_playlist_paths_free(add_to_playlist_target_paths, add_to_playlist_target_path_count);
+    string_list_free(add_to_playlist_target_paths, add_to_playlist_target_path_count);
     add_to_playlist_target_paths = NULL;
     add_to_playlist_target_path_count = 0;
 }

@@ -1,4 +1,5 @@
 #include "power_suspend.h"
+#include "../../core/time/monotonic.h"
 #include "battery.h"
 #include "charge_limiter.h"
 #include "../../network/bluetooth/control/bluetooth_control.h"
@@ -21,14 +22,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-
-/* Monotonic timestamp in milliseconds. Uses CLOCK_MONOTONIC to align with
- * hw_buttons timestamps on the same timeline. */
-static uint32_t monotonic_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t) (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-}
 
 /* Persist phase markers only when the user has enabled the runtime
  * diagnostic log. Suspend is infrequent, so syncing each marker is a small
@@ -68,28 +61,15 @@ static bool write_sysfs_checked(const char * path, const char * value, int * err
     return ok;
 }
 
-/* CLOCK_MONOTONIC does not advance across Linux suspend-to-RAM.
- * CLOCK_BOOTTIME is used to measure elapsed time across suspend. */
-static clockid_t suspend_duration_clock_id(void) {
-    static clockid_t cached = CLOCK_MONOTONIC;
-    static bool probed = false;
-    if (!probed) {
-        struct timespec ts;
-        cached = (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) ? CLOCK_BOOTTIME : CLOCK_MONOTONIC;
-        probed = true;
-    }
-    return cached;
-}
-
 static uint32_t suspend_duration_ms_now(void) {
     struct timespec ts;
-    clock_gettime(suspend_duration_clock_id(), &ts);
+    clock_gettime(boottime_clock_id(), &ts);
     return (uint32_t) (ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
 uint32_t power_suspend_clock_s(void) {
     struct timespec ts;
-    clock_gettime(suspend_duration_clock_id(), &ts);
+    clock_gettime(boottime_clock_id(), &ts);
     return (uint32_t) ts.tv_sec;
 }
 
@@ -233,6 +213,64 @@ static void queue_radio_recovery(bool wifi_was_on, bool bt_was_on, bool end_only
     }
 }
 
+/* False if the radios could not be stopped; what was on is then brought back. */
+static bool prepare_experimental_radio(bool wifi_was_on, bool bt_was_on) {
+    /* The backend blocks new bringups before stopping both physical radios.
+     * A completed child is insufficient: require its actual exit status. */
+    if (bt_was_on) bt_control_disable(); /* Graceful D-Bus link shutdown. */
+    if (wifi_was_on) wifi_dhcp_stop(); /* the backend kills udhcpc; reap ours first */
+    int prepare_status = experimental_radio_action("suspend-prepare", RADIO_UI_ACTION_TIMEOUT_MS);
+    if (prepare_status != 0) {
+        SUSPEND_LOG("cancelled: experimental radio shutdown failed");
+        if (prepare_status < 0) {
+            SUSPEND_LOG("radio restore deferred: shutdown completion unknown");
+            queue_radio_recovery(wifi_was_on, bt_was_on, false);
+            return false;
+        }
+        if (experimental_radio_action("suspend-end", RADIO_UI_ACTION_TIMEOUT_MS) == 0) {
+            queue_radio_restore(wifi_was_on, bt_was_on);
+        } else {
+            SUSPEND_LOG("radio restore deferred: suspend-end failed");
+            queue_radio_recovery(wifi_was_on, bt_was_on, true);
+        }
+        return false;
+    }
+    return true;
+}
+
+/* The same for the stock radio drivers. */
+static bool stop_radios(bool wifi_was_on, bool bt_was_on) {
+    if (wifi_was_on) {
+        SUSPEND_LOG("wifi_disable begin");
+        wifi_control_disable();
+    }
+    /* Gracefully disconnect active links before raw vendor shutdown. */
+    if (bt_was_on) {
+        SUSPEND_LOG("bluetooth_disable begin");
+        bt_control_disable();
+    }
+#if defined(BOARD_R3PROII)
+    /* The stock script kills the system bus and powers the chip off, and
+     * nothing brings them back if Bluetooth was off. Leave it alone. */
+    if (!bt_was_on) {
+        SUSPEND_LOG("bt_suspend skipped: bluetooth off");
+    } else
+#endif
+    {
+        char * bt_suspend_argv[] = { (char *) "/usr/bin/bt_suspend", NULL };
+        SUSPEND_LOG("bt_suspend begin");
+        subprocess_run(bt_suspend_argv, NULL, 0);
+    }
+    if (aic_radio_active() && !aic_radio_suspend_prepare()) {
+        /* AIC8800D40 must have hci0 and aic8800_fdrv gone before sleeping,
+         * as in the stock player. Stay awake and bring back what was on. */
+        SUSPEND_LOG("cancelled: AIC radio shutdown incomplete");
+        queue_radio_restore(wifi_was_on, bt_was_on);
+        return false;
+    }
+    return true;
+}
+
 power_suspend_result_t power_suspend_now(unsigned wake_after_s) {
     woke_on_external_power = false;
     /* Recheck at the suspend boundary, independently of the UI idle gate.
@@ -248,57 +286,9 @@ power_suspend_result_t power_suspend_now(unsigned wake_after_s) {
     SUSPEND_LOG("begin wifi_was_on=%d bt_was_on=%d", wifi_was_on, bt_was_on);
 
     const bool experimental_radio = access("/sys/devices/platform/bcm_wlbt_power/identity_state", F_OK) == 0;
-    if (experimental_radio) {
-        /* The backend blocks new bringups before stopping both physical radios.
-         * A completed child is insufficient: require its actual exit status. */
-        if (bt_was_on) bt_control_disable(); /* Graceful D-Bus link shutdown. */
-        if (wifi_was_on) wifi_dhcp_stop(); /* the backend kills udhcpc; reap ours first */
-        int prepare_status = experimental_radio_action("suspend-prepare", RADIO_UI_ACTION_TIMEOUT_MS);
-        if (prepare_status != 0) {
-            SUSPEND_LOG("cancelled: experimental radio shutdown failed");
-            if (prepare_status < 0) {
-                SUSPEND_LOG("radio restore deferred: shutdown completion unknown");
-                queue_radio_recovery(wifi_was_on, bt_was_on, false);
-                return POWER_SUSPEND_FAILED;
-            }
-            if (experimental_radio_action("suspend-end", RADIO_UI_ACTION_TIMEOUT_MS) == 0) {
-                queue_radio_restore(wifi_was_on, bt_was_on);
-            } else {
-                SUSPEND_LOG("radio restore deferred: suspend-end failed");
-                queue_radio_recovery(wifi_was_on, bt_was_on, true);
-            }
-            return POWER_SUSPEND_FAILED;
-        }
-    } else {
-        if (wifi_was_on) {
-            SUSPEND_LOG("wifi_disable begin");
-            wifi_control_disable();
-        }
-        /* Gracefully disconnect active links before raw vendor shutdown. */
-        if (bt_was_on) {
-            SUSPEND_LOG("bluetooth_disable begin");
-            bt_control_disable();
-        }
-#if defined(BOARD_R3PROII)
-        /* The stock script kills the system bus and powers the chip off, and
-         * nothing brings them back if Bluetooth was off. Leave it alone. */
-        if (!bt_was_on) {
-            SUSPEND_LOG("bt_suspend skipped: bluetooth off");
-        } else
-#endif
-        {
-            char * bt_suspend_argv[] = { (char *) "/usr/bin/bt_suspend", NULL };
-            SUSPEND_LOG("bt_suspend begin");
-            subprocess_run(bt_suspend_argv, NULL, 0);
-        }
-        if (aic_radio_active() && !aic_radio_suspend_prepare()) {
-            /* AIC8800D40 must have hci0 and aic8800_fdrv gone before sleeping,
-             * as in the stock player. Stay awake and bring back what was on. */
-            SUSPEND_LOG("cancelled: AIC radio shutdown incomplete");
-            queue_radio_restore(wifi_was_on, bt_was_on);
-            return POWER_SUSPEND_FAILED;
-        }
-    }
+    if (!(experimental_radio ? prepare_experimental_radio(wifi_was_on, bt_was_on)
+                             : stop_radios(wifi_was_on, bt_was_on)))
+        return POWER_SUSPEND_FAILED;
 
     SUSPEND_LOG("framebuffer_blank begin");
     write_sysfs("/sys/class/graphics/fb0/blank", "4"); /* FB_BLANK_POWERDOWN */
@@ -307,7 +297,7 @@ power_suspend_result_t power_suspend_now(unsigned wake_after_s) {
     /* USB can be inserted while radio shutdown is in progress. In that
      * case unwind the preparation below without writing the sleep request. */
     if (battery_get_external_power_state() == BATTERY_EXTERNAL_POWER_DISCONNECTED) {
-        SUSPEND_LOG("mem_write begin monotonic_ms=%u", monotonic_ms());
+        SUSPEND_LOG("mem_write begin monotonic_ms=%u", (unsigned) monotonic_ms());
         uint32_t sleep_start_ms = diagnostics_enabled ? suspend_duration_ms_now() : 0;
         int suspend_write_errno = 0;
         bool alarm_armed = false;

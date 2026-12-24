@@ -379,6 +379,77 @@ static int l_plugin_set_launcher_layout(lua_State * L) {
     return 0;
 }
 
+static void resolve_layout_xml(lua_State * L, const char * xml, char full_real[PATH_MAX]) {
+    char plugin_dir[PATH_MAX], plugin_dir_real[PATH_MAX], full[PATH_MAX];
+    snprintf(plugin_dir, sizeof(plugin_dir), "%s/.plugins", MUSIC_ROOT_DIR);
+    /* Relative to the plugins folder (<SD card>/.plugins, where plugin
+     * .lua files live), and never outside it: no absolute paths, no ".." segment, and the
+     * resolved file (symlinks included) must stay under that folder. */
+    bool has_dotdot = false;
+    for (const char * p = xml; *p; p++) {
+        if (p[0] == '.' && p[1] == '.' && (p == xml || p[-1] == '/') && (p[2] == '/' || p[2] == '\0'))
+            has_dotdot = true;
+    }
+    if (!xml[0] || xml[0] == '/' || strchr(xml, '\\') || has_dotdot ||
+        snprintf(full, sizeof(full), "%s/%s", plugin_dir, xml) >= (int) sizeof(full))
+        luaL_error(L, "plugin.set_player_layout: xml must be a relative path inside the plugins folder");
+    if (!realpath(plugin_dir, plugin_dir_real) || !realpath(full, full_real))
+        luaL_error(L, "plugin.set_player_layout: xml file '%s' not found", xml);
+    size_t dir_len = strlen(plugin_dir_real);
+    if (strncmp(full_real, plugin_dir_real, dir_len) != 0 || full_real[dir_len] != '/')
+        luaL_error(L, "plugin.set_player_layout: xml must stay inside the plugins folder");
+}
+
+/* Registers the layout file named by the "xml" field, at the top of the stack. */
+static bool register_layout_xml(lua_State * L) {
+    const char * xml = luaL_checkstring(L, -1);
+    lua_getfield(L, 1, "id");
+    const char * id_arg = lua_isnil(L, -1) ? NULL : luaL_checkstring(L, -1);
+    lua_getfield(L, 1, "name");
+    const char * name_arg = lua_isnil(L, -1) ? NULL : luaL_checkstring(L, -1);
+
+    char full_real[PATH_MAX];
+    resolve_layout_xml(L, xml, full_real);
+
+    /* Default id/name come from the file name: "a/Clean Look.xml" is id "plugin.Clean_Look". */
+    const char * base = strrchr(xml, '/');
+    base = base ? base + 1 : xml;
+    char stem[PLAYER_LAYOUT_ID_MAX];
+    snprintf(stem, sizeof(stem), "%s", base);
+    char * dot = strrchr(stem, '.');
+    if (dot) *dot = '\0';
+    char id_buf[PLAYER_LAYOUT_ID_MAX];
+    if (id_arg) {
+        snprintf(id_buf, sizeof(id_buf), "%s", id_arg);
+    } else {
+        char clean[PLAYER_LAYOUT_ID_MAX - 8];
+        size_t n = 0;
+        for (const char * p = stem; *p && n + 1 < sizeof(clean); p++)
+            clean[n++] = (isalnum((unsigned char) *p) || *p == '_' || *p == '-' || *p == '.') ? *p : '_';
+        clean[n] = '\0';
+        snprintf(id_buf, sizeof(id_buf), "plugin.%s", clean);
+    }
+    if (!player_layouts_id_is_valid(id_buf))
+        luaL_error(L, "plugin.set_player_layout: id must be 1-63 letters, digits, '_', '-' or '.', and not 'default'");
+    bool changed = false;
+    /* While the plugin loads the layout is only offered in Settings: the
+     * user's pick (the saved id) wins, and the plugin registers it again
+     * on every load. A callback selects it for the session right away. */
+    (void) plugin_set_player_layout_xml(L, id_buf, name_arg ? name_arg : stem, full_real,
+                                        loading_plugin_slot >= 0, &changed);
+    lua_pop(L, 2);
+    return changed;
+}
+
+static void get_opt_int32_field(lua_State * L, const char * field, bool * has, int32_t * out) {
+    lua_getfield(L, 1, field);
+    if (!lua_isnil(L, -1)) {
+        *has = true;
+        *out = check_int32_field(L, luaL_checkinteger(L, -1), "plugin.set_player_layout", field);
+    }
+    lua_pop(L, 1);
+}
+
 static int l_plugin_set_player_layout(lua_State * L) {
     luaL_checktype(L, 1, LUA_TTABLE);
 
@@ -394,21 +465,8 @@ static int l_plugin_set_player_layout(lua_State * L) {
 
     get_opt_color_field(L, 1, "bg_color", &config.has_bg_color, &config.bg_color);
 
-    lua_getfield(L, 1, "blur_radius");
-    if (!lua_isnil(L, -1)) {
-        lua_Integer val = luaL_checkinteger(L, -1);
-        config.has_blur_radius = true;
-        config.blur_radius = check_int32_field(L, val, "plugin.set_player_layout", "blur_radius");
-    }
-    lua_pop(L, 1);
-
-    lua_getfield(L, 1, "blur_passes");
-    if (!lua_isnil(L, -1)) {
-        lua_Integer val = luaL_checkinteger(L, -1);
-        config.has_blur_passes = true;
-        config.blur_passes = check_int32_field(L, val, "plugin.set_player_layout", "blur_passes");
-    }
-    lua_pop(L, 1);
+    get_opt_int32_field(L, "blur_radius", &config.has_blur_radius, &config.blur_radius);
+    get_opt_int32_field(L, "blur_passes", &config.has_blur_passes, &config.blur_passes);
 
     lua_getfield(L, 1, "darken_num");
     bool has_num = !lua_isnil(L, -1);
@@ -432,57 +490,7 @@ static int l_plugin_set_player_layout(lua_State * L) {
     bool layout_changed = false;
     lua_getfield(L, 1, "xml");
     if (!lua_isnil(L, -1)) {
-        const char * xml = luaL_checkstring(L, -1);
-        lua_getfield(L, 1, "id");
-        const char * id_arg = lua_isnil(L, -1) ? NULL : luaL_checkstring(L, -1);
-        lua_getfield(L, 1, "name");
-        const char * name_arg = lua_isnil(L, -1) ? NULL : luaL_checkstring(L, -1);
-
-        char plugin_dir[PATH_MAX], plugin_dir_real[PATH_MAX], full[PATH_MAX], full_real[PATH_MAX];
-        snprintf(plugin_dir, sizeof(plugin_dir), "%s/.plugins", MUSIC_ROOT_DIR);
-        /* Relative to the plugins folder (<SD card>/.plugins, where plugin
-         * .lua files live), and never outside it: no absolute paths, no ".." segment, and the
-         * resolved file (symlinks included) must stay under that folder. */
-        bool has_dotdot = false;
-        for (const char * p = xml; *p; p++) {
-            if (p[0] == '.' && p[1] == '.' && (p == xml || p[-1] == '/') && (p[2] == '/' || p[2] == '\0'))
-                has_dotdot = true;
-        }
-        if (!xml[0] || xml[0] == '/' || strchr(xml, '\\') || has_dotdot ||
-            snprintf(full, sizeof(full), "%s/%s", plugin_dir, xml) >= (int) sizeof(full))
-            return luaL_error(L, "plugin.set_player_layout: xml must be a relative path inside the plugins folder");
-        if (!realpath(plugin_dir, plugin_dir_real) || !realpath(full, full_real))
-            return luaL_error(L, "plugin.set_player_layout: xml file '%s' not found", xml);
-        size_t dir_len = strlen(plugin_dir_real);
-        if (strncmp(full_real, plugin_dir_real, dir_len) != 0 || full_real[dir_len] != '/')
-            return luaL_error(L, "plugin.set_player_layout: xml must stay inside the plugins folder");
-
-        /* Default id/name come from the file name: "a/Clean Look.xml" is id "plugin.Clean_Look". */
-        const char * base = strrchr(xml, '/');
-        base = base ? base + 1 : xml;
-        char stem[PLAYER_LAYOUT_ID_MAX];
-        snprintf(stem, sizeof(stem), "%s", base);
-        char * dot = strrchr(stem, '.');
-        if (dot) *dot = '\0';
-        char id_buf[PLAYER_LAYOUT_ID_MAX];
-        if (id_arg) {
-            snprintf(id_buf, sizeof(id_buf), "%s", id_arg);
-        } else {
-            char clean[PLAYER_LAYOUT_ID_MAX - 8];
-            size_t n = 0;
-            for (const char * p = stem; *p && n + 1 < sizeof(clean); p++)
-                clean[n++] = (isalnum((unsigned char) *p) || *p == '_' || *p == '-' || *p == '.') ? *p : '_';
-            clean[n] = '\0';
-            snprintf(id_buf, sizeof(id_buf), "plugin.%s", clean);
-        }
-        if (!player_layouts_id_is_valid(id_buf))
-            return luaL_error(L, "plugin.set_player_layout: id must be 1-63 letters, digits, '_', '-' or '.', and not 'default'");
-        /* While the plugin loads the layout is only offered in Settings: the
-         * user's pick (the saved id) wins, and the plugin registers it again
-         * on every load. A callback selects it for the session right away. */
-        (void) plugin_set_player_layout_xml(L, id_buf, name_arg ? name_arg : stem, full_real,
-                                            loading_plugin_slot >= 0, &layout_changed);
-        lua_pop(L, 2);
+        layout_changed = register_layout_xml(L);
     }
     lua_pop(L, 1);
 

@@ -34,7 +34,6 @@ uint64_t duration_cache_key(const char * path, int64_t mtime, int64_t size);
 
 /* Never blocks: false while the file is still loading (and starts the load). */
 bool duration_cache_get_key(uint64_t key, duration_info_t * out);
-bool duration_cache_get(const char * path, int64_t mtime, int64_t size, duration_info_t * out);
 /* Worker threads only: waits for the load to finish first. False when the cache
  * cannot load (no card mounted): the table then stays unloaded, never an empty one. */
 bool duration_cache_get_blocking(uint64_t key, duration_info_t * out);
@@ -52,14 +51,9 @@ void duration_cache_put_failed(uint32_t epoch, const char * path, int64_t mtime,
 /* A FAILED record of another probe revision is a miss, so the file is probed again. */
 bool duration_info_is_failed(const duration_info_t * info);
 
-size_t duration_cache_count(void);
-/* Writes now if anything changed (blocking up to a minute; tests). */
-bool duration_cache_flush(void);
-/* The same, but gives up after `timeout_ms` and returns false: the final
+/* Writes now if anything changed. Gives up after `timeout_ms` and returns false: the final
  * shutdown path, which must not wait on a stuck card. */
 bool duration_cache_flush_bounded(uint32_t timeout_ms);
-/* Worker threads and tests: waits until every queued put is in the sorted table. */
-void duration_cache_wait_merged(void);
 /* Worker threads only: keeps just the entries whose key is in `valid` (sorted
  * ascending, `count` long). `epoch` is the one taken before `valid` was built;
  * a card change since then makes this do nothing. Returns how many were dropped. */
@@ -76,14 +70,5 @@ void duration_cache_new_storage_epoch(void);
  * the card is taken to be there. While it is not, nothing is loaded and nothing
  * is written (the cache stays unloaded rather than empty). */
 void duration_cache_set_mount_check(bool (*is_mounted)(void));
-/* True when this epoch's file could not be read: records live in RAM only and
- * the file is never overwritten. */
-bool duration_cache_read_only(void);
-
-/* Tests: use another file, forget everything held in RAM (the file stays), and
- * shorten the write debounce / maximum dirty age (milliseconds). */
-void duration_cache_set_path(const char * path);
-void duration_cache_reset(void);
-void duration_cache_set_timing(uint32_t debounce_ms, uint32_t max_age_ms);
 
 #endif

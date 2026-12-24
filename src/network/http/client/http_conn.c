@@ -25,14 +25,6 @@
 #include <netdb.h>
 #include <unistd.h>
 
-static bool cancel_requested_conn(struct http_cancel_token * cancel) {
-    if (!cancel) return false;
-    pthread_mutex_lock(&cancel->mutex);
-    bool requested = cancel->cancel_requested;
-    pthread_mutex_unlock(&cancel->mutex);
-    return requested;
-}
-
 /* Registers fd into cancel (compare-and-set: only succeeds if the token
  * hasn't already been cancelled). Returns false if cancellation raced us
  * -- caller should abandon fd immediately in that case. */
@@ -187,14 +179,14 @@ static bool conn_apply_deadline(http_conn_t *conn);
  * Registers socket into cancel token to allow cancellation during connect. */
 static http_conn_error_t net_connect_timeout(mbedtls_net_context * ctx, const char * host, const char * port,
                                               uint32_t connect_timeout_ms, struct http_cancel_token * cancel, uint64_t deadline) {
-    if (cancel_requested_conn(cancel)) return HTTP_CONN_ERR_CANCELLED;
+    if (http_cancel_token_is_cancelled(cancel)) return HTTP_CONN_ERR_CANCELLED;
 
     struct addrinfo * addr_list, * cur;
     int dns_rc = dns_resolve_bounded(host, port, conn_remaining_ms(connect_timeout_ms, deadline), &addr_list, deadline != 0);
     if (dns_rc == DNS_RESOLVE_TIMED_OUT) return HTTP_CONN_ERR_DNS_TIMEOUT;
     if (dns_rc != 0) return HTTP_CONN_ERR_DNS;
 
-    if (cancel_requested_conn(cancel)) { freeaddrinfo(addr_list); return HTTP_CONN_ERR_CANCELLED; }
+    if (http_cancel_token_is_cancelled(cancel)) { freeaddrinfo(addr_list); return HTTP_CONN_ERR_CANCELLED; }
 
     http_conn_error_t result = HTTP_CONN_ERR_CONNECT;
     for (cur = addr_list; cur != NULL; cur = cur->ai_next) {
@@ -225,7 +217,7 @@ static http_conn_error_t net_connect_timeout(mbedtls_net_context * ctx, const ch
                 continue;
             }
             if (pr < 0) {
-                bool cancelled = cancel_requested_conn(cancel);
+                bool cancelled = http_cancel_token_is_cancelled(cancel);
                 cancel_unregister_and_close(cancel, fd);
                 result = cancelled ? HTTP_CONN_ERR_CANCELLED : HTTP_CONN_ERR_CONNECT;
                 continue;
@@ -235,7 +227,7 @@ static http_conn_error_t net_connect_timeout(mbedtls_net_context * ctx, const ch
             connected = getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) == 0 && so_error == 0;
         }
         if (!connected) {
-            bool cancelled = cancel_requested_conn(cancel);
+            bool cancelled = http_cancel_token_is_cancelled(cancel);
             cancel_unregister_and_close(cancel, fd);
             result = cancelled ? HTTP_CONN_ERR_CANCELLED : HTTP_CONN_ERR_CONNECT;
             continue;
@@ -302,7 +294,7 @@ static bool conn_tls_handshake(http_conn_t *conn, bool verify_tls, http_conn_err
             return false;
         }
         if (!would_block) {
-            *error = cancel_requested_conn(conn->cancel_token) ? HTTP_CONN_ERR_CANCELLED : HTTP_CONN_ERR_TLS_HANDSHAKE;
+            *error = http_cancel_token_is_cancelled(conn->cancel_token) ? HTTP_CONN_ERR_CANCELLED : HTTP_CONN_ERR_TLS_HANDSHAKE;
             return false;
         }
     }
@@ -352,10 +344,6 @@ bool http_conn_open_ex(http_conn_t *conn, const char *host, const char *port, bo
     return http_conn_open_deadline_ex(conn, host, port, https, verify_tls, connect_ms, read_ms, cancel, error, 0);
 }
 
-bool http_conn_open(http_conn_t * conn, const char * host, const char * port, bool https, bool verify_tls) {
-    return http_conn_open_ex(conn, host, port, https, verify_tls, 0, 0, NULL, NULL);
-}
-
 /* Re-clamp before every socket operation, including buffered reader refills. */
 void http_conn_end_deadline(http_conn_t *conn, uint32_t body_timeout_ms) {
     conn->deadline_ms = 0;
@@ -388,7 +376,10 @@ int http_conn_write(http_conn_t * conn, const uint8_t * data, size_t len) {
     return mbedtls_net_send(&conn->net, data, len);
 }
 
-int http_conn_read(http_conn_t * conn, uint8_t * buf, size_t len) {
+/* Returns bytes read (>0), 0 on clean EOF, <0 on error -- same shape as
+ * mbedtls_net_recv/ssl_read themselves, so callers can treat both
+ * transports identically. */
+static int http_conn_read(http_conn_t * conn, uint8_t * buf, size_t len) {
     if (!conn_apply_deadline(conn)) return -1;
     errno = 0;
     int n = conn->is_https ? mbedtls_ssl_read(&conn->ssl, buf, len) : mbedtls_net_recv(&conn->net, buf, len);

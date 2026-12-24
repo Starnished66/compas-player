@@ -1,4 +1,5 @@
 #include "sd_fsck_run.h"
+#include "../system/logging/boot_checkpoint.h"
 
 #include "sd_fsck.h"
 
@@ -10,7 +11,6 @@
 
 #include "../process/subprocess.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -39,8 +39,6 @@ enum {
 /* ntfsfix works on a few MFT records; there is no cluster-sized table. */
 #define SD_FSCK_NTFS_ESTIMATE (4u * 1024u * 1024u)
 #define SD_FSCK_OUTPUT_TAIL 4096
-
-extern void boot_checkpoint(const char * step);
 
 static atomic_int repair_phase;
 static atomic_int repair_note;
@@ -168,19 +166,6 @@ static void clear_marker(void) {
     marker_state = 0;
 }
 
-static void close_inherited_fds(void) {
-    DIR * dir = opendir("/proc/self/fd");
-    if (!dir) return;
-    int dir_fd = dirfd(dir);
-    struct dirent * entry;
-    while ((entry = readdir(dir)) != NULL) {
-        if (entry->d_name[0] < '0' || entry->d_name[0] > '9') continue;
-        int fd = atoi(entry->d_name);
-        if (fd > STDERR_FILENO && fd != dir_fd) close(fd);
-    }
-    closedir(dir);
-}
-
 static long log_size(void) {
     struct stat st;
     if (stat(SD_FSCK_LOG_PATH, &st) != 0) return 0;
@@ -222,7 +207,7 @@ static int run_fsck(char * const argv[], uint64_t memory_limit) {
             dup2(devnull, STDIN_FILENO);
             close(devnull);
         }
-        close_inherited_fds();
+        subprocess_close_inherited_fds();
         if (memory_limit > 0) {
             struct rlimit limit;
             limit.rlim_cur = (rlim_t) memory_limit;
@@ -350,17 +335,28 @@ static sd_repair_note_t unavailable_note(bool manual) {
     return manual ? SD_REPAIR_NOTE_NEEDS_COMPUTER : SD_REPAIR_NOTE_READONLY_NEEDS_COMPUTER;
 }
 
+/* Says why this card is not checked and does not try it again on its own. */
+static void refuse_check(const char * key, bool manual, const char * log_line, const char * checkpoint) {
+    remember_attempt(key);
+    post_note(unavailable_note(manual));
+    log_repair_line(log_line);
+    boot_checkpoint(checkpoint);
+}
+
+static bool find_mounted_card(sd_mount_info_t * info) {
+    char * mounts = malloc(16384);
+    if (!mounts) return false;
+    bool parsed = read_mounts(mounts, 16384) && sd_fsck_parse_mounts(mounts, info);
+    free(mounts);
+    return parsed && info->found;
+}
+
 static sd_repair_kick_result_t repair_kick(void (* release_handles)(void), bool manual) {
     sd_repair_kick_result_t result = { false };
     if (sd_repair_in_progress()) return result;
 
-    char * mounts = malloc(16384);
-    if (!mounts) return result;
-    bool loaded = read_mounts(mounts, 16384);
     sd_mount_info_t info;
-    bool parsed = loaded && sd_fsck_parse_mounts(mounts, &info);
-    free(mounts);
-    if (!parsed || !info.found) return result;
+    if (!find_mounted_card(&info)) return result;
     if (!sd_fsck_device_allowed(info.device)) return result;
 
     char cid[64];
@@ -388,13 +384,10 @@ static sd_repair_kick_result_t repair_kick(void (* release_handles)(void), bool 
         /* The last check of this card never finished: the player exited
          * while the card was detached, and hiby_player.sh rebooted. Running
          * it again would repeat that on every boot. */
-        remember_attempt(key);
-        post_note(unavailable_note(manual));
         char line[320];
         snprintf(line, sizeof(line), "not checking %s (%s): the previous check of this card did not finish",
                  info.device, info.fstype);
-        log_repair_line(line);
-        boot_checkpoint("sd repair skipped, previous check did not finish");
+        refuse_check(key, manual, line, "sd repair skipped, previous check did not finish");
         return result;
     }
 
@@ -403,12 +396,9 @@ static sd_repair_kick_result_t repair_kick(void (* release_handles)(void), bool 
      * above still blocks any check whose previous run did not finish. */
     const char * tool = sd_fsck_select_tool(info.kind, tool_exists, NULL);
     if (!tool || !sd_fsck_plan(info.kind, tool, info.device, &repair_plan)) {
-        remember_attempt(key);
-        post_note(unavailable_note(manual));
         char line[320];
         snprintf(line, sizeof(line), "not checking %s (%s): no checker for this filesystem", info.device, info.fstype);
-        log_repair_line(line);
-        boot_checkpoint("sd repair skipped, no checker for this filesystem");
+        refuse_check(key, manual, line, "sd repair skipped, no checker for this filesystem");
         return result;
     }
 
@@ -418,14 +408,11 @@ static sd_repair_kick_result_t repair_kick(void (* release_handles)(void), bool 
     uint64_t available = read_mem_available();
     uint64_t budget = available > SD_FSCK_MEMORY_RESERVE ? available - SD_FSCK_MEMORY_RESERVE : 0;
     if (needed == 0 || needed > budget) {
-        remember_attempt(key);
-        post_note(unavailable_note(manual));
         char line[336];
         snprintf(line, sizeof(line), "not checking %s (%s, %s): needs %llu KiB, %llu KiB available", info.device,
                  info.fstype, info.readonly ? "read-only" : "read-write", (unsigned long long) (needed / 1024),
                  (unsigned long long) (available / 1024));
-        log_repair_line(line);
-        boot_checkpoint("sd repair skipped, not enough memory");
+        refuse_check(key, manual, line, "sd repair skipped, not enough memory");
         return result;
     }
     snprintf(repair_mount_point, sizeof(repair_mount_point), "%s", info.mount_point);
@@ -433,10 +420,8 @@ static sd_repair_kick_result_t repair_kick(void (* release_handles)(void), bool 
     /* From here the player closes files and detaches the card; if it exits
      * before sd_repair_complete(), the next boot finds this marker. */
     if (!write_marker(key)) {
-        remember_attempt(key);
-        post_note(unavailable_note(manual));
-        log_repair_line("not checking card: could not persist interrupted-check marker");
-        boot_checkpoint("sd repair skipped, loop guard unavailable");
+        refuse_check(key, manual, "not checking card: could not persist interrupted-check marker",
+                     "sd repair skipped, loop guard unavailable");
         return result;
     }
     /* Closed before the unmount starts, since an open file keeps the card busy. */

@@ -1,11 +1,10 @@
 #ifndef LIBRARY_WALK_H
 #define LIBRARY_WALK_H
 
+#include "../../browser/paths/library_paths.h"
+
 #include <stdatomic.h>
 #include <stdbool.h>
-
-/* Top-level folder holding audiobooks; the music scan skips it. */
-#define AUDIOBOOKS_LIBRARY_DIR_NAME "Audiobooks"
 
 /* Library discovery shared by the player's database scanner and compas-sdtool.
  * Kept free of UI dependencies so the same walk runs on a computer. */

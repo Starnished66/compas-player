@@ -22,9 +22,6 @@ bool mp4_demux_peek_codec(const char * path, char out_fourcc[5]);
 /* True when the file has a top-level moof box (fragmented MP4), which the
  * sample-table demuxer does not read. False for any other layout or read error. */
 bool mp4_demux_path_is_fragmented(const char * path);
-/* Like mp4_demux_peek_codec(), but reads from an already-open seekable FILE
- * and restores its original position without taking ownership. */
-bool mp4_demux_peek_codec_stream(FILE * stream, char out_fourcc[5]);
 
 /* A file range copied by mp4_cache_moov(); copies are concatenated in the
  * returned buffer in this (file) order. */
@@ -70,8 +67,6 @@ void mp4_demux_set_pcm_sample_rate(mp4_demux_t * d, uint32_t sample_rate);
 bool mp4_demux_get_gapless_trim(const mp4_demux_t * d, uint64_t * priming_frames, uint64_t * playable_frames);
 bool mp4_demux_map_pcm_frame(const mp4_demux_t * d, uint64_t pcm_frame,
                              uint32_t * sample_index, uint64_t * discard_frames);
-bool mp4_demux_get_sample_pcm_duration(const mp4_demux_t * d, uint32_t sample_index,
-                                       uint64_t * duration_frames);
 
 /* Reads sample_index's compressed bytes into buf (caller-provided,
  * buf_size bytes). Returns false if the index is out of range or the

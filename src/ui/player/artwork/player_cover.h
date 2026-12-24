@@ -11,7 +11,6 @@
 #include "../lyrics/player_inline_lyrics.h"
 
 const uint8_t * player_cover_bytes(void);
-int player_cover_edge(void);
 uint64_t player_cover_generation(void);
 const cover_file_id_t * player_cover_file(void);
 void player_cover_request_reflection_refresh(void);

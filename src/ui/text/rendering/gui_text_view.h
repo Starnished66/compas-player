@@ -43,7 +43,7 @@ typedef struct {
 typedef void (*gui_text_view_turn_fn)(int page, int pages, size_t byte_offset, void * user);
 typedef void (*gui_text_view_close_fn)(int page, size_t byte_offset, void * user);
 
-bool gui_text_view_init(void);
+void gui_text_view_init(void);
 void gui_text_view_teardown(void);
 lv_obj_t * gui_text_view_get_screen(void);
 /* Navigation dropped this screen. A covered view has already been unloaded,

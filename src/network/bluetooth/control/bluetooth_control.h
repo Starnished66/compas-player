@@ -4,6 +4,20 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+
+/* A complete "XX:XX:XX:XX:XX:XX" address. */
+static inline bool bt_control_mac_valid(const char * mac) {
+    if (!mac || strlen(mac) != 17) return false;
+    for (int i = 0; i < 17; i++) {
+        if (i % 3 == 2) {
+            if (mac[i] != ':') return false;
+        } else if (!((mac[i] >= '0' && mac[i] <= '9') ||
+                     (mac[i] >= 'A' && mac[i] <= 'F') ||
+                     (mac[i] >= 'a' && mac[i] <= 'f'))) return false;
+    }
+    return true;
+}
 
 typedef bool (*bt_control_cancel_callback_t)(void * ctx);
 

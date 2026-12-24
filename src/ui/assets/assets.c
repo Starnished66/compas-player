@@ -20,13 +20,6 @@
   #define THEME_OVERRIDE_ROOT "/usr/data/theme_overrides/"
 #endif
 
-void assets_init(void) {
-    lv_lodepng_init();
-    lv_fs_posix_init();
-    lv_tjpgd_init();
-    lv_fs_memfs_init();
-}
-
 typedef struct asset_path_entry {
     struct asset_path_entry * next;
     char value[];
@@ -271,34 +264,6 @@ const char * asset_override_root(void) {
 #else
     return THEME_OVERRIDE_ROOT;
 #endif
-}
-
-const lv_image_dsc_t * asset_png_memory(const char * relative_path) {
-    const char * resolved = asset_path(relative_path);
-    const char * path = resolved;
-    if (path[0] && path[1] == ':') path += 2; /* strip LVGL's POSIX drive prefix */
-
-    struct stat st;
-    if (stat(path, &st) != 0 || st.st_size <= 0 || st.st_size > 1024 * 1024) return NULL;
-    FILE * f = fopen(path, "rb");
-    if (!f) return NULL;
-    uint8_t * data = malloc((size_t) st.st_size);
-    bool ok = data && fread(data, 1, (size_t) st.st_size, f) == (size_t) st.st_size;
-    fclose(f);
-    if (!ok) { free(data); return NULL; }
-
-    lv_image_dsc_t * dsc = calloc(1, sizeof(*dsc));
-    if (!dsc) { free(data); return NULL; }
-    dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
-    dsc->data = data;
-    dsc->data_size = (uint32_t) st.st_size;
-    return dsc;
-}
-
-void asset_png_memory_free(const lv_image_dsc_t * image) {
-    if (!image) return;
-    free((void *) image->data);
-    free((void *) image);
 }
 
 bool asset_decoded_image_open(asset_decoded_image_t * image, const char * relative_path) {

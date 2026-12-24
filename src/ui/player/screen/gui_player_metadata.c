@@ -34,6 +34,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+int now_playing_stars;
+
 static char now_playing_genre[128];
 static int now_playing_track_number;
 static uint64_t metadata_ui_token, metadata_next_token, metadata_next_queue_revision;
@@ -151,7 +153,7 @@ void gui_player_refresh_rating(void) {
     track_metadata_submit(TRACK_METADATA_RATING, &request);
 }
 
-int gui_player_rating_path(const char * path) {
+static int gui_player_rating_path(const char * path) {
     const char * current = gui_player_has_active_track() ? gui_player_get_current_track_path() : NULL;
     if (current && path && strcmp(current, path) == 0) return now_playing_stars;
     return rating_writer_stars(path);

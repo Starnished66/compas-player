@@ -284,14 +284,6 @@ bool bt_ssc_memory_worked(const char * mac) {
     return worked;
 }
 
-bool bt_ssc_memory_get(const char * mac, bt_ssc_memory_t * out) {
-    pthread_mutex_lock(&memory_mutex);
-    bt_ssc_memory_t * m = memory_find(mac, false);
-    if (m) *out = *m;
-    pthread_mutex_unlock(&memory_mutex);
-    return m != NULL;
-}
-
 bool bt_ssc_memory_connection_begin(const char * mac) {
     pthread_mutex_lock(&memory_mutex);
     bt_ssc_memory_t * m = memory_find(mac, false);
@@ -344,9 +336,3 @@ void bt_ssc_memory_note_session_ok(const char * mac) {
     pthread_mutex_unlock(&memory_mutex);
 }
 
-void bt_ssc_memory_reset(void) {
-    pthread_mutex_lock(&memory_mutex);
-    memory_count = 0;
-    memory_dirty = false;
-    pthread_mutex_unlock(&memory_mutex);
-}

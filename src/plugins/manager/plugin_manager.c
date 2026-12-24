@@ -202,7 +202,8 @@ bool failed_load_owner_matches(lua_State * owner, lua_State * L) {
     return owner && owner == L;
 }
 
-static void discard_failed_plugin_resources(lua_State * L, bool aborted) {
+/* Gives back what the plugin had taken over: buttons, audio effects, parts of the UI. */
+static void release_failed_plugin_controls(lua_State * L, bool aborted) {
     plugin_settings_handles_clear_owner(L);
     if (failed_load_owner_matches(button_lock_owner, L)) {
         button_lock_owner = NULL;
@@ -245,6 +246,9 @@ static void discard_failed_plugin_resources(lua_State * L, bool aborted) {
     refresh_plugin_ui_customization();
     if (failed_load_owner_matches(plugin_progress_owner, L))
         plugin_progress_reset();
+}
+
+static void discard_failed_plugin_list_items(lua_State * L, bool aborted) {
     bool removed_list_item = false;
     for (int target = 0; target < PLUGIN_LIST_TARGET_COUNT; target++) {
         int out = 0;
@@ -262,25 +266,25 @@ static void discard_failed_plugin_resources(lua_State * L, bool aborted) {
         plugin_list_item_counts[target] = out;
     }
     if (removed_list_item) advance_list_registry_generation();
+}
 
-#define COMPACT_FAILED_LOAD_TILES(array, count) do { \
-    int out = 0; \
-    for (int i = 0; i < (count); i++) { \
-        plugin_tile_t item = (array)[i]; \
-        if (failed_load_owner_matches(item.L, L)) { \
-            if (!aborted) luaL_unref(L, LUA_REGISTRYINDEX, item.open_ref); \
-            continue; \
-        } \
-        (array)[out++] = item; \
-    } \
-    memset(&(array)[out], 0, (size_t)((count) - out) * sizeof((array)[0])); \
-    (count) = out; \
-} while (0)
-    COMPACT_FAILED_LOAD_TILES(plugin_stream_tiles, plugin_stream_tile_count);
-    COMPACT_FAILED_LOAD_TILES(plugin_home_tiles, plugin_home_tile_count);
-#undef COMPACT_FAILED_LOAD_TILES
+/* Returns how many tiles are left. */
+static int discard_failed_plugin_tiles(plugin_tile_t * tiles, int count, lua_State * L, bool aborted) {
+    int out = 0;
+    for (int i = 0; i < count; i++) {
+        plugin_tile_t item = tiles[i];
+        if (failed_load_owner_matches(item.L, L)) {
+            if (!aborted) luaL_unref(L, LUA_REGISTRYINDEX, item.open_ref);
+            continue;
+        }
+        tiles[out++] = item;
+    }
+    memset(&tiles[out], 0, (size_t) (count - out) * sizeof(tiles[0]));
+    return out;
+}
 
-    int toggle_out = 0;
+static void discard_failed_plugin_quick_toggles(lua_State * L, bool aborted) {
+    int out = 0;
     for (int i = 0; i < plugin_quick_toggle_count; i++) {
         plugin_quick_toggle_t item = plugin_quick_toggles[i];
         if (failed_load_owner_matches(item.L, L)) {
@@ -290,15 +294,14 @@ static void discard_failed_plugin_resources(lua_State * L, bool aborted) {
             }
             continue;
         }
-        plugin_quick_toggles[toggle_out++] = item;
+        plugin_quick_toggles[out++] = item;
     }
-    memset(&plugin_quick_toggles[toggle_out], 0,
-           (size_t)(plugin_quick_toggle_count - toggle_out) * sizeof(plugin_quick_toggles[0]));
-    plugin_quick_toggle_count = toggle_out;
+    memset(&plugin_quick_toggles[out], 0,
+           (size_t)(plugin_quick_toggle_count - out) * sizeof(plugin_quick_toggles[0]));
+    plugin_quick_toggle_count = out;
+}
 
-    discard_failed_plugin_events(L, aborted);
-    discard_failed_plugin_intervals(L, aborted);
-
+static void discard_failed_plugin_screens(lua_State * L, bool aborted) {
     for (int i = 0; i < PLUGIN_LIST_SCREEN_POOL_SIZE; i++) {
         plugin_list_callback_t * cb = &plugin_list_callbacks[i];
         if (!failed_load_owner_matches(cb->L, L)) continue;
@@ -320,7 +323,17 @@ static void discard_failed_plugin_resources(lua_State * L, bool aborted) {
                !plugin_settings_list_rows[slot][plugin_settings_list_row_counts[slot] - 1].L)
             plugin_settings_list_row_counts[slot]--;
     }
+}
 
+static void discard_failed_plugin_resources(lua_State * L, bool aborted) {
+    release_failed_plugin_controls(L, aborted);
+    discard_failed_plugin_list_items(L, aborted);
+    plugin_stream_tile_count = discard_failed_plugin_tiles(plugin_stream_tiles, plugin_stream_tile_count, L, aborted);
+    plugin_home_tile_count = discard_failed_plugin_tiles(plugin_home_tiles, plugin_home_tile_count, L, aborted);
+    discard_failed_plugin_quick_toggles(L, aborted);
+    discard_failed_plugin_events(L, aborted);
+    discard_failed_plugin_intervals(L, aborted);
+    discard_failed_plugin_screens(L, aborted);
     if (failed_load_owner_matches(pending_text_input_L, L)) {
         if (!aborted) luaL_unref(L, LUA_REGISTRYINDEX, pending_text_input_ref);
         pending_text_input_L = NULL;
@@ -545,6 +558,103 @@ static void deinit_diag(const char * step) {
     close(fd);
 }
 
+/* Gives back everything a plugin can take over: buttons, audio effects, parts of the UI. */
+static void release_plugin_controls(void) {
+    plugin_unref(plugin_order_editor_callback.L, plugin_order_editor_callback.callback_ref);
+    plugin_order_editor_callback.L = NULL;
+    plugin_order_editor_callback.callback_ref = LUA_NOREF;
+    mseb_owner = NULL;
+    soundstage_owner = NULL;
+    eq_lock_owner = NULL;
+    native_audio_restore();
+    gui_equalizer_set_plugin_lock(false, NULL);
+    button_lock_owner = NULL;
+    hw_buttons_set_button_lock_enabled(false);
+    wake_any_key_owner = NULL;
+    hw_buttons_set_wake_screen_any_key(false);
+    rating_hidden_owner = NULL;
+    gui_player_set_rating_visible(true);
+    ui_customization_set_override(NULL);
+    ui_layout_sequence = 0;
+    plugin_progress_reset();
+    deinit_diag("plugin_manager_deinit: reset_home_layout before");
+    gui_plugin_reset_home_layout();
+    gui_plugin_reset_launcher_layout();
+    gui_plugin_reset_player_layout();
+    player_layouts_session_reset(); /* a plugin's XML layout must not outlive the plugin */
+    gui_player_set_transport_skip(NULL, 0);
+    audio_set_playback_speed(NULL, 1.0);
+    audio_clear_ab_loop();
+    audio_clear_ab_switch();
+    audio_loop_stop();
+    plugin_led_override_owner = NULL;
+    led_control_clear_override();
+    led_control_apply(current_settings.led_indicator_enabled);
+    /* Same "in-process plugin config must not outlive the plugin" category
+     * as the two resets above -- without this, disabling/removing a Gain
+     * Mode-style plugin followed by a UI reload left its hardware volume
+     * curve active indefinitely, with no plugin left running to ever call
+     * plugin.set_hw_volume_curve(nil) itself. Stages the reset (NOT
+     * audio_set_custom_hw_volume_curve(NULL), which would touch the LIVE
+     * state directly and also write to hardware immediately) --
+     * plugin_manager_init() always runs right after this and installs +
+     * commits the real final value exactly once, see its own
+     * audio_commit_hw_volume_curve() call and
+     * audio_stage_custom_hw_volume_curve()'s own comment in audio.h for
+     * why this needs to stay on the separate staged state rather than the
+     * live one a concurrent volume request could still see. */
+    audio_stage_custom_hw_volume_curve(false, NULL);
+}
+
+static void clear_plugin_intervals(void) {
+    for (int i = 0; i < PLUGIN_MAX_INTERVALS; i++) {
+        if (!plugin_intervals[i].active) continue;
+        char msg[96];
+        snprintf(msg, sizeof(msg), "plugin_manager_deinit: clearing interval slot %d before", i);
+        deinit_diag(msg);
+        plugin_unref(plugin_intervals[i].L, plugin_intervals[i].ref);
+        plugin_intervals[i].active = false;
+        plugin_intervals[i].L = NULL;
+        gui_plugin_clear_interval(i); /* deletes the backing lv_timer_t -- see its own comment */
+    }
+}
+
+static void close_plugin_states(void) {
+    for (int i = 0; i < plugin_instance_count; i++) {
+        /* An aborted state stays frozen and leaked, as in discard_failed_plugin_load(). */
+        if (plugin_instances[i].L && !plugin_instances[i].aborted) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "plugin_manager_deinit: lua_close slot %d id='%s' name='%s' before", i,
+                     plugin_instances[i].id, plugin_instances[i].name);
+            deinit_diag(msg);
+            lua_close(plugin_instances[i].L);
+        }
+    }
+    deinit_diag("plugin_manager_deinit: all lua_close done, memset before");
+}
+
+static void forget_plugin_registrations(void) {
+    memset(plugin_instances, 0, sizeof(plugin_instances));
+    plugin_instance_count = 0;
+    plugin_over_limit_count = 0;
+
+    memset(plugin_list_items, 0, sizeof(plugin_list_items));
+    for (int i = 0; i < PLUGIN_LIST_TARGET_COUNT; i++) {
+        plugin_list_item_counts[i] = 0;
+    }
+    memset(plugin_stream_tiles, 0, sizeof(plugin_stream_tiles));
+    plugin_stream_tile_count = 0;
+    memset(plugin_home_tiles, 0, sizeof(plugin_home_tiles));
+    plugin_home_tile_count = 0;
+    memset(plugin_quick_toggles, 0, sizeof(plugin_quick_toggles));
+    plugin_quick_toggle_count = 0;
+    memset(plugin_list_callbacks, 0, sizeof(plugin_list_callbacks));
+    memset(plugin_settings_list_rows, 0, sizeof(plugin_settings_list_rows));
+    memset(plugin_settings_list_row_counts, 0, sizeof(plugin_settings_list_row_counts));
+    memset(plugin_event_subscriber_count, 0, sizeof(plugin_event_subscriber_count));
+    plugin_output_snapshot_valid = false;
+}
+
 /* Counterpart to plugin_manager_init(), for an in-process UI reload
  * (gui_reload.c) that needs to re-run every plugin's top-level script
  * against freshly rebuilt screens -- plugin_manager_init() alone is not
@@ -593,50 +703,7 @@ void plugin_manager_deinit(void) {
         plugin_headset_clear_owner(plugin_instances[i].L);
     plugin_player_actions_clear_all();
     assets_release_overrides(NULL); /* enabled plugins re-claim when their top-level code reruns */
-    plugin_unref(plugin_order_editor_callback.L, plugin_order_editor_callback.callback_ref);
-    plugin_order_editor_callback.L = NULL;
-    plugin_order_editor_callback.callback_ref = LUA_NOREF;
-    mseb_owner = NULL;
-    soundstage_owner = NULL;
-    eq_lock_owner = NULL;
-    native_audio_restore();
-    gui_equalizer_set_plugin_lock(false, NULL);
-    button_lock_owner = NULL;
-    hw_buttons_set_button_lock_enabled(false);
-    wake_any_key_owner = NULL;
-    hw_buttons_set_wake_screen_any_key(false);
-    rating_hidden_owner = NULL;
-    gui_player_set_rating_visible(true);
-    ui_customization_set_override(NULL);
-    ui_layout_sequence = 0;
-    plugin_progress_reset();
-    deinit_diag("plugin_manager_deinit: reset_home_layout before");
-    gui_plugin_reset_home_layout();
-    gui_plugin_reset_launcher_layout();
-    gui_plugin_reset_player_layout();
-    player_layouts_session_reset(); /* a plugin's XML layout must not outlive the plugin */
-    gui_player_set_transport_skip(NULL, 0);
-    audio_set_playback_speed(NULL, 1.0);
-    audio_clear_ab_loop();
-    audio_clear_ab_switch();
-    audio_loop_stop();
-    plugin_led_override_owner = NULL;
-    led_control_clear_override();
-    led_control_apply(current_settings.led_indicator_enabled);
-    /* Same "in-process plugin config must not outlive the plugin" category
-     * as the two resets above -- without this, disabling/removing a Gain
-     * Mode-style plugin followed by a UI reload left its hardware volume
-     * curve active indefinitely, with no plugin left running to ever call
-     * plugin.set_hw_volume_curve(nil) itself. Stages the reset (NOT
-     * audio_set_custom_hw_volume_curve(NULL), which would touch the LIVE
-     * state directly and also write to hardware immediately) --
-     * plugin_manager_init() always runs right after this and installs +
-     * commits the real final value exactly once, see its own
-     * audio_commit_hw_volume_curve() call and
-     * audio_stage_custom_hw_volume_curve()'s own comment in audio.h for
-     * why this needs to stay on the separate staged state rather than the
-     * live one a concurrent volume request could still see. */
-    audio_stage_custom_hw_volume_curve(false, NULL);
+    release_plugin_controls();
     /* Async HTTP/archive requests are cancelled without invoking their Lua
      * callbacks: the callback's L is about to be closed anyway and a
      * cancelled request has nothing meaningful to report. */
@@ -648,17 +715,7 @@ void plugin_manager_deinit(void) {
     plugin_picker_job_release(&plugin_file_picker, true);
     plugin_picker_job_release(&plugin_color_picker, true);
     deinit_diag("plugin_manager_deinit: cancel_all_async_http after");
-
-    for (int i = 0; i < PLUGIN_MAX_INTERVALS; i++) {
-        if (!plugin_intervals[i].active) continue;
-        char msg[96];
-        snprintf(msg, sizeof(msg), "plugin_manager_deinit: clearing interval slot %d before", i);
-        deinit_diag(msg);
-        plugin_unref(plugin_intervals[i].L, plugin_intervals[i].ref);
-        plugin_intervals[i].active = false;
-        plugin_intervals[i].L = NULL;
-        gui_plugin_clear_interval(i); /* deletes the backing lv_timer_t -- see its own comment */
-    }
+    clear_plugin_intervals();
 
     deinit_diag("plugin_manager_deinit: text_input_cancelled before");
     plugin_manager_text_input_cancelled();
@@ -671,36 +728,8 @@ void plugin_manager_deinit(void) {
      * already ran and discarded any pending on_close. */
     plugin_text_view_bindings_clear_all();
 
-    for (int i = 0; i < plugin_instance_count; i++) {
-        /* An aborted state stays frozen and leaked, as in discard_failed_plugin_load(). */
-        if (plugin_instances[i].L && !plugin_instances[i].aborted) {
-            char msg[160];
-            snprintf(msg, sizeof(msg), "plugin_manager_deinit: lua_close slot %d id='%s' name='%s' before", i,
-                     plugin_instances[i].id, plugin_instances[i].name);
-            deinit_diag(msg);
-            lua_close(plugin_instances[i].L);
-        }
-    }
-    deinit_diag("plugin_manager_deinit: all lua_close done, memset before");
-    memset(plugin_instances, 0, sizeof(plugin_instances));
-    plugin_instance_count = 0;
-    plugin_over_limit_count = 0;
-
-    memset(plugin_list_items, 0, sizeof(plugin_list_items));
-    for (int i = 0; i < PLUGIN_LIST_TARGET_COUNT; i++) {
-        plugin_list_item_counts[i] = 0;
-    }
-    memset(plugin_stream_tiles, 0, sizeof(plugin_stream_tiles));
-    plugin_stream_tile_count = 0;
-    memset(plugin_home_tiles, 0, sizeof(plugin_home_tiles));
-    plugin_home_tile_count = 0;
-    memset(plugin_quick_toggles, 0, sizeof(plugin_quick_toggles));
-    plugin_quick_toggle_count = 0;
-    memset(plugin_list_callbacks, 0, sizeof(plugin_list_callbacks));
-    memset(plugin_settings_list_rows, 0, sizeof(plugin_settings_list_rows));
-    memset(plugin_settings_list_row_counts, 0, sizeof(plugin_settings_list_row_counts));
-    memset(plugin_event_subscriber_count, 0, sizeof(plugin_event_subscriber_count));
-    plugin_output_snapshot_valid = false;
+    close_plugin_states();
+    forget_plugin_registrations();
 }
 
 void plugin_manager_dispatch_remote_streams(void) {

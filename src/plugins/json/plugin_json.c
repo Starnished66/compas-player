@@ -152,6 +152,89 @@ static bool push_cjson(lua_State * L, const cJSON * node, int depth, const json_
 }
 
 static cJSON * lua_to_cjson(lua_State * L, int index, int depth, const json_limits_t * lim, int * entries,
+                            const char ** err);
+
+static cJSON * encode_failed(cJSON * partial, const char ** err, const char * why) {
+    cJSON_Delete(partial);
+    *err = why;
+    return NULL;
+}
+
+/* A table is an array when it has a length and only number keys. index must be absolute. */
+static bool lua_table_is_array(lua_State * L, int index) {
+    if (lua_rawlen(L, index) == 0) return false;
+    lua_pushnil(L);
+    while (lua_next(L, index) != 0) {
+        bool number_key = lua_type(L, -2) == LUA_TNUMBER;
+        lua_pop(L, 1);
+        if (!number_key) {
+            lua_pop(L, 1);
+            return false;
+        }
+    }
+    return true;
+}
+
+static cJSON * lua_array_to_cjson(lua_State * L, int index, int depth, const json_limits_t * lim, int * entries,
+                                  const char ** err) {
+    lua_Integer len = lua_rawlen(L, index);
+    cJSON * arr = cJSON_CreateArray();
+    if (!arr) {
+        *err = "encode failed";
+        return NULL;
+    }
+    for (lua_Integer i = 1; i <= len; i++) {
+        if (*entries >= lim->max_entries) return encode_failed(arr, err, "too many entries");
+        (*entries)++;
+        lua_rawgeti(L, index, (int) i);
+        cJSON * child = lua_to_cjson(L, -1, depth + 1, lim, entries, err);
+        lua_pop(L, 1);
+        if (!child) {
+            cJSON_Delete(arr);
+            return NULL;
+        }
+        cJSON_AddItemToArray(arr, child);
+    }
+    return arr;
+}
+
+static cJSON * lua_object_to_cjson(lua_State * L, int index, int depth, const json_limits_t * lim, int * entries,
+                                   const char ** err) {
+    cJSON * obj = cJSON_CreateObject();
+    if (!obj) {
+        *err = "encode failed";
+        return NULL;
+    }
+    lua_pushnil(L);
+    while (lua_next(L, index) != 0) {
+        if (lua_type(L, -2) != LUA_TSTRING) {
+            lua_pop(L, 2);
+            return encode_failed(obj, err, "object keys must be strings");
+        }
+        size_t kn = 0;
+        const char * key = lua_tolstring(L, -2, &kn);
+        if (!utf8_is_valid(key, kn)) {
+            lua_pop(L, 2);
+            return encode_failed(obj, err, "invalid utf-8");
+        }
+        if (*entries >= lim->max_entries) {
+            lua_pop(L, 2);
+            return encode_failed(obj, err, "too many entries");
+        }
+        (*entries)++;
+        cJSON * child = lua_to_cjson(L, -1, depth + 1, lim, entries, err);
+        if (!child) {
+            lua_pop(L, 2);
+            cJSON_Delete(obj);
+            return NULL;
+        }
+        cJSON_AddItemToObject(obj, key, child);
+        lua_pop(L, 1);
+    }
+    return obj;
+}
+
+static cJSON * lua_to_cjson(lua_State * L, int index, int depth, const json_limits_t * lim, int * entries,
                             const char ** err) {
     if (!json_level_ok(L, depth, lim, err)) return NULL;
     int type = lua_type(L, index);
@@ -173,81 +256,8 @@ static cJSON * lua_to_cjson(lua_State * L, int index, int depth, const json_limi
         }
         case LUA_TTABLE: {
             if (index < 0) index = lua_gettop(L) + index + 1;
-            lua_Integer len = lua_rawlen(L, index);
-            bool is_array = len > 0;
-            if (is_array) {
-                lua_pushnil(L);
-                while (lua_next(L, index) != 0) {
-                    if (lua_type(L, -2) != LUA_TNUMBER) is_array = false;
-                    lua_pop(L, 1);
-                    if (!is_array) {
-                        lua_pop(L, 1);
-                        break;
-                    }
-                }
-            }
-            if (is_array) {
-                cJSON * arr = cJSON_CreateArray();
-                if (!arr) {
-                    *err = "encode failed";
-                    return NULL;
-                }
-                for (lua_Integer i = 1; i <= len; i++) {
-                    if (*entries >= lim->max_entries) {
-                        cJSON_Delete(arr);
-                        *err = "too many entries";
-                        return NULL;
-                    }
-                    (*entries)++;
-                    lua_rawgeti(L, index, (int) i);
-                    cJSON * child = lua_to_cjson(L, -1, depth + 1, lim, entries, err);
-                    lua_pop(L, 1);
-                    if (!child) {
-                        cJSON_Delete(arr);
-                        return NULL;
-                    }
-                    cJSON_AddItemToArray(arr, child);
-                }
-                return arr;
-            }
-            cJSON * obj = cJSON_CreateObject();
-            if (!obj) {
-                *err = "encode failed";
-                return NULL;
-            }
-            lua_pushnil(L);
-            while (lua_next(L, index) != 0) {
-                if (lua_type(L, -2) != LUA_TSTRING) {
-                    lua_pop(L, 2);
-                    cJSON_Delete(obj);
-                    *err = "object keys must be strings";
-                    return NULL;
-                }
-                size_t kn = 0;
-                const char * key = lua_tolstring(L, -2, &kn);
-                if (!utf8_is_valid(key, kn)) {
-                    lua_pop(L, 2);
-                    cJSON_Delete(obj);
-                    *err = "invalid utf-8";
-                    return NULL;
-                }
-                if (*entries >= lim->max_entries) {
-                    lua_pop(L, 2);
-                    cJSON_Delete(obj);
-                    *err = "too many entries";
-                    return NULL;
-                }
-                (*entries)++;
-                cJSON * child = lua_to_cjson(L, -1, depth + 1, lim, entries, err);
-                if (!child) {
-                    lua_pop(L, 2);
-                    cJSON_Delete(obj);
-                    return NULL;
-                }
-                cJSON_AddItemToObject(obj, key, child);
-                lua_pop(L, 1);
-            }
-            return obj;
+            return lua_table_is_array(L, index) ? lua_array_to_cjson(L, index, depth, lim, entries, err)
+                                                : lua_object_to_cjson(L, index, depth, lim, entries, err);
         }
         default:
             *err = "cannot encode value";

@@ -45,8 +45,83 @@ static void join_systems(char * out, size_t size, const char * name, bool first)
     if (len < size) snprintf(out + len, size - len, "%s%s", first ? "" : ", ", name);
 }
 
-bool emulator_store_parse_index(const char * json, size_t length, emulator_store_entry_t ** out,
-                                size_t * out_count, char tag_out[64], char * error, size_t error_size) {
+/* dest must stay inside this emulator's own folder, prefix. */
+static bool parse_store_file(const cJSON * f, const char * prefix, emulator_store_file_t * df) {
+    const char * asset = store_json_string(f, "asset");
+    const char * dest = store_json_string(f, "dest");
+    const char * sha = store_json_string(f, "sha256");
+    const cJSON * executable = store_json_field(f, "executable");
+    if (!cJSON_IsObject(f) || !store_token_valid(asset, 127, true) || !store_dest_path_valid(dest) ||
+        strncmp(dest, prefix, strlen(prefix)) != 0 || !dest[strlen(prefix)] || !store_sha_valid(sha) ||
+        !store_json_uint(f, "size", 1, STORE_FILE_LIMIT, &df->size) ||
+        (executable && !cJSON_IsBool(executable))) {
+        return false;
+    }
+    snprintf(df->asset, sizeof(df->asset), "%s", asset);
+    snprintf(df->dest, sizeof(df->dest), "%s", dest);
+    snprintf(df->sha256, sizeof(df->sha256), "%s", sha);
+    df->executable = cJSON_IsTrue(executable);
+    return true;
+}
+
+static bool parse_store_files(const cJSON * e, emulator_store_entry_t * d) {
+    const cJSON * files = store_json_field(e, "files");
+    int file_count = cJSON_GetArraySize(files);
+    if (!cJSON_IsArray(files) || file_count < 1 || file_count > EMULATOR_STORE_MAX_FILES) return false;
+    d->file_count = file_count;
+    char prefix[40];
+    snprintf(prefix, sizeof(prefix), "%s/", d->id);
+    size_t prefix_len = strlen(prefix);
+    bool has_manifest = false, has_executable = false;
+    uint64_t total = 0;
+    for (int j = 0; j < file_count; j++) {
+        emulator_store_file_t * df = &d->files[j];
+        if (!parse_store_file(cJSON_GetArrayItem(files, j), prefix, df)) return false;
+        total += df->size;
+        has_manifest = has_manifest || strcmp(df->dest + prefix_len, "emulator.json") == 0;
+        has_executable = has_executable || df->executable;
+        for (int k = 0; k < j; k++) {
+            if (store_dests_collide(df->dest, d->files[k].dest)) return false;
+        }
+    }
+    return has_manifest && has_executable && total == d->size;
+}
+
+static bool parse_store_entry(const cJSON * e, emulator_store_entry_t * d) {
+    const char * id = store_json_string(e, "id");
+    const char * name = store_json_string(e, "name");
+    const char * ver = store_json_string(e, "version");
+    const char * desc = store_json_string(e, "description");
+    const char * author = store_json_string(e, "author");
+    const char * license = store_json_string(e, "license");
+    if (!author) author = "";
+    if (!license) license = "";
+    const cJSON * systems = store_json_field(e, "systems");
+    if (!cJSON_IsObject(e) || !emulator_id_valid(id) || !store_safe_text(name, 64, false) ||
+        !store_version_valid(ver) || !store_safe_text(desc, 400, true) ||
+        !store_safe_text(author, 64, true) || !store_safe_text(license, 64, true) ||
+        !store_json_uint(e, "protocol", 1, UINT32_MAX, &d->protocol) ||
+        !store_json_uint(e, "size", 0, UINT32_MAX, &d->size) || !cJSON_IsArray(systems) ||
+        cJSON_GetArraySize(systems) < 1 || cJSON_GetArraySize(systems) > EMULATOR_MAX_SYSTEMS) {
+        return false;
+    }
+    snprintf(d->id, sizeof(d->id), "%s", id);
+    snprintf(d->name, sizeof(d->name), "%s", name);
+    snprintf(d->version, sizeof(d->version), "%s", ver);
+    snprintf(d->description, sizeof(d->description), "%s", desc);
+    snprintf(d->author, sizeof(d->author), "%s", author);
+    snprintf(d->license, sizeof(d->license), "%s", license);
+    for (int s = 0; s < cJSON_GetArraySize(systems); s++) {
+        const cJSON * system = cJSON_GetArrayItem(systems, s);
+        if (!cJSON_IsString(system) || !store_safe_text(system->valuestring, 32, false)) return false;
+        join_systems(d->systems, sizeof(d->systems), system->valuestring, s == 0);
+    }
+    return parse_store_files(e, d);
+}
+
+/* Allocates exactly the validated entry count; the caller frees it. */
+static bool emulator_store_parse_index(const char * json, size_t length, emulator_store_entry_t ** out,
+                                       size_t * out_count, char tag_out[64], char * error, size_t error_size) {
     if (out) *out = NULL;
     if (out_count) *out_count = 0;
     if (tag_out) tag_out[0] = '\0';
@@ -68,76 +143,9 @@ bool emulator_store_parse_index(const char * json, size_t length, emulator_store
     parsed = calloc(count ? count : 1, sizeof(*parsed));
     if (!parsed) goto fail;
     for (int i = 0; i < (int) count; i++) {
-        const cJSON * e = cJSON_GetArrayItem(emulators, i);
-        emulator_store_entry_t * d = &parsed[i];
-        const char * id = store_json_string(e, "id");
-        const char * name = store_json_string(e, "name");
-        const char * ver = store_json_string(e, "version");
-        const char * desc = store_json_string(e, "description");
-        const char * author = store_json_string(e, "author");
-        const char * license = store_json_string(e, "license");
-        if (!author) author = "";
-        if (!license) license = "";
-        const cJSON * systems = store_json_field(e, "systems");
-        if (!cJSON_IsObject(e) || !emulator_id_valid(id) || !store_safe_text(name, 64, false) ||
-            !store_version_valid(ver) || !store_safe_text(desc, 400, true) ||
-            !store_safe_text(author, 64, true) || !store_safe_text(license, 64, true) ||
-            !store_json_uint(e, "protocol", 1, UINT32_MAX, &d->protocol) ||
-            !store_json_uint(e, "size", 0, UINT32_MAX, &d->size) || !cJSON_IsArray(systems) ||
-            cJSON_GetArraySize(systems) < 1 || cJSON_GetArraySize(systems) > EMULATOR_MAX_SYSTEMS) {
-            goto fail;
-        }
-        snprintf(d->id, sizeof(d->id), "%s", id);
-        snprintf(d->name, sizeof(d->name), "%s", name);
-        snprintf(d->version, sizeof(d->version), "%s", ver);
-        snprintf(d->description, sizeof(d->description), "%s", desc);
-        snprintf(d->author, sizeof(d->author), "%s", author);
-        snprintf(d->license, sizeof(d->license), "%s", license);
-        for (int s = 0; s < cJSON_GetArraySize(systems); s++) {
-            const cJSON * system = cJSON_GetArrayItem(systems, s);
-            if (!cJSON_IsString(system) || !store_safe_text(system->valuestring, 32, false)) goto fail;
-            join_systems(d->systems, sizeof(d->systems), system->valuestring, s == 0);
-        }
-
-        const cJSON * files = store_json_field(e, "files");
-        int file_count = cJSON_GetArraySize(files);
-        if (!cJSON_IsArray(files) || file_count < 1 || file_count > EMULATOR_STORE_MAX_FILES) goto fail;
-        d->file_count = file_count;
-        char prefix[40];
-        snprintf(prefix, sizeof(prefix), "%s/", d->id);
-        size_t prefix_len = strlen(prefix);
-        bool has_manifest = false, has_executable = false;
-        uint64_t total = 0;
-        for (int j = 0; j < file_count; j++) {
-            const cJSON * f = cJSON_GetArrayItem(files, j);
-            emulator_store_file_t * df = &d->files[j];
-            const char * asset = store_json_string(f, "asset");
-            const char * dest = store_json_string(f, "dest");
-            const char * sha = store_json_string(f, "sha256");
-            const cJSON * executable = store_json_field(f, "executable");
-            uint32_t size;
-            /* dest stays inside this emulator's own folder. */
-            if (!cJSON_IsObject(f) || !store_token_valid(asset, 127, true) || !store_dest_path_valid(dest) ||
-                strncmp(dest, prefix, prefix_len) != 0 || !dest[prefix_len] || !store_sha_valid(sha) ||
-                !store_json_uint(f, "size", 1, STORE_FILE_LIMIT, &size) ||
-                (executable && !cJSON_IsBool(executable))) {
-                goto fail;
-            }
-            snprintf(df->asset, sizeof(df->asset), "%s", asset);
-            snprintf(df->dest, sizeof(df->dest), "%s", dest);
-            snprintf(df->sha256, sizeof(df->sha256), "%s", sha);
-            df->size = size;
-            df->executable = cJSON_IsTrue(executable);
-            total += size;
-            has_manifest = has_manifest || strcmp(dest + prefix_len, "emulator.json") == 0;
-            has_executable = has_executable || df->executable;
-            for (int k = 0; k < j; k++) {
-                if (store_dests_collide(df->dest, d->files[k].dest)) goto fail;
-            }
-        }
-        if (!has_manifest || !has_executable || total != d->size) goto fail;
+        if (!parse_store_entry(cJSON_GetArrayItem(emulators, i), &parsed[i])) goto fail;
         for (int x = 0; x < i; x++) {
-            if (strcmp(parsed[x].id, d->id) == 0) goto fail;
+            if (strcmp(parsed[x].id, parsed[i].id) == 0) goto fail;
         }
     }
     if (out_count) *out_count = count;
@@ -152,8 +160,8 @@ fail:
     return false;
 }
 
-emulator_store_entry_state_t emulator_store_compute_state(const emulator_store_entry_t * entry,
-                                                          const char * installed_version) {
+static emulator_store_entry_state_t emulator_store_compute_state(const emulator_store_entry_t * entry,
+                                                                 const char * installed_version) {
     bool incompatible = entry->protocol != EMULATOR_PROTOCOL;
     if (installed_version && *installed_version) {
         if (store_version_compare(entry->version, installed_version) <= 0 || incompatible) {
@@ -247,7 +255,8 @@ bool emulator_store_commit_staged(const char * root, const char * stage, const c
     return true;
 }
 
-bool emulator_store_remove(const char * root, const char * id) {
+/* Removes root/<id> (renamed aside first, so it vanishes in one step). */
+static bool emulator_store_remove(const char * root, const char * id) {
     char final_path[PATH_MAX], aside[PATH_MAX];
     struct stat st;
     if (!emulator_id_valid(id) || snprintf(final_path, sizeof(final_path), "%s/%s", root, id) >= (int) sizeof(final_path) ||

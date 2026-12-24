@@ -34,7 +34,6 @@ aac_decoder_t * aac_open_file(const char * path);
 aac_decoder_t * aac_open_file_mp4(const char * path);
 /* Take ownership of a seekable FILE, also on failure. ADTS scans frame
  * headers to build its bounded index; MP4 reads only container metadata. */
-aac_decoder_t * aac_open_adts_file_stream(FILE * stream);
 aac_decoder_t * aac_open_mp4_file_stream(FILE * stream);
 /* Opens an unbounded ADTS-framed AAC source. The callback follows fread's
  * contract: return fewer than requested bytes only at true end/error. Live

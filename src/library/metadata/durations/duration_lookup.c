@@ -103,10 +103,3 @@ void duration_lookup_destroy(duration_lookup_t * job) {
     free(job->paths); free(job->results); free(job);
 }
 
-void duration_lookup_cancel_and_destroy(duration_lookup_t * job) {
-    if (!job) return;
-    atomic_store(&job->cancelled, true);
-    pthread_join(job->thread, NULL);
-    for (size_t i = 0; i < job->count; i++) free(job->paths[i]);
-    free(job->paths); free(job->results); free(job);
-}

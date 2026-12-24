@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void clock_24h_switch_event_cb(lv_event_t * e);
+
 static lv_obj_t * clock_screen;
 static lv_obj_t * clock_set_time_screen;
 static lv_obj_t * clock_hour_roller;
@@ -319,7 +321,7 @@ static lv_obj_t * build_clock_set_time_screen(void) {
 }
 
 /* Refresh the top-bar AM/PM sprites immediately when this switch changes. */
-void clock_24h_switch_event_cb(lv_event_t * e) {
+static void clock_24h_switch_event_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_VALUE_CHANGED) return;
     current_settings.clock_24h = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
     app_clock_get_persistence(&current_settings.clock_manual_epoch,
@@ -335,13 +337,13 @@ void gui_time_settings_build_screens(void) {
 }
 
 void gui_time_settings_teardown(void) {
-    if (timezone_region_screen) { lv_obj_delete(timezone_region_screen); timezone_region_screen = NULL; }
-    if (clock_screen) { lv_obj_delete(clock_screen); clock_screen = NULL; }
-    if (clock_set_time_screen) { lv_obj_delete(clock_set_time_screen); clock_set_time_screen = NULL; }
+    ui_delete(&timezone_region_screen);
+    ui_delete(&clock_screen);
+    ui_delete(&clock_set_time_screen);
     clock_hour_roller = clock_minute_roller = clock_ampm_roller = NULL;
     clock_set_time_row = NULL;
     clock_timezone_row = clock_timezone_value_label = NULL;
     /* The function-local City labels and prev_count intentionally survive teardown;
      * the next City build frees that generation after deleting its screen. */
-    if (timezone_city_screen) { lv_obj_delete(timezone_city_screen); timezone_city_screen = NULL; }
+    ui_delete(&timezone_city_screen);
 }

@@ -112,6 +112,17 @@ bool subprocess_is_running(const char * name);
  * left alone. Capped at 16 matches with margin to spare. */
 void subprocess_kill_all_matching(const char * name);
 
+/* Closes all file descriptors above stderr in the child after fork().
+ * Many open()/pcm_open() calls in this codebase (including tinyalsa's
+ * pcm_hw_open()) do not set O_CLOEXEC, so every fd is duplicated into
+ * any forked child. Long-lived daemons spawned via exec can permanently
+ * hold duplicates of, e.g., the ALSA PCM fd, causing EBUSY on every
+ * subsequent pcm_open() in the parent even after its own handle is closed.
+ * Closing inherited fds in the child right before exec protects every
+ * subprocess call regardless of what the parent has open at the time.
+ * Safe after fork(): the child is single-threaded at that point. */
+void subprocess_close_inherited_fds(void);
+
 /* For callers that build their own posix_spawn() file actions: queues a
  * close of every fd above stderr that is not already close-on-exec, so the
  * child inherits nothing it was not explicitly given. Queue it after any

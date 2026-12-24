@@ -367,7 +367,7 @@ void gui_player_handle_storage_removed(const char * root) {
     clear_queue_and_leave_player();
 }
 
-bool build_sd_card_resume_playlist(char *** out_playlist, int * out_count, int * out_index, double * out_position) {
+static bool build_sd_card_resume_playlist(char *** out_playlist, int * out_count, int * out_index, double * out_position) {
     resume_playlist_needs_lazy_order = false;
     queue_resume_free(&restored_queue);
     have_restored_queue = false;
@@ -471,94 +471,98 @@ bool gui_player_restore_sd_queue(bool is_boot) {
     }
     return true;
 }
-bool build_saved_resume_playlist(char *** out_playlist, int * out_count, int * out_index) {
-    resume_playlist_needs_lazy_order = false;
-    if (resume_file_index) {
-        file_browser_index_close(resume_file_index);
-        resume_file_index = NULL;
+static bool restore_saved_queue(char *** out_playlist, int * out_count, int * out_index) {
+    if (!queue_resume_read(QUEUE_RESUME_PATH, &restored_queue)) return false;
+    bool local = true;
+    for (int i = 0; i < restored_queue.count; i++) {
+        const char * path = restored_queue.paths[i];
+        if (remote_track_path_is_remote(path) || player_queue_model_is_stream_cache_path(path))
+            local = false;
+    }
+    if (local && strcmp(restored_queue.paths[restored_queue.current], current_settings.last_track) == 0) {
+        *out_playlist = restored_queue.paths;
+        *out_count = restored_queue.count;
+        *out_index = restored_queue.current;
+        restored_queue.paths = NULL;
+        current_settings.last_position = restored_queue.position;
+        have_restored_queue = true;
+        return true;
     }
     queue_resume_free(&restored_queue);
-    have_restored_queue = false;
-    if (queue_resume_read(QUEUE_RESUME_PATH, &restored_queue)) {
-        bool local = true;
-        for (int i = 0; i < restored_queue.count; i++) {
-            const char * path = restored_queue.paths[i];
-            if (remote_track_path_is_remote(path) || player_queue_model_is_stream_cache_path(path))
-                local = false;
+    return false;
+}
+
+/* Returns how many songs were read; fewer than count means the album could not be loaded whole. */
+static int load_album_songs(const song_row_t * current, int count, group_song_entry_t * entries, char ** paths,
+                            int * selected) {
+    song_row_t rows[64];
+    int loaded = 0;
+    while (loaded < count) {
+        int want = count - loaded;
+        if (want > 64) want = 64;
+        int got = metadata_db_get_songs_filtered_page(NULL, NULL, current->tags.album_artist,
+                                                       current->tags.album, NULL, loaded, want, rows);
+        if (got <= 0) break;
+        for (int i = 0; i < got; i++) {
+            char title[128];
+            metadata_db_song_display_title(&rows[i], title, sizeof(title));
+            entries[loaded + i].path = strdup(rows[i].path);
+            entries[loaded + i].title = strdup(title);
+            paths[loaded + i] = strdup(rows[i].path);
+            if (strcmp(rows[i].path, current_settings.last_track) == 0) *selected = loaded + i;
+            if (!entries[loaded + i].path || !entries[loaded + i].title || !paths[loaded + i]) {
+                got = 0;
+                break;
+            }
         }
-        if (local && strcmp(restored_queue.paths[restored_queue.current], current_settings.last_track) == 0) {
-            *out_playlist = restored_queue.paths;
-            *out_count = restored_queue.count;
-            *out_index = restored_queue.current;
-            restored_queue.paths = NULL;
-            current_settings.last_position = restored_queue.position;
-            have_restored_queue = true;
+        if (got <= 0) break;
+        loaded += got;
+        if (got < want) break;
+    }
+    return loaded;
+}
+
+static bool restore_album(const song_row_t * current, char *** out_playlist, int * out_count, int * out_index) {
+    int64_t count64 = metadata_db_count_songs_filtered(NULL, NULL, current->tags.album_artist, current->tags.album, NULL);
+    if (count64 > 0 && count64 <= INT_MAX) {
+        int count = (int) count64;
+        group_song_entry_t * entries = calloc((size_t) count, sizeof(*entries));
+        char ** paths = calloc((size_t) count, sizeof(*paths));
+        int selected = -1;
+        int loaded = entries && paths ? load_album_songs(current, count, entries, paths, &selected) : 0;
+        if (loaded == count && selected >= 0) {
+            set_player_source_group_songs_direct(entries, count, current->tags.album, selected);
+            free_group_song_entries(entries, count);
+            *out_playlist = paths;
+            *out_count = count;
+            *out_index = selected;
             return true;
         }
-        queue_resume_free(&restored_queue);
-    }
-    song_row_t current;
-    bool indexed = metadata_db_get_song_by_path(current_settings.last_track, &current);
-
-    if (indexed && current_settings.last_source_kind == 2 && current_settings.last_source_name[0] &&
-        strcasecmp(current.tags.album, current_settings.last_source_name) == 0) {
-        int64_t count64 = metadata_db_count_songs_filtered(NULL, NULL, current.tags.album_artist, current.tags.album, NULL);
-        if (count64 > 0 && count64 <= INT_MAX) {
-            int count = (int) count64;
-            group_song_entry_t * entries = calloc((size_t) count, sizeof(*entries));
-            char ** paths = calloc((size_t) count, sizeof(*paths));
-            song_row_t rows[64];
-            int loaded = 0, selected = -1;
-            while (entries && paths && loaded < count) {
-                int want = count - loaded;
-                if (want > 64) want = 64;
-                int got = metadata_db_get_songs_filtered_page(NULL, NULL, current.tags.album_artist,
-                                                               current.tags.album, NULL, loaded, want, rows);
-                if (got <= 0) break;
-                for (int i = 0; i < got; i++) {
-                    char title[128];
-                    metadata_db_song_display_title(&rows[i], title, sizeof(title));
-                    entries[loaded + i].path = strdup(rows[i].path);
-                    entries[loaded + i].title = strdup(title);
-                    paths[loaded + i] = strdup(rows[i].path);
-                    if (strcmp(rows[i].path, current_settings.last_track) == 0) selected = loaded + i;
-                    if (!entries[loaded + i].path || !entries[loaded + i].title || !paths[loaded + i]) {
-                        got = 0;
-                        break;
-                    }
-                }
-                if (got <= 0) break;
-                loaded += got;
-                if (got < want) break;
-            }
-            if (loaded == count && selected >= 0) {
-                set_player_source_group_songs_direct(entries, count, current.tags.album, selected);
-                free_group_song_entries(entries, count);
-                *out_playlist = paths;
-                *out_count = count;
-                *out_index = selected;
-                return true;
-            }
-            if (entries) free_group_song_entries(entries, loaded);
-            if (paths) {
-                for (int i = 0; i < loaded; i++) free(paths[i]);
-                free(paths);
-            }
-        }
-    } else if (indexed && current_settings.last_source_kind == 1) {
-        int64_t count64 = metadata_db_get_song_count();
-        int64_t selected64 = metadata_db_get_song_title_offset(current_settings.last_track);
-        if (count64 > 0 && count64 <= INT_MAX && selected64 >= 0 && selected64 < count64) {
-            *out_playlist = calloc((size_t) count64, sizeof(char *));
-            if (!*out_playlist) return false;
-            *out_count = (int) count64;
-            *out_index = (int) selected64;
-            resume_playlist_needs_lazy_order = true;
-            set_player_source_all_songs(*out_index);
-            return true;
+        if (entries) free_group_song_entries(entries, loaded);
+        if (paths) {
+            for (int i = 0; i < loaded; i++) free(paths[i]);
+            free(paths);
         }
     }
+    return false;
+}
 
+static bool restore_all_songs(char *** out_playlist, int * out_count, int * out_index) {
+    int64_t count64 = metadata_db_get_song_count();
+    int64_t selected64 = metadata_db_get_song_title_offset(current_settings.last_track);
+    if (count64 > 0 && count64 <= INT_MAX && selected64 >= 0 && selected64 < count64) {
+        *out_playlist = calloc((size_t) count64, sizeof(char *));
+        if (!*out_playlist) return false;
+        *out_count = (int) count64;
+        *out_index = (int) selected64;
+        resume_playlist_needs_lazy_order = true;
+        set_player_source_all_songs(*out_index);
+        return true;
+    }
+    return false;
+}
+
+static bool restore_folder(char *** out_playlist, int * out_count, int * out_index) {
     /* A Files folder, including one too large to checkpoint, reopens its
      * directory index. Do not fall through to a full path allocation. */
     file_browser_index_t *folder = NULL;
@@ -579,6 +583,28 @@ bool build_saved_resume_playlist(char *** out_playlist, int * out_count, int * o
     *out_index = (int) selected;
     resume_file_index = folder;
     return true;
+}
+
+bool build_saved_resume_playlist(char *** out_playlist, int * out_count, int * out_index) {
+    resume_playlist_needs_lazy_order = false;
+    if (resume_file_index) {
+        file_browser_index_close(resume_file_index);
+        resume_file_index = NULL;
+    }
+    queue_resume_free(&restored_queue);
+    have_restored_queue = false;
+    if (restore_saved_queue(out_playlist, out_count, out_index)) return true;
+
+    song_row_t current;
+    if (metadata_db_get_song_by_path(current_settings.last_track, &current)) {
+        if (current_settings.last_source_kind == 2 && current_settings.last_source_name[0] &&
+            strcasecmp(current.tags.album, current_settings.last_source_name) == 0) {
+            if (restore_album(&current, out_playlist, out_count, out_index)) return true;
+        } else if (current_settings.last_source_kind == 1) {
+            if (restore_all_songs(out_playlist, out_count, out_index)) return true;
+        }
+    }
+    return restore_folder(out_playlist, out_count, out_index);
 }
 
 bool install_saved_resume_playlist(char ** resume_playlist, int resume_count) {

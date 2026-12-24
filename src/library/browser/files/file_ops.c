@@ -1,4 +1,5 @@
 #include "file_ops.h"
+#include "../../../core/storage/fd_write.h"
 #include "file_browser.h" /* file_browser_is_playable_name() */
 #include "../../artwork/support/library_endian.h" /* library_is_m3u_file() */
 #include "../../../hardware/usb/usb_mode_control.h"
@@ -88,17 +89,6 @@ static bool free_dest_path(char * out, size_t size, const char * dest_dir, const
     return false;
 }
 
-static bool write_all(int fd, const char * data, size_t size) {
-    while (size) {
-        ssize_t n = write(fd, data, size);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        data += n;
-        size -= (size_t) n;
-    }
-    return true;
-}
-
 static bool copy_file(const char * src, const char * dst, const struct stat * src_st, char * buffer) {
     int in = open(src, O_RDONLY);
     if (in < 0) return errno == ENOENT; /* gone since it was listed */
@@ -112,7 +102,7 @@ static bool copy_file(const char * src, const char * dst, const struct stat * sr
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) { ok = false; break; }
         if (n == 0) break;
-        if (!write_all(out, buffer, (size_t) n)) { ok = false; break; }
+        if (!fd_write_all(out, buffer, (size_t) n)) { ok = false; break; }
         unsynced += (size_t) n;
         if (unsynced >= COPY_SYNC_BYTES) {
             if (fdatasync(out) != 0) { ok = false; break; }

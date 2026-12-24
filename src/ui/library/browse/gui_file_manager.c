@@ -1,4 +1,5 @@
 #include "../../text/rendering/ui_label_text.h"
+#include "../../../core/text/string_list.h"
 #include "gui_file_manager.h"
 #include "lvgl/src/core/lv_obj_event_private.h"
 #include "gui_folder_actions.h"
@@ -72,7 +73,7 @@ static char operation_destination[PATH_MAX];
 static char progress_last[PATH_MAX + 512];
 
 static void clear_clipboard(void) {
-    gui_playlist_paths_free(clipboard, clipboard_count);
+    string_list_free(clipboard, clipboard_count);
     clipboard = NULL;
     clipboard_count = 0;
     update_clipboard_strip();
@@ -332,7 +333,7 @@ static bool selection_has_player_folder(void) {
     if (!file_browser_selected_paths(browser, &paths, &count)) return false;
     bool found = false;
     for (int i = 0; i < count && !found; i++) found = file_op_is_player_folder(paths[i], FILE_MANAGER_ROOT);
-    gui_playlist_paths_free(paths, count);
+    string_list_free(paths, count);
     return found;
 }
 
@@ -347,7 +348,7 @@ static void confirm_cb(lv_event_t * e) {
     int count;
     if (!file_browser_selected_paths(browser, &paths, &count)) return;
     start_operation(FILE_OP_DELETE, paths, count, NULL);
-    gui_playlist_paths_free(paths, count);
+    string_list_free(paths, count);
 }
 
 static void confirm_cancel_cb(lv_event_t * e) {
@@ -407,7 +408,7 @@ static void ask_rename(void) {
     int count;
     if (!file_browser_selected_paths(browser, &paths, &count)) return;
     snprintf(rename_path, sizeof(rename_path), "%s", paths[0]);
-    gui_playlist_paths_free(paths, count);
+    string_list_free(paths, count);
     show_text_entry(TR("Rename"), name_of(rename_path), false, false, rename_done_cb, NULL);
 }
 

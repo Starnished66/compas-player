@@ -12,68 +12,39 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+/* The response body of a buffered request, growing up to max_size. */
 typedef struct {
-    /* Exactly one of these is set, matching which http_get_* the caller used. */
-    uint8_t ** out_buffer;
-    size_t * out_buffer_size;
-    FILE * out_file;
-    size_t buffer_capacity;
-    size_t max_buffer_size; /* 0 for file sinks; buffered API responses are bounded */
-
-    http_progress_cb_t progress_cb;
-    void * progress_user_data;
-
-    /* Optional -- NULL/0 if the caller doesn't care. Filled in from the
-     * response's Content-Type header (before the body itself is touched),
-     * for callers that need to pick a decoder/file extension from the
-     * server's own declared type rather than guessing from the URL (a DLNA
-     * SetAVTransportURI's media URL is typically an opaque token with no
-     * extension at all). */
-    char * out_content_type;
-    size_t out_content_type_size;
-
-    /* Optional -- set only by redirect-following downloads. A 3xx response
-     * with a Location header fills this and its body is skipped, so a
-     * redirect page never lands in the destination file. */
-    char * out_location;
-    size_t out_location_size;
-    /* Set when the body passed max_buffer_size, so a chunked body without a
+    uint8_t * data;
+    size_t size;
+    size_t capacity;
+    size_t max_size;
+    uint64_t deadline_ms; /* 0 = none; checked after each chunk, never in the middle of one */
+    /* Set when the body passed max_size, so a chunked body without a
      * Content-Length still reports too large rather than an I/O error. */
     bool over_limit;
-} body_sink_t;
+} body_buffer_t;
 
-static bool sink_write(body_sink_t * sink, const uint8_t * data, size_t len, uint64_t total_written, uint64_t total_expected) {
-    if (sink->out_file) {
-        /* Enforce max_buffer_size limit when nonzero. */
-        if (sink->max_buffer_size > 0 && total_written > sink->max_buffer_size) {
-            sink->over_limit = true;
-            return false;
-        }
-        if (len > 0 && fwrite(data, 1, len, sink->out_file) != len) return false;
-    } else {
-        size_t old_size = *sink->out_buffer_size;
-        if (len > sink->max_buffer_size || old_size > sink->max_buffer_size - len) {
-            sink->over_limit = true;
-            return false;
-        }
-        size_t needed = old_size + len;
-        if (needed > sink->buffer_capacity) {
-            size_t capacity = sink->buffer_capacity ? sink->buffer_capacity : 4096;
-            while (capacity < needed) {
-                size_t next = capacity <= sink->max_buffer_size / 2 ? capacity * 2 : sink->max_buffer_size;
-                if (next <= capacity) return false;
-                capacity = next;
-            }
-            uint8_t * grown = realloc(*sink->out_buffer, capacity);
-            if (!grown) return false;
-            *sink->out_buffer = grown;
-            sink->buffer_capacity = capacity;
-        }
-        memcpy(*sink->out_buffer + old_size, data, len);
-        *sink->out_buffer_size = old_size + len;
+static bool body_append(body_buffer_t * body, const uint8_t * data, size_t len) {
+    if (len > body->max_size || body->size > body->max_size - len) {
+        body->over_limit = true;
+        return false;
     }
-    if (sink->progress_cb && !sink->progress_cb(total_written, total_expected, sink->progress_user_data)) return false;
-    return true;
+    size_t needed = body->size + len;
+    if (needed > body->capacity) {
+        size_t capacity = body->capacity ? body->capacity : 4096;
+        while (capacity < needed) {
+            size_t next = capacity <= body->max_size / 2 ? capacity * 2 : body->max_size;
+            if (next <= capacity) return false;
+            capacity = next;
+        }
+        uint8_t * grown = realloc(body->data, capacity);
+        if (!grown) return false;
+        body->data = grown;
+        body->capacity = capacity;
+    }
+    memcpy(body->data + body->size, data, len);
+    body->size = needed;
+    return body->deadline_ms == 0 || monotonic_ms() < body->deadline_ms;
 }
 
 /* Reads the response body per RFC 7230 -- either exactly content_length
@@ -81,11 +52,10 @@ static bool sink_write(body_sink_t * sink, const uint8_t * data, size_t len, uin
  * zero-size chunk. Any trailing headers after the last chunk are read and
  * discarded (rarely used in practice, but must not be left on the wire /
  * misparsed as a new response). */
-static bool read_body(http_conn_reader_t * r, bool is_chunked, bool has_length, uint64_t content_length, body_sink_t * sink) {
+static bool read_body(http_conn_reader_t * r, bool is_chunked, bool has_length, uint64_t content_length, body_buffer_t * body) {
     uint8_t chunk[HTTP_CONN_READ_CHUNK];
 
     if (is_chunked) {
-        uint64_t total = 0;
         for (;;) {
             char size_line[64];
             if (!http_conn_reader_line(r, size_line, sizeof(size_line))) return false;
@@ -98,8 +68,7 @@ static bool read_body(http_conn_reader_t * r, bool is_chunked, bool has_length, 
             while (remaining > 0) {
                 size_t take = remaining < sizeof(chunk) ? (size_t) remaining : sizeof(chunk);
                 if (!http_conn_reader_read_exact(r, chunk, take)) return false;
-                total += take;
-                if (!sink_write(sink, chunk, take, total, 0)) return false;
+                if (!body_append(body, chunk, take)) return false;
                 remaining -= take;
             }
 
@@ -112,21 +81,19 @@ static bool read_body(http_conn_reader_t * r, bool is_chunked, bool has_length, 
         return true;
     }
 
-    uint64_t remaining = content_length, total = 0;
+    uint64_t remaining = content_length;
     while (!has_length || remaining > 0) {
         size_t take = has_length && remaining < sizeof(chunk) ? (size_t)remaining : sizeof(chunk);
         int n = http_conn_reader_read_some(r, chunk, take);
         if (n <= 0) return n == 0 && !has_length;
-        total += (size_t)n;
-        if (!sink_write(sink, chunk, (size_t)n, total, has_length ? content_length : 0)) return false;
+        if (!body_append(body, chunk, (size_t)n)) return false;
         if (has_length) remaining -= (size_t)n;
     }
     return true;
 }
 
 /* Writes exactly len bytes of data (headers or a POST body -- either way,
- * just a byte buffer to the wire), retrying short writes -- shared by
- * do_request() below. */
+ * just a byte buffer to the wire), retrying short writes. */
 static bool write_all(http_conn_t * conn, const uint8_t * data, size_t len) {
     size_t sent = 0;
     while (sent < len) {
@@ -140,228 +107,16 @@ static bool write_all(http_conn_t * conn, const uint8_t * data, size_t len) {
     return true;
 }
 
-static bool read_response(http_conn_t * conn, int * out_status, body_sink_t * sink); /* defined below -- shared by do_request() */
-
-/* Headers and body are written as two separate write_all() calls rather than one
- * combined buffer, since a POST body's own size is unbounded (unlike the
- * fixed-size `request` header buffer GET/POST already uses) -- concatenating
- * them into one buffer would mean either a second malloc'd copy of the
- * whole body or an arbitrary size cap neither GET nor POST currently has. */
-static bool do_request(const char * url, bool verify_tls, int * out_status, body_sink_t * sink,
-                       uint32_t connect_timeout_ms, uint32_t read_timeout_ms, http_cancel_token_t * cancel,
-                       bool post, const char * content_type, const uint8_t * body, size_t body_size) {
-    bool is_https;
-    char host[256], port[16], path[2048];
-    if (!http_conn_parse_url(url, &is_https, host, sizeof(host), port, sizeof(port), path, sizeof(path))) {
-        DBG_LOG("http_client: parse_url failed for '%s'\n", url);
-        return false;
-    }
-
-    http_conn_t conn;
-    http_conn_error_t conn_error;
-    if (!http_conn_open_ex(&conn, host, port, is_https, verify_tls, connect_timeout_ms, read_timeout_ms,
-                           cancel, &conn_error)) {
-        DBG_LOG("http_client: conn_open failed for host='%s' port='%s' https=%d\n", host, port, is_https);
-        http_conn_close(&conn);
-        return false;
-    }
-
-    char authority[280];
-    if (!http_format_host(authority, sizeof(authority), host, port, is_https)) {
-        http_conn_close(&conn);
-        return false;
-    }
-    char request[2560];
-    int req_len;
-    if (post) {
-        req_len = snprintf(request, sizeof(request),
-                           "POST %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Compas/compas_player\r\n"
-                           "Content-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-                           path, authority, content_type, body_size);
-    } else {
-        req_len = snprintf(request, sizeof(request),
-                           "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Compas/compas_player\r\nConnection: close\r\n\r\n",
-                           path, authority);
-    }
-    if (req_len < 0 || (size_t) req_len >= sizeof(request)) {
-        DBG_LOG("http_client: request too long for path='%s'\n", path);
-        http_conn_close(&conn);
-        return false;
-    }
-
-    if (!write_all(&conn, (const uint8_t *) request, (size_t) req_len) ||
-        (post && body_size > 0 && !write_all(&conn, body, body_size))) {
-        http_conn_close(&conn);
-        return false;
-    }
-
-    bool ok = read_response(&conn, out_status, sink);
-    http_conn_close(&conn);
-    return ok;
-}
-
-static bool do_get_ex(const char * url, bool verify_tls, int * out_status, body_sink_t * sink,
-                      uint32_t connect_timeout_ms, uint32_t read_timeout_ms, http_cancel_token_t * cancel) {
-    return do_request(url, verify_tls, out_status, sink, connect_timeout_ms, read_timeout_ms, cancel,
-                      false, NULL, NULL, 0);
-}
-
-static bool do_get(const char * url, bool verify_tls, int * out_status, body_sink_t * sink) {
-    return do_get_ex(url, verify_tls, out_status, sink, 0, 0, NULL);
-}
-
-
-
 static bool read_content_type(void * ctx, const char * name, char * value) {
-    body_sink_t * sink = ctx;
-    if (strcasecmp(name, "Content-Type") == 0 && sink->out_content_type && sink->out_content_type_size) {
+    http_file_result_t * result = ctx;
+    if (strcasecmp(name, "Content-Type") == 0) {
         /* Callers only need the bare MIME type to pick a decoder/extension. */
         char * semi = strchr(value, ';');
         if (semi) *semi = '\0';
-        snprintf(sink->out_content_type, sink->out_content_type_size, "%s", value);
+        snprintf(result->content_type, sizeof(result->content_type), "%s", value);
     }
     return true;
 }
-
-/* Reads a response (status line, headers, body) off an already-open
- * connection whose request has already been fully written -- shared tail
- * end of do_request() below, since a GET and a POST response are read
- * identically once the request itself is on the wire. */
-static bool read_response(http_conn_t * conn, int * out_status, body_sink_t * sink) {
-    http_conn_reader_t reader;
-    memset(&reader, 0, sizeof(reader));
-    reader.conn = conn;
-
-    http_head_t head = { .location = sink->out_location, .location_size = sink->out_location_size,
-                         .allow_header_eof = true };
-    if (http_conn_read_head(&reader, &head, read_content_type, sink) != HTTP_HEAD_OK)
-        return false;
-    int status = head.status;
-    bool is_chunked = head.chunked;
-    uint64_t content_length = head.content_length;
-    DBG_LOG("http_client: status=%d content_length=%llu chunked=%d\n", status,
-            (unsigned long long) content_length, is_chunked);
-
-    if (sink->out_location && sink->out_location[0] && status >= 300 && status < 400) {
-        *out_status = status; /* the caller follows it; the connection closes */
-        return true;
-    }
-
-    if (sink->out_buffer && !is_chunked && content_length > sink->max_buffer_size) {
-        DBG_LOG("http_client: refusing oversized buffered response (%llu > %zu)\n",
-                (unsigned long long) content_length, sink->max_buffer_size);
-        return false;
-    }
-
-    if (status == 204 || status == 304) { *out_status = status; return true; }
-    if (!read_body(&reader, is_chunked, head.has_length, content_length, sink)) {
-        DBG_LOG("http_client: read_body failed (chunked=%d content_length=%llu)\n", is_chunked,
-                (unsigned long long) content_length);
-        return false;
-    }
-
-    *out_status = status;
-    return true;
-}
-
-bool http_get_to_file(const char * url, bool verify_tls, const char * dest_path,
-                       http_progress_cb_t progress_cb, void * progress_user_data) {
-    return http_get_to_file_ex(url, verify_tls, dest_path, progress_cb, progress_user_data, NULL, 0);
-}
-
-bool http_get_to_file_ex(const char * url, bool verify_tls, const char * dest_path,
-                          http_progress_cb_t progress_cb, void * progress_user_data,
-                          char * out_content_type, size_t out_content_type_size) {
-    if (out_content_type && out_content_type_size > 0) out_content_type[0] = '\0';
-
-    FILE * f = fopen(dest_path, "wb");
-    if (!f) return false;
-
-    int status = 0;
-    body_sink_t sink = { .out_buffer = NULL, .out_buffer_size = NULL, .out_file = f,
-                          .buffer_capacity = 0, .max_buffer_size = 0,
-                          .progress_cb = progress_cb, .progress_user_data = progress_user_data,
-                          .out_content_type = out_content_type, .out_content_type_size = out_content_type_size };
-    bool ok = do_get(url, verify_tls, &status, &sink);
-    fclose(f);
-
-    if (!ok || status < 200 || status >= 300) {
-        remove(dest_path);
-        return false;
-    }
-    return true;
-}
-
-#define HTTP_FILE_DOWNLOAD_DEFAULT_MAX_BYTES (2ULL * 1024 * 1024 * 1024)
-
-bool http_get_to_file_bounded(const char * url, bool verify_tls, const char * dest_path, size_t max_body_size,
-                               http_progress_cb_t progress_cb, void * progress_user_data) {
-    FILE * f = fopen(dest_path, "wb");
-    if (!f) return false;
-
-    int status = 0;
-    body_sink_t sink = { .out_buffer = NULL, .out_buffer_size = NULL, .out_file = f,
-                          .buffer_capacity = 0,
-                          .max_buffer_size = max_body_size > 0 ? max_body_size : HTTP_FILE_DOWNLOAD_DEFAULT_MAX_BYTES,
-                          .progress_cb = progress_cb, .progress_user_data = progress_user_data,
-                          .out_content_type = NULL, .out_content_type_size = 0 };
-    bool ok = do_get(url, verify_tls, &status, &sink);
-    fclose(f);
-
-    if (!ok || status < 200 || status >= 300) {
-        remove(dest_path);
-        return false;
-    }
-    return true;
-}
-
-bool http_get_to_file_cancelable(const char * url, bool verify_tls, const char * dest_path,
-                                  http_progress_cb_t progress_cb, void * progress_user_data,
-                                  uint32_t connect_timeout_ms, uint32_t read_timeout_ms,
-                                  http_cancel_token_t * cancel) {
-    FILE * f = fopen(dest_path, "wb");
-    if (!f) return false;
-
-    int status = 0;
-    body_sink_t sink = { .out_buffer = NULL, .out_buffer_size = NULL, .out_file = f,
-                          .buffer_capacity = 0, .max_buffer_size = HTTP_FILE_DOWNLOAD_DEFAULT_MAX_BYTES,
-                          .progress_cb = progress_cb, .progress_user_data = progress_user_data,
-                          .out_content_type = NULL, .out_content_type_size = 0 };
-    bool ok = do_get_ex(url, verify_tls, &status, &sink, connect_timeout_ms, read_timeout_ms, cancel);
-    fclose(f);
-
-    if (!ok || status < 200 || status >= 300) {
-        remove(dest_path);
-        return false;
-    }
-    return true;
-}
-
-bool http_get_to_file_redirects(const char * url, bool verify_tls, const char * dest_path, size_t max_body_size,
-                                http_progress_cb_t progress_cb, void * progress_user_data,
-                                uint32_t connect_timeout_ms, uint32_t read_timeout_ms,
-                                http_cancel_token_t * cancel, int max_redirects, int * out_status) {
-    if (out_status) *out_status = 0;
-    FILE *file = fopen(dest_path, "wb");
-    if (!file) return false;
-    http_file_request_t request = { .url = url, .verify_tls = verify_tls,
-        .max_bytes = max_body_size ? max_body_size : HTTP_FILE_DOWNLOAD_DEFAULT_MAX_BYTES,
-        .max_redirects = max_redirects > 0 ? (unsigned)max_redirects : 0,
-        .connect_timeout_ms = connect_timeout_ms, .read_timeout_ms = read_timeout_ms };
-    http_file_result_t result;
-    bool ok = http_get_to_open_file(&request, file, cancel, progress_cb, progress_user_data, &result);
-    if (fclose(file) != 0) ok = false;
-    if (out_status) *out_status = result.status;
-    if (!ok || result.status < 200 || result.status >= 300) {
-        remove(dest_path);
-        return false;
-    }
-    return true;
-}
-
-/* ---- Extended request API (http_client.h's own comment explains why
- * this is new, separate code rather than a rework of do_get()/do_post()
- * above) ---- */
 
 #define HTTP_REQUEST_DEFAULT_MAX_RESPONSE (2U * 1024U * 1024U)
 
@@ -529,31 +284,13 @@ static const char * http_method_to_string(http_method_t m) {
     return "GET";
 }
 
-/* Total elapsed-time cap across body reads, implemented via the SAME
- * per-chunk progress-callback hook sink_write() already calls (and
- * already lets a caller abort by returning false) -- no change needed to
- * read_body()/sink_write() themselves. Checked once per chunk, so this
- * can only fire between chunks, not preempt mid-chunk -- matches
- * http_client.h's own "checked between body chunks, not a hard
- * preemption" documentation for total_timeout_ms exactly. */
-typedef struct {
-    uint64_t deadline_ms; /* 0 = no deadline */
-} total_timeout_ctx_t;
-
-static bool total_timeout_progress_cb(uint64_t downloaded, uint64_t total, void * user_data) {
-    (void) downloaded;
-    (void) total;
-    const total_timeout_ctx_t * ctx = (const total_timeout_ctx_t *) user_data;
-    return ctx->deadline_ms == 0 || monotonic_ms() < ctx->deadline_ms;
-}
-
 /* Builds and sends the request line + headers (+ body, if any) on an
  * already-open connection. Caller-supplied headers (req->headers[]) take
  * precedence for Host/User-Agent/Content-Type/Content-Length/Connection
  * over this function's own defaults for each -- checked case-
  * insensitively via http_headers_get() -- so a plugin that wants a custom
  * User-Agent isn't silently overridden. */
-static bool send_request_ex(http_conn_t * conn, const http_request_t * req, const char * host, const char * port, const char * path) {
+static bool send_request(http_conn_t * conn, const http_request_t * req, const char * host, const char * port, const char * path) {
     /* Defense in depth -- http_request_ex() already validates every
      * plugin-supplied header once at the top level (see its own comment),
      * so this should never actually trigger; kept here anyway as the
@@ -621,14 +358,10 @@ static bool store_response_header(void * ctx, const char * name, char * value) {
     return true;
 }
 
-/* Like read_response() (shared by do_get()/do_post() above), but captures
- * every response header (bounded by HTTP_MAX_HEADERS) into resp instead
- * of only the 3 read_response() cares about, and separately reports a
- * 3xx's Location header for the redirect-following loop below. Reuses
- * read_body()/sink_write() completely unchanged for the body itself --
- * capturing more headers doesn't change body framing at all. */
-static bool read_response_ex(http_conn_t * conn, http_response_t * resp, body_sink_t * sink,
-                              char * out_location, size_t out_location_size, bool head_only) {
+/* Reads the whole response: its headers (up to HTTP_MAX_HEADERS) into resp and
+ * a 3xx's Location, for following it, into out_location. */
+static bool read_response(http_conn_t * conn, http_response_t * resp, body_buffer_t * body,
+                          char * out_location, size_t out_location_size, bool head_only) {
     http_conn_reader_t reader;
     memset(&reader, 0, sizeof(reader));
     reader.conn = conn;
@@ -645,25 +378,51 @@ static bool read_response_ex(http_conn_t * conn, http_response_t * resp, body_si
 
     if (head_only || head.status == 204 || head.status == 304) return true; /* no body to read for HEAD, regardless of what headers claim */
 
-    if (!is_chunked && content_length > sink->max_buffer_size) {
+    if (!is_chunked && content_length > body->max_size) {
         resp->error = HTTP_ERR_RESPONSE_TOO_LARGE;
         return false;
     }
 
-    if (!read_body(&reader, is_chunked, head.has_length, content_length, sink)) {
-        if (sink->over_limit) resp->error = HTTP_ERR_RESPONSE_TOO_LARGE;
+    if (!read_body(&reader, is_chunked, head.has_length, content_length, body)) {
+        if (body->over_limit) resp->error = HTTP_ERR_RESPONSE_TOO_LARGE;
         else resp->error = conn->last_read_timed_out ? HTTP_ERR_TIMEOUT : HTTP_ERR_IO;
         return false;
     }
     return true;
 }
 
-static bool cancel_requested(http_cancel_token_t * cancel) {
-    if (!cancel) return false;
-    pthread_mutex_lock(&cancel->mutex);
-    bool requested = cancel->cancel_requested;
-    pthread_mutex_unlock(&cancel->mutex);
-    return requested;
+/* Checks where a redirect leads and adapts the request to it. */
+static bool prepare_redirect(http_request_t * req, http_response_t * resp, const char * location,
+                             bool is_https, const char * host, const char * port) {
+    bool new_is_https;
+    char new_host[256], new_port[16], new_path[2048];
+    if (!http_conn_parse_url(location, &new_is_https, new_host, sizeof(new_host), new_port, sizeof(new_port),
+                              new_path, sizeof(new_path))) {
+        /* Shouldn't happen -- is_redirect already confirmed an
+         * http(s):// prefix -- but never follow a Location this
+         * function can't itself parse safely. */
+        resp->error = HTTP_ERR_INVALID_URL;
+        return false;
+    }
+
+    /* Refuse HTTPS -> HTTP downgrade redirect when verify_tls is active. */
+    if (is_https && !new_is_https && req->verify_tls) {
+        DBG_LOG("http_client: http_request_ex refusing https->http downgrade redirect to '%s'\n", location);
+        resp->error = HTTP_ERR_INSECURE_REDIRECT;
+        return false;
+    }
+
+    /* Strip sensitive credential headers on cross-origin redirect. */
+    if (!http_same_origin(is_https, host, port, new_is_https, new_host, new_port)) {
+        DBG_LOG("http_client: http_request_ex cross-origin redirect (%s:%s -> %s:%s) -- stripping credential headers\n",
+                host, port, new_host, new_port);
+        http_strip_sensitive_headers(req->headers, &req->header_count);
+        if (req->long_header_value && http_header_name_is_sensitive(req->long_header_name))
+            req->long_header_value = NULL;
+    }
+
+    http_apply_redirect_method_semantics(req, resp->status);
+    return true;
 }
 
 /* NOTE: req is intentionally non-const here (unlike the public
@@ -674,7 +433,7 @@ static bool cancel_requested(http_cancel_token_t * cancel) {
  * own struct is never touched. */
 static bool http_request_ex_internal(http_request_t * req, http_cancel_token_t * cancel, http_response_t * resp,
                                       const char * url, int redirects_left, uint64_t absolute_deadline_ms) {
-    if (cancel_requested(cancel)) {
+    if (http_cancel_token_is_cancelled(cancel)) {
         resp->error = HTTP_ERR_CANCELLED;
         return false;
     }
@@ -705,33 +464,26 @@ static bool http_request_ex_internal(http_request_t * req, http_cancel_token_t *
         return false;
     }
 
-    if (!send_request_ex(&conn, req, host, port, path)) {
+    if (!send_request(&conn, req, host, port, path)) {
         http_conn_close(&conn);
-        resp->error = cancel_requested(cancel) ? HTTP_ERR_CANCELLED : HTTP_ERR_IO;
+        resp->error = http_cancel_token_is_cancelled(cancel) ? HTTP_ERR_CANCELLED : HTTP_ERR_IO;
         return false;
     }
 
     size_t max_bytes = req->max_response_bytes > 0 ? req->max_response_bytes : HTTP_REQUEST_DEFAULT_MAX_RESPONSE;
-    uint8_t * body = NULL;
-    size_t body_size = 0;
-    total_timeout_ctx_t timeout_ctx = { .deadline_ms = absolute_deadline_ms };
-    body_sink_t sink = { .out_buffer = &body, .out_buffer_size = &body_size, .out_file = NULL,
-                          .buffer_capacity = 0, .max_buffer_size = max_bytes,
-                          .progress_cb = absolute_deadline_ms != 0 ? total_timeout_progress_cb : NULL,
-                          .progress_user_data = &timeout_ctx,
-                          .out_content_type = NULL, .out_content_type_size = 0 };
+    body_buffer_t body = { .max_size = max_bytes, .deadline_ms = absolute_deadline_ms };
 
     char location[2048];
     bool head_only = req->method == HTTP_METHOD_HEAD;
-    bool ok = read_response_ex(&conn, resp, &sink, location, sizeof(location), head_only);
+    bool ok = read_response(&conn, resp, &body, location, sizeof(location), head_only);
     http_conn_close(&conn);
 
     if (!ok) {
-        free(body);
-        /* A body read aborted by total_timeout_progress_cb() leaves
+        free(body.data);
+        /* A body read stopped at the deadline leaves
          * conn.last_read_timed_out false because the socket read succeeded, so
          * check cancel and absolute_deadline_ms directly to classify the error. */
-        if (cancel_requested(cancel)) resp->error = HTTP_ERR_CANCELLED;
+        if (http_cancel_token_is_cancelled(cancel)) resp->error = HTTP_ERR_CANCELLED;
         else if (absolute_deadline_ms != 0 && monotonic_ms() >= absolute_deadline_ms) resp->error = HTTP_ERR_TIMEOUT;
         return false;
     }
@@ -740,38 +492,11 @@ static bool http_request_ex_internal(http_request_t * req, http_cancel_token_t *
                         (strncasecmp(location, "http://", 7) == 0 || strncasecmp(location, "https://", 8) == 0);
 
     if (is_redirect && redirects_left > 0) {
-        bool new_is_https;
-        char new_host[256], new_port[16], new_path[2048];
-        if (!http_conn_parse_url(location, &new_is_https, new_host, sizeof(new_host), new_port, sizeof(new_port),
-                                  new_path, sizeof(new_path))) {
-            /* Shouldn't happen -- is_redirect already confirmed an
-             * http(s):// prefix -- but never follow a Location this
-             * function can't itself parse safely. */
-            free(body);
-            resp->error = HTTP_ERR_INVALID_URL;
+        if (!prepare_redirect(req, resp, location, is_https, host, port)) {
+            free(body.data);
             return false;
         }
-
-        /* Refuse HTTPS -> HTTP downgrade redirect when verify_tls is active. */
-        if (is_https && !new_is_https && req->verify_tls) {
-            free(body);
-            DBG_LOG("http_client: http_request_ex refusing https->http downgrade redirect to '%s'\n", location);
-            resp->error = HTTP_ERR_INSECURE_REDIRECT;
-            return false;
-        }
-
-        /* Strip sensitive credential headers on cross-origin redirect. */
-        if (!http_same_origin(is_https, host, port, new_is_https, new_host, new_port)) {
-            DBG_LOG("http_client: http_request_ex cross-origin redirect (%s:%s -> %s:%s) -- stripping credential headers\n",
-                    host, port, new_host, new_port);
-            http_strip_sensitive_headers(req->headers, &req->header_count);
-            if (req->long_header_value && http_header_name_is_sensitive(req->long_header_name))
-                req->long_header_value = NULL;
-        }
-
-        http_apply_redirect_method_semantics(req, resp->status);
-
-        free(body);
+        free(body.data);
         DBG_LOG("http_client: http_request_ex following redirect status=%d to '%s'\n", resp->status, location);
         memset(resp, 0, sizeof(*resp)); /* each hop gets its own fresh header list, not an accumulation across redirects */
         return http_request_ex_internal(req, cancel, resp, location, redirects_left - 1, absolute_deadline_ms);
@@ -787,13 +512,13 @@ static bool http_request_ex_internal(http_request_t * req, http_cancel_token_t *
      * transport result instead (matching curl's own --max-redirs 0
      * convention), not an error. */
     if (is_redirect && redirects_left != req->redirect_limit) {
-        free(body);
+        free(body.data);
         resp->error = HTTP_ERR_TOO_MANY_REDIRECTS;
         return false;
     }
 
-    resp->body = body;
-    resp->body_len = body_size;
+    resp->body = body.data;
+    resp->body_len = body.size;
     resp->error = HTTP_ERR_NONE;
     return true;
 }
@@ -940,10 +665,8 @@ static bool file_read_body(http_conn_reader_t *r, file_transfer_t *t, const http
 
 static bool file_read_response(http_conn_t *conn, file_transfer_t *t, char *location, size_t location_size) {
     http_conn_reader_t reader = { .conn = conn };
-    body_sink_t metadata = { .out_content_type = t->result->content_type,
-                             .out_content_type_size = sizeof(t->result->content_type) };
     http_head_t head = { .location = location, .location_size = location_size, .strict = true };
-    http_head_result_t parsed = http_conn_read_head(&reader, &head, read_content_type, &metadata);
+    http_head_result_t parsed = http_conn_read_head(&reader, &head, read_content_type, t->result);
     t->result->status = head.status;
     if (parsed != HTTP_HEAD_OK) return false;
     if (head.status >= 300 && head.status < 400) return true;

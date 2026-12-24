@@ -426,6 +426,82 @@ static void default_car_mode_gains(player_settings_t * out) {
         out->car_mode_saved_gain_mode = gain;
 }
 
+static void set_connection_defaults(player_settings_t * out) {
+    out->subsonic_url[0] = '\0';
+    out->subsonic_username[0] = '\0';
+    out->subsonic_password[0] = '\0';
+    out->subsonic_verify_tls = true;
+    out->subsonic_stream_quality = 0;
+    out->subsonic_download_subfolder[0] = '\0';
+    out->files_root[0] = '\0';
+    out->subsonic_download_layout = 0;
+    memset(out->subsonic_saved, 0, sizeof(out->subsonic_saved));
+    out->subsonic_saved_count = 0;
+    out->bt_volume_sync_enabled = true;
+    out->dac_filter = 0;
+    out->dac_nos = false;
+    out->dac_dre = true;
+    out->usb_dsd_output = USB_DSD_OUTPUT_PCM;
+    out->dsd_gain_db = 0;
+    out->bt_dac_mode_enabled = false;
+    out->bt_speexrate_enabled = true;
+    out->bt_sample_rate = 0;
+    out->bt_device_rate_count = 0;
+    memset(out->bt_device_rates, 0, sizeof(out->bt_device_rates));
+    out->bt_ssc_device_count = 0;
+    memset(out->bt_ssc_devices, 0, sizeof(out->bt_ssc_devices));
+    out->bt_rc_trusted_count = 0;
+    memset(out->bt_rc_trusted, 0, sizeof(out->bt_rc_trusted));
+    snprintf(out->bt_codec, sizeof(out->bt_codec), "auto");
+    out->bt_last_output_mac[0] = '\0';
+    out->bt_hide_unnamed_devices = true;
+    out->wifi_restore_at_startup = false;
+    out->bt_restore_at_startup = false;
+    out->wifi_last_on = false;
+    out->bt_last_on = false;
+    out->wifi_dac_mode_enabled = false;
+    out->dlna_renderer_enabled = false;
+    out->remote_control_enabled = false;
+    out->remote_control_pin[0] = '\0';
+}
+
+static void set_screen_and_power_defaults(player_settings_t * out) {
+    out->screen_timeout_enabled = true;
+    out->screen_timeout_seconds = 30;
+    out->screen_dimming_enabled = true;
+    out->screen_dim_delay_seconds = 10;
+    out->hide_player_topbar = true;
+    out->hide_player_back_button = false;
+    out->topbar_hidden_elements = 0;
+    out->topbar_clock_position = TOPBAR_CLOCK_CENTER;
+    out->screen_upside_down = false;
+    out->led_indicator_enabled = true;
+    out->db_logging_enabled = false; /* opt-in developer diagnostic, off by default */
+    out->screenshot_combo_enabled = false;
+    out->charge_limiter_enabled = false; /* opt-in: a real behavior change the user should choose, not a default surprise */
+    out->charge_limit_percent = 85;
+    out->safe_charging_enabled = false; /* off means leave the PMIC charge-current setting untouched */
+    out->show_battery_percent = true; /* on by default -- matches every previous version's always-on behavior */
+    out->show_artist_images = true;
+}
+
+static void set_library_defaults(player_settings_t * out) {
+    out->auto_update_library = false;
+    out->join_albums = false;
+    out->peq_graph_include_preamp = false;
+    out->file_sort_mode = 0;
+    out->file_sort_reverse = false;
+    out->album_sort_mode = 0;
+    out->album_sort_reverse = false;
+    out->all_songs_sort_mode = 0;
+    out->all_songs_sort_reverse = false;
+    out->artist_albums_sort_mode = 0;
+    out->artist_albums_sort_reverse = false;
+    out->album_artist_albums_sort_mode = 0;
+    out->album_artist_albums_sort_reverse = false;
+    out->genre_view_mode = 0;
+}
+
 static void set_defaults(player_settings_t * out) {
     out->native_audio_migrated = false;
     out->native_gain_mode = -1;
@@ -470,73 +546,9 @@ static void set_defaults(player_settings_t * out) {
     out->inline_remote_enabled = true;
     out->lyrics_enabled = true;
     out->lyrics_keep_screen_on = true;
-    out->subsonic_url[0] = '\0';
-    out->subsonic_username[0] = '\0';
-    out->subsonic_password[0] = '\0';
-    out->subsonic_verify_tls = true;
-    out->subsonic_stream_quality = 0;
-    out->subsonic_download_subfolder[0] = '\0';
-    out->files_root[0] = '\0';
-    out->subsonic_download_layout = 0;
-    memset(out->subsonic_saved, 0, sizeof(out->subsonic_saved));
-    out->subsonic_saved_count = 0;
-    out->bt_volume_sync_enabled = true;
-    out->dac_filter = 0;
-    out->dac_nos = false;
-    out->dac_dre = true;
-    out->usb_dsd_output = USB_DSD_OUTPUT_PCM;
-    out->dsd_gain_db = 0;
-    out->bt_dac_mode_enabled = false;
-    out->bt_speexrate_enabled = true;
-    out->bt_sample_rate = 0;
-    out->bt_device_rate_count = 0;
-    memset(out->bt_device_rates, 0, sizeof(out->bt_device_rates));
-    out->bt_ssc_device_count = 0;
-    memset(out->bt_ssc_devices, 0, sizeof(out->bt_ssc_devices));
-    out->bt_rc_trusted_count = 0;
-    memset(out->bt_rc_trusted, 0, sizeof(out->bt_rc_trusted));
-    snprintf(out->bt_codec, sizeof(out->bt_codec), "auto");
-    out->bt_last_output_mac[0] = '\0';
-    out->bt_hide_unnamed_devices = true;
-    out->wifi_restore_at_startup = false;
-    out->bt_restore_at_startup = false;
-    out->wifi_last_on = false;
-    out->bt_last_on = false;
-    out->wifi_dac_mode_enabled = false;
-    out->dlna_renderer_enabled = false;
-    out->remote_control_enabled = false;
-    out->remote_control_pin[0] = '\0';
-    out->screen_timeout_enabled = true;
-    out->screen_timeout_seconds = 30;
-    out->screen_dimming_enabled = true;
-    out->screen_dim_delay_seconds = 10;
-    out->hide_player_topbar = true;
-    out->hide_player_back_button = false;
-    out->topbar_hidden_elements = 0;
-    out->topbar_clock_position = TOPBAR_CLOCK_CENTER;
-    out->screen_upside_down = false;
-    out->led_indicator_enabled = true;
-    out->db_logging_enabled = false; /* opt-in developer diagnostic, off by default */
-    out->screenshot_combo_enabled = false;
-    out->charge_limiter_enabled = false; /* opt-in: a real behavior change the user should choose, not a default surprise */
-    out->charge_limit_percent = 85;
-    out->safe_charging_enabled = false; /* off means leave the PMIC charge-current setting untouched */
-    out->show_battery_percent = true; /* on by default -- matches every previous version's always-on behavior */
-    out->show_artist_images = true;
-    out->auto_update_library = false;
-    out->join_albums = false;
-    out->peq_graph_include_preamp = false;
-    out->file_sort_mode = 0;
-    out->file_sort_reverse = false;
-    out->album_sort_mode = 0;
-    out->album_sort_reverse = false;
-    out->all_songs_sort_mode = 0;
-    out->all_songs_sort_reverse = false;
-    out->artist_albums_sort_mode = 0;
-    out->artist_albums_sort_reverse = false;
-    out->album_artist_albums_sort_mode = 0;
-    out->album_artist_albums_sort_reverse = false;
-    out->genre_view_mode = 0;
+    set_connection_defaults(out);
+    set_screen_and_power_defaults(out);
+    set_library_defaults(out);
     /* Defaults on: a device left screen-off with idle_shutdown_enabled=false
      * sits at full power indefinitely. Suspend-to-RAM (not a full poweroff)
      * avoids resetting the music queue. 10 minutes (IDLE_SHUTDOWN_STEPS min)

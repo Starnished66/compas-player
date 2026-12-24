@@ -17,6 +17,7 @@
 #include "gui_play_through.h"
 #include "../../core/persistence/native_audio_settings.h"
 #include "../../audio/effects/peq.h"
+#include "../library/browse/gui_library.h"
 
 static lv_obj_t * settings_crossfade_toggle_img = NULL;
 static lv_obj_t * settings_gapless_toggle_img = NULL;
@@ -91,9 +92,6 @@ static void refresh_audio_summaries(lv_event_t * e) {
 }
 
 static lv_obj_t * build_library_category_screen(void);
-
-/* Not declared in any header: defined in gui_library_scan.c. */
-extern void show_library_refresh_all_covers_prompt(void);
 
 
 void gui_settings_open_playback(void) {

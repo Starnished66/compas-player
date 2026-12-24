@@ -1,4 +1,5 @@
 #include "player_inline_lyrics.h"
+#include "player_lyrics_perf.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -24,7 +25,7 @@
 #define PLAYER_LYRICS_GEOMETRY_OBJECT_COUNT 4
 #define PLAYER_TIMELINE_COVER_LIVE_DECORATION_MAX 8
 
-static player_inline_lyrics_view_t player_inline_view;
+player_inline_lyrics_view_t player_inline_view;
 static lv_obj_t * player_inline_hit_targets[PLAYER_MAX_HIT_TARGETS];
 static unsigned player_inline_hit_target_count;
 static lv_obj_t * player_inline_controls[PLAYER_MAX_LYRICS_CONTROLS];
@@ -69,7 +70,6 @@ static player_inline_cover_info_t player_inline_cover_info(void) {
     (void) player_inline_view.query_cover(&info);
     return info;
 }
-
 
 typedef struct {
     lv_obj_t * obj;
@@ -492,158 +492,81 @@ static bool player_timeline_cover_cache_eligible(lv_anim_timeline_t * timeline) 
     return card_count == player_layouts_timeline_animation_count_for_obj(timeline, cover_card);
 }
 
-static bool player_timeline_cover_snapshot_is_opaque(const lv_draw_buf_t * frame) {
-    if (!frame || !frame->data || frame->header.cf != LV_COLOR_FORMAT_ARGB8888 ||
-        frame->header.stride < (uint64_t) frame->header.w * 4U ||
-        (uint64_t) frame->header.stride * frame->header.h > frame->data_size) return false;
-    for (uint32_t y = 0; y < frame->header.h; ++y) {
-        const uint8_t * row = frame->data + (size_t) y * frame->header.stride;
-        for (uint32_t x = 0; x < frame->header.w; ++x)
-            if (row[(size_t) x * 4U + 3U] != LV_OPA_COVER) return false;
+/* Decorations of a round cover that stay live over its snapshot. False if one of them rules the snapshot out. */
+static bool find_live_decorations(lv_anim_timeline_t * timeline,
+                                  lv_obj_t * decorations[PLAYER_TIMELINE_COVER_LIVE_DECORATION_MAX],
+                                  unsigned * count) {
+    for (uint32_t i = 0; i < lv_obj_get_child_count(cover_card); ++i) {
+        lv_obj_t * child = lv_obj_get_child(cover_card, i);
+        if (child == cover_img || child == player_timeline_cover_fade ||
+            lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) continue;
+        if (player_layouts_timeline_has_animation_for_obj(timeline, child) ||
+            !player_timeline_cover_live_circle_decoration(child) ||
+            *count >= PLAYER_TIMELINE_COVER_LIVE_DECORATION_MAX) return false;
+        decorations[(*count)++] = child;
     }
     return true;
 }
 
-static void player_timeline_cover_snapshot_take(lv_anim_timeline_t * timeline) {
-    if (!cover_img || !cover_card || player_timeline_cover_frame ||
-        !player_timeline_cover_cache_eligible(timeline)) return;
-    const void * source = lv_image_get_src(cover_img);
-    if (!source) return;
-    int32_t current_w = lv_obj_get_width(cover_card);
-    int32_t current_h = lv_obj_get_height(cover_card);
-    int32_t snapshot_w = player_timeline_cover_w > 0 ? player_timeline_cover_w : current_w;
-    int32_t snapshot_h = player_timeline_cover_h > 0 ? player_timeline_cover_h : current_h;
-    lv_obj_t * live_decorations[PLAYER_TIMELINE_COVER_LIVE_DECORATION_MAX];
-    unsigned live_decoration_count = 0;
-    if (player_timeline_cover_circle_snapshot(timeline)) {
-        for (uint32_t i = 0; i < lv_obj_get_child_count(cover_card); ++i) {
-            lv_obj_t * child = lv_obj_get_child(cover_card, i);
-            if (child == cover_img || child == player_timeline_cover_fade ||
-                lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) continue;
-            if (player_layouts_timeline_has_animation_for_obj(timeline, child) ||
-                !player_timeline_cover_live_circle_decoration(child) ||
-                live_decoration_count >= PLAYER_TIMELINE_COVER_LIVE_DECORATION_MAX) return;
-            live_decorations[live_decoration_count++] = child;
-        }
-    }
-    player_timeline_cover_source = source;
-    lv_image_src_t source_type = lv_image_src_get_type(source);
-    player_timeline_cover_source_owned = source_type == LV_IMAGE_SRC_FILE || source_type == LV_IMAGE_SRC_SYMBOL;
-    if (player_timeline_cover_source_owned) {
-        player_timeline_cover_source = lv_strdup(source);
-        if (!player_timeline_cover_source) {
-            player_timeline_cover_source_owned = false;
-            return;
-        }
-    }
-    bool retain = source == player_inline_cover_info().descriptor && player_timeline_cover_can_retain() &&
-        snapshot_w > 0 && snapshot_h > 0 &&
-        (uint64_t) lv_draw_buf_width_to_stride(snapshot_w, LV_COLOR_FORMAT_ARGB8888) * snapshot_h +
-            LV_DRAW_BUF_ALIGN - 1U + sizeof(lv_draw_buf_t) <= 1024U * 1024U;
-    bool hit = retain && player_timeline_cover_cache &&
+static bool cover_cache_matches(int32_t width, int32_t height) {
+    return player_timeline_cover_cache &&
         player_timeline_cover_cache_generation == player_inline_cover_info().generation &&
         player_timeline_cover_cache_epoch == player_timeline_cover_style_epoch &&
         player_timeline_cover_cache_antialias == lv_image_get_antialias(cover_img) &&
-        player_timeline_cover_cache->header.w == (uint32_t) snapshot_w &&
-        player_timeline_cover_cache->header.h == (uint32_t) snapshot_h;
-    bool was_internal = player_timeline_cover_internal;
-    player_timeline_cover_internal = true;
-    player_timeline_cover_clip_corner = lv_obj_get_style_clip_corner(cover_card, 0);
-    int32_t card_radius = lv_obj_get_style_radius(cover_card, 0);
-    lv_color_format_t format = player_timeline_cover_clip_corner && card_radius != 0 ?
-                               LV_COLOR_FORMAT_ARGB8888 : LV_COLOR_FORMAT_RGB565;
-    if (hit) {
-        player_timeline_cover_frame = player_timeline_cover_cache;
-    } else {
-        lv_obj_set_size(cover_card, snapshot_w, snapshot_h);
-        lv_obj_update_layout(cover_card);
-        player_inline_view.fit_cover_img_to_card();
-        if (retain && !player_timeline_cover_can_retain()) {
-            retain = false;
-            format = LV_COLOR_FORMAT_ARGB8888;
-        }
-        if (retain) {
-            /* An undecorated identity RGB565 image fills every card pixel.
-             * Capture it natively instead of allocating ARGB, checking every
-             * alpha byte and converting the same opaque pixels back to 565. */
-            player_inline_cover_info_t cover_info = player_inline_cover_info();
-            bool native_opaque = cover_info.descriptor &&
-                snapshot_w == (int32_t)cover_info.descriptor->header.w &&
-                snapshot_h == (int32_t)cover_info.descriptor->header.h &&
-                lv_image_get_scale_x(cover_img) == LV_SCALE_NONE &&
-                lv_image_get_scale_y(cover_img) == LV_SCALE_NONE &&
-                lv_obj_get_x(cover_img) == 0 && lv_obj_get_y(cover_img) == 0;
-            bool managed_fade = player_timeline_cover_can_retain() && player_timeline_cover_fade &&
-                lv_obj_get_parent(player_timeline_cover_fade) == cover_card &&
-                player_cover_fade_cache_eligible(player_timeline_cover_fade);
-            if (managed_fade) {
-                /* Prove the underlying cover opaque before adding the tint.
-                 * A8 blending into ARGB can round an opaque alpha down; taking
-                 * the combined snapshot directly in RGB565 preserves native
-                 * tint rounding once its underlying pixels are proven opaque. */
-                format = LV_COLOR_FORMAT_ARGB8888;
-                bool fade_was_hidden = lv_obj_has_flag(player_timeline_cover_fade, LV_OBJ_FLAG_HIDDEN);
-                lv_obj_add_flag(player_timeline_cover_fade, LV_OBJ_FLAG_HIDDEN);
-                lv_draw_buf_t * proof = lv_snapshot_take(cover_card, LV_COLOR_FORMAT_ARGB8888);
-                if (!fade_was_hidden) lv_obj_remove_flag(player_timeline_cover_fade, LV_OBJ_FLAG_HIDDEN);
-                native_opaque = proof && proof->header.w == (uint32_t) snapshot_w &&
-                    proof->header.h == (uint32_t) snapshot_h &&
-                    player_timeline_cover_snapshot_is_opaque(proof);
-                if (proof) lv_draw_buf_destroy(proof);
-                if (!native_opaque) retain = false;
-            }
-            if (retain)
-                player_timeline_cover_frame = lv_snapshot_take(cover_card,
-                    native_opaque ? LV_COLOR_FORMAT_RGB565 : LV_COLOR_FORMAT_ARGB8888);
-            bool opaque = player_timeline_cover_frame &&
-                (native_opaque || player_timeline_cover_snapshot_is_opaque(player_timeline_cover_frame));
-            if (opaque && !native_opaque) {
-                uint32_t stride = lv_draw_buf_width_to_stride(snapshot_w, LV_COLOR_FORMAT_RGB565);
-                transition_compositor_blend_argb8888_over_rgb565(player_timeline_cover_frame->data, stride,
-                    player_timeline_cover_frame->data, player_timeline_cover_frame->header.stride,
-                    snapshot_w, snapshot_h);
-                if (!lv_draw_buf_reshape(player_timeline_cover_frame, LV_COLOR_FORMAT_RGB565,
-                                         snapshot_w, snapshot_h, stride)) opaque = false;
-                else lv_draw_buf_clear_flag(player_timeline_cover_frame, LV_IMAGE_FLAGS_PREMULTIPLIED);
-            }
-            if (!opaque) {
-                if (player_timeline_cover_frame) lv_draw_buf_destroy(player_timeline_cover_frame);
-                player_timeline_cover_frame = NULL;
-                retain = false;
-            }
-        }
-        if (!player_timeline_cover_frame) {
-            for (unsigned i = 0; i < live_decoration_count; ++i)
-                lv_obj_add_flag(live_decorations[i], LV_OBJ_FLAG_HIDDEN);
-            player_timeline_cover_frame = lv_snapshot_take(cover_card, format);
-            for (unsigned i = 0; i < live_decoration_count; ++i)
-                lv_obj_remove_flag(live_decorations[i], LV_OBJ_FLAG_HIDDEN);
-        }
-        lv_obj_set_size(cover_card, current_w, current_h);
-        lv_obj_update_layout(cover_card);
-        if (retain && player_timeline_cover_frame) {
-            if (player_timeline_cover_cache) {
-                lv_image_cache_drop(player_timeline_cover_cache);
-                lv_draw_buf_destroy(player_timeline_cover_cache);
-            }
-            player_timeline_cover_cache = player_timeline_cover_frame;
-            player_timeline_cover_cache_generation = player_inline_cover_info().generation;
-            player_timeline_cover_cache_epoch = player_timeline_cover_style_epoch;
-            player_timeline_cover_cache_antialias = lv_image_get_antialias(cover_img);
-        }
-    }
-#ifdef UI_PERF_TRACE
-    printf("PERF player_cover_snapshot retained=%d hit=%d\n", retain, hit);
-#endif
-    if (!player_timeline_cover_frame) {
-        if (player_timeline_cover_source_owned) lv_free((void *) player_timeline_cover_source);
-        player_timeline_cover_source = NULL;
-        player_timeline_cover_source_owned = false;
-        player_inline_view.fit_cover_img_to_card();
-        player_timeline_cover_internal = was_internal;
-        return;
-    }
+        player_timeline_cover_cache->header.w == (uint32_t) width &&
+        player_timeline_cover_cache->header.h == (uint32_t) height;
+}
 
+/* The cover card as RGB565, or NULL if any of it is see-through. format is what an ordinary snapshot should use then. */
+static lv_draw_buf_t * capture_opaque_cover(int32_t snapshot_w, int32_t snapshot_h, lv_color_format_t * format) {
+    /* An undecorated identity RGB565 image fills every card pixel.
+     * Capture it natively instead of allocating ARGB, checking every
+     * alpha byte and converting the same opaque pixels back to 565. */
+    player_inline_cover_info_t cover_info = player_inline_cover_info();
+    bool native_opaque = cover_info.descriptor &&
+        snapshot_w == (int32_t)cover_info.descriptor->header.w &&
+        snapshot_h == (int32_t)cover_info.descriptor->header.h &&
+        lv_image_get_scale_x(cover_img) == LV_SCALE_NONE &&
+        lv_image_get_scale_y(cover_img) == LV_SCALE_NONE &&
+        lv_obj_get_x(cover_img) == 0 && lv_obj_get_y(cover_img) == 0;
+    bool managed_fade = player_timeline_cover_can_retain() && player_timeline_cover_fade &&
+        lv_obj_get_parent(player_timeline_cover_fade) == cover_card &&
+        player_cover_fade_cache_eligible(player_timeline_cover_fade);
+    if (managed_fade) {
+        /* Prove the underlying cover opaque before adding the tint.
+         * A8 blending into ARGB can round an opaque alpha down; taking
+         * the combined snapshot directly in RGB565 preserves native
+         * tint rounding once its underlying pixels are proven opaque. */
+        *format = LV_COLOR_FORMAT_ARGB8888;
+        bool fade_was_hidden = lv_obj_has_flag(player_timeline_cover_fade, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(player_timeline_cover_fade, LV_OBJ_FLAG_HIDDEN);
+        lv_draw_buf_t * proof = lv_snapshot_take(cover_card, LV_COLOR_FORMAT_ARGB8888);
+        if (!fade_was_hidden) lv_obj_remove_flag(player_timeline_cover_fade, LV_OBJ_FLAG_HIDDEN);
+        native_opaque = proof && proof->header.w == (uint32_t) snapshot_w &&
+            proof->header.h == (uint32_t) snapshot_h &&
+            transition_compositor_frame_is_opaque(proof);
+        if (proof) lv_draw_buf_destroy(proof);
+        if (!native_opaque) return NULL;
+    }
+    lv_draw_buf_t * frame = lv_snapshot_take(cover_card,
+                                             native_opaque ? LV_COLOR_FORMAT_RGB565 : LV_COLOR_FORMAT_ARGB8888);
+    if (!frame || native_opaque || transition_compositor_pack_opaque(frame)) return frame;
+    lv_draw_buf_destroy(frame);
+    return NULL;
+}
+
+static void keep_cover_frame(void) {
+    if (player_timeline_cover_cache) {
+        lv_image_cache_drop(player_timeline_cover_cache);
+        lv_draw_buf_destroy(player_timeline_cover_cache);
+    }
+    player_timeline_cover_cache = player_timeline_cover_frame;
+    player_timeline_cover_cache_generation = player_inline_cover_info().generation;
+    player_timeline_cover_cache_epoch = player_timeline_cover_style_epoch;
+    player_timeline_cover_cache_antialias = lv_image_get_antialias(cover_img);
+}
+
+static void show_cover_frame(void) {
     if (player_timeline_cover_frame == player_timeline_cover_cache &&
         player_timeline_cover_frame->header.cf == LV_COLOR_FORMAT_RGB565)
         lv_draw_buf_set_flag(player_timeline_cover_frame, LV_IMAGE_FLAGS_USER3);
@@ -661,6 +584,83 @@ static void player_timeline_cover_snapshot_take(lv_anim_timeline_t * timeline) {
     if (player_timeline_cover_fade && !player_timeline_cover_fade_was_hidden)
         lv_obj_add_flag(player_timeline_cover_fade, LV_OBJ_FLAG_HIDDEN);
     lv_image_set_antialias(cover_img, false);
+}
+
+static void player_timeline_cover_snapshot_take(lv_anim_timeline_t * timeline) {
+    if (!cover_img || !cover_card || player_timeline_cover_frame ||
+        !player_timeline_cover_cache_eligible(timeline)) return;
+    const void * source = lv_image_get_src(cover_img);
+    if (!source) return;
+    int32_t current_w = lv_obj_get_width(cover_card);
+    int32_t current_h = lv_obj_get_height(cover_card);
+    int32_t snapshot_w = player_timeline_cover_w > 0 ? player_timeline_cover_w : current_w;
+    int32_t snapshot_h = player_timeline_cover_h > 0 ? player_timeline_cover_h : current_h;
+    lv_obj_t * live_decorations[PLAYER_TIMELINE_COVER_LIVE_DECORATION_MAX];
+    unsigned live_decoration_count = 0;
+    if (player_timeline_cover_circle_snapshot(timeline)) {
+        if (!find_live_decorations(timeline, live_decorations, &live_decoration_count)) return;
+    }
+    player_timeline_cover_source = source;
+    lv_image_src_t source_type = lv_image_src_get_type(source);
+    player_timeline_cover_source_owned = source_type == LV_IMAGE_SRC_FILE || source_type == LV_IMAGE_SRC_SYMBOL;
+    if (player_timeline_cover_source_owned) {
+        player_timeline_cover_source = lv_strdup(source);
+        if (!player_timeline_cover_source) {
+            player_timeline_cover_source_owned = false;
+            return;
+        }
+    }
+    bool retain = source == player_inline_cover_info().descriptor && player_timeline_cover_can_retain() &&
+        snapshot_w > 0 && snapshot_h > 0 &&
+        (uint64_t) lv_draw_buf_width_to_stride(snapshot_w, LV_COLOR_FORMAT_ARGB8888) * snapshot_h +
+            LV_DRAW_BUF_ALIGN - 1U + sizeof(lv_draw_buf_t) <= 1024U * 1024U;
+    bool hit = retain && cover_cache_matches(snapshot_w, snapshot_h);
+    bool was_internal = player_timeline_cover_internal;
+    player_timeline_cover_internal = true;
+    player_timeline_cover_clip_corner = lv_obj_get_style_clip_corner(cover_card, 0);
+    int32_t card_radius = lv_obj_get_style_radius(cover_card, 0);
+    lv_color_format_t format = player_timeline_cover_clip_corner && card_radius != 0 ?
+                               LV_COLOR_FORMAT_ARGB8888 : LV_COLOR_FORMAT_RGB565;
+    if (hit) {
+        player_timeline_cover_frame = player_timeline_cover_cache;
+    } else {
+        lv_obj_set_size(cover_card, snapshot_w, snapshot_h);
+        lv_obj_update_layout(cover_card);
+        player_inline_view.fit_cover_img_to_card();
+        if (retain && !player_timeline_cover_can_retain()) {
+            retain = false;
+            format = LV_COLOR_FORMAT_ARGB8888;
+        }
+        if (retain) {
+            player_timeline_cover_frame = capture_opaque_cover(snapshot_w, snapshot_h, &format);
+            retain = player_timeline_cover_frame != NULL;
+        }
+        if (!player_timeline_cover_frame) {
+            for (unsigned i = 0; i < live_decoration_count; ++i)
+                lv_obj_add_flag(live_decorations[i], LV_OBJ_FLAG_HIDDEN);
+            player_timeline_cover_frame = lv_snapshot_take(cover_card, format);
+            for (unsigned i = 0; i < live_decoration_count; ++i)
+                lv_obj_remove_flag(live_decorations[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_obj_set_size(cover_card, current_w, current_h);
+        lv_obj_update_layout(cover_card);
+        if (retain && player_timeline_cover_frame) {
+            keep_cover_frame();
+        }
+    }
+#ifdef UI_PERF_TRACE
+    printf("PERF player_cover_snapshot retained=%d hit=%d\n", retain, hit);
+#endif
+    if (!player_timeline_cover_frame) {
+        if (player_timeline_cover_source_owned) lv_free((void *) player_timeline_cover_source);
+        player_timeline_cover_source = NULL;
+        player_timeline_cover_source_owned = false;
+        player_inline_view.fit_cover_img_to_card();
+        player_timeline_cover_internal = was_internal;
+        return;
+    }
+
+    show_cover_frame();
     player_timeline_cover_internal = was_internal;
 }
 /* Cover first, then the metadata labels the layout has; the title is required
@@ -670,273 +670,9 @@ static unsigned player_lyrics_hidden_count;
 static int32_t player_lyrics_content_top;
 
 #ifdef UI_PERF_TRACE
-#define PLAYER_LYRICS_PERF_FRAME_CAPACITY 64
-typedef struct {
-    unsigned sequence;
-    uint64_t refresh_start_us;
-    uint64_t render_start_us;
-    uint64_t render_ready_us;
-    uint64_t last_flush_start_us;
-    uint64_t last_flush_finish_us;
-    uint64_t present_finish_us;
-    uint64_t last_flush_us;
-    uint64_t flush_total_us;
-    uint64_t present_gap_us;
-    uint64_t refresh_ready_us;
-    int32_t cover_width;
-    int32_t cover_height;
-    unsigned flush_count;
-    bool flush_is_last;
-} player_lyrics_perf_frame_t;
 
-typedef struct {
-    uint64_t refresh_start_us;
-    uint64_t render_start_us;
-    uint64_t last_refresh_start_us;
-    uint64_t last_present_finish_us;
-    uint64_t trace_start_us;
-    uint64_t prep_elapsed_us;
-    uint64_t runner_start_us;
-    uint32_t runner_start_tick;
-    uint64_t render_total_us;
-    uint64_t render_max_us;
-    uint64_t refresh_total_us;
-    uint64_t refresh_max_us;
-    uint64_t max_gap_us;
-    player_lyrics_perf_frame_t frames[PLAYER_LYRICS_PERF_FRAME_CAPACITY];
-    unsigned frame_record_head;
-    unsigned frame_record_count;
-    unsigned dropped_frame_records;
-    unsigned total_frame_records;
-    unsigned active_frame_index;
-    unsigned render_count;
-    unsigned refresh_count;
-    unsigned presentation_count;
-    unsigned finish_refreshes_without_present;
-    bool trace_open;
-    bool trace_is_timeline;
-    bool refresh_started;
-    bool render_started;
-    bool active_frame;
-    bool refresh_had_presentation;
-    bool finish_pending;
-} player_lyrics_perf_stats_t;
-
-static player_lyrics_perf_stats_t player_lyrics_perf_stats;
-static lv_display_t * player_lyrics_perf_registered_display;
-static bool player_lyrics_perf_trace_active;
-
-static void player_lyrics_perf_log_summary(bool final_presented, const char * reason);
-
-static void player_lyrics_perf_display_event_cb(lv_event_t * e) {
-    if (!player_lyrics_perf_trace_active) return;
-
-    uint64_t now_us = ui_perf_now_us();
-    switch (lv_event_get_code(e)) {
-        case LV_EVENT_REFR_START:
-            if (player_lyrics_perf_stats.last_refresh_start_us) {
-                uint64_t gap_us = now_us - player_lyrics_perf_stats.last_refresh_start_us;
-                if (gap_us > player_lyrics_perf_stats.max_gap_us)
-                    player_lyrics_perf_stats.max_gap_us = gap_us;
-            }
-            player_lyrics_perf_stats.last_refresh_start_us = now_us;
-            player_lyrics_perf_stats.refresh_start_us = now_us;
-            player_lyrics_perf_stats.refresh_started = true;
-            player_lyrics_perf_stats.refresh_had_presentation = false;
-            player_lyrics_perf_stats.active_frame = false;
-            break;
-        case LV_EVENT_RENDER_START:
-            player_lyrics_perf_stats.render_start_us = now_us;
-            player_lyrics_perf_stats.render_started = true;
-            if (player_lyrics_perf_stats.frame_record_count < PLAYER_LYRICS_PERF_FRAME_CAPACITY) {
-                player_lyrics_perf_stats.active_frame_index =
-                    (player_lyrics_perf_stats.frame_record_head + player_lyrics_perf_stats.frame_record_count) %
-                    PLAYER_LYRICS_PERF_FRAME_CAPACITY;
-                player_lyrics_perf_stats.frame_record_count++;
-            } else {
-                player_lyrics_perf_stats.active_frame_index = player_lyrics_perf_stats.frame_record_head;
-                player_lyrics_perf_stats.frame_record_head =
-                    (player_lyrics_perf_stats.frame_record_head + 1U) % PLAYER_LYRICS_PERF_FRAME_CAPACITY;
-                player_lyrics_perf_stats.dropped_frame_records++;
-            }
-            player_lyrics_perf_stats.total_frame_records++;
-            player_lyrics_perf_stats.active_frame = true;
-            player_lyrics_perf_frame_t * frame =
-                &player_lyrics_perf_stats.frames[player_lyrics_perf_stats.active_frame_index];
-            memset(frame, 0, sizeof(*frame));
-            frame->sequence = player_lyrics_perf_stats.total_frame_records;
-            frame->refresh_start_us = player_lyrics_perf_stats.refresh_start_us;
-            frame->render_start_us = now_us;
-            if (cover_card) {
-                frame->cover_width = lv_obj_get_width(cover_card);
-                frame->cover_height = lv_obj_get_height(cover_card);
-            }
-            break;
-        case LV_EVENT_RENDER_READY:
-            if (player_lyrics_perf_stats.render_started) {
-                uint64_t render_us = now_us - player_lyrics_perf_stats.render_start_us;
-                player_lyrics_perf_stats.render_total_us += render_us;
-                if (render_us > player_lyrics_perf_stats.render_max_us)
-                    player_lyrics_perf_stats.render_max_us = render_us;
-                player_lyrics_perf_stats.render_count++;
-                player_lyrics_perf_stats.render_started = false;
-            }
-            if (player_lyrics_perf_stats.active_frame) {
-                player_lyrics_perf_stats.frames[player_lyrics_perf_stats.active_frame_index].render_ready_us = now_us;
-            }
-            break;
-        case LV_EVENT_FLUSH_START:
-            if (player_lyrics_perf_stats.active_frame) {
-                player_lyrics_perf_frame_t * frame =
-                    &player_lyrics_perf_stats.frames[player_lyrics_perf_stats.active_frame_index];
-                frame->last_flush_start_us = now_us;
-                frame->flush_is_last = lv_display_flush_is_last((lv_display_t *) lv_event_get_target(e));
-            }
-            break;
-        case LV_EVENT_FLUSH_FINISH:
-            if (player_lyrics_perf_stats.active_frame) {
-                player_lyrics_perf_frame_t * frame =
-                    &player_lyrics_perf_stats.frames[player_lyrics_perf_stats.active_frame_index];
-                frame->last_flush_finish_us = now_us;
-                frame->last_flush_us = frame->last_flush_start_us && now_us >= frame->last_flush_start_us
-                    ? now_us - frame->last_flush_start_us : 0;
-                frame->flush_total_us += frame->last_flush_us;
-                frame->flush_count++;
-                if (frame->flush_is_last) frame->present_finish_us = now_us;
-                if (frame->flush_is_last) player_lyrics_perf_stats.refresh_had_presentation = true;
-            }
-            break;
-        case LV_EVENT_REFR_READY:
-            if (player_lyrics_perf_stats.refresh_started) {
-                uint64_t refresh_us = now_us - player_lyrics_perf_stats.refresh_start_us;
-                player_lyrics_perf_stats.refresh_total_us += refresh_us;
-                if (refresh_us > player_lyrics_perf_stats.refresh_max_us)
-                    player_lyrics_perf_stats.refresh_max_us = refresh_us;
-                player_lyrics_perf_stats.refresh_count++;
-                player_lyrics_perf_stats.refresh_started = false;
-            }
-            if (player_lyrics_perf_stats.active_frame) {
-                player_lyrics_perf_frame_t * frame =
-                    &player_lyrics_perf_stats.frames[player_lyrics_perf_stats.active_frame_index];
-                frame->refresh_ready_us = now_us;
-                if (frame->present_finish_us) {
-                    player_lyrics_perf_stats.presentation_count++;
-                    if (player_lyrics_perf_stats.last_present_finish_us &&
-                        frame->present_finish_us >= player_lyrics_perf_stats.last_present_finish_us) {
-                        frame->present_gap_us = frame->present_finish_us -
-                                                player_lyrics_perf_stats.last_present_finish_us;
-                    }
-                    player_lyrics_perf_stats.last_present_finish_us = frame->present_finish_us;
-                }
-                player_lyrics_perf_stats.active_frame = false;
-            }
-            if (player_lyrics_perf_stats.finish_pending) {
-                if (player_lyrics_perf_stats.refresh_had_presentation) {
-                    player_lyrics_perf_log_summary(true, "settled_frame");
-                } else if (++player_lyrics_perf_stats.finish_refreshes_without_present >= 2U) {
-                    player_lyrics_perf_log_summary(false, "no_final_flush");
-                }
-            }
-            break;
-        default:
-            break;
-    }
-}
-
-void player_inline_lyrics_register_perf_display_events(void) {
-    lv_display_t * disp = lv_display_get_default();
-    if (!disp || disp == player_lyrics_perf_registered_display) return;
-    lv_display_add_event_cb(disp, player_lyrics_perf_display_event_cb, LV_EVENT_REFR_START, NULL);
-    lv_display_add_event_cb(disp, player_lyrics_perf_display_event_cb, LV_EVENT_REFR_READY, NULL);
-    lv_display_add_event_cb(disp, player_lyrics_perf_display_event_cb, LV_EVENT_RENDER_START, NULL);
-    lv_display_add_event_cb(disp, player_lyrics_perf_display_event_cb, LV_EVENT_RENDER_READY, NULL);
-    lv_display_add_event_cb(disp, player_lyrics_perf_display_event_cb, LV_EVENT_FLUSH_START, NULL);
-    lv_display_add_event_cb(disp, player_lyrics_perf_display_event_cb, LV_EVENT_FLUSH_FINISH, NULL);
-    player_lyrics_perf_registered_display = disp;
-}
-
-static void player_lyrics_perf_reset(bool open, bool timeline) {
-    if (player_lyrics_perf_trace_active) {
-        player_lyrics_perf_log_summary(false,
-            player_lyrics_perf_stats.finish_pending ? "interrupted_before_final_flush" : "interrupted");
-    }
-    memset(&player_lyrics_perf_stats, 0, sizeof(player_lyrics_perf_stats));
-    player_lyrics_perf_stats.trace_start_us = ui_perf_now_us();
-    player_lyrics_perf_stats.trace_open = open;
-    player_lyrics_perf_stats.trace_is_timeline = timeline;
-    player_lyrics_perf_trace_active = true;
-}
-
-static void player_lyrics_perf_finish_pending(void) {
-    if (!player_lyrics_perf_trace_active) return;
-    player_lyrics_perf_stats.finish_pending = true;
-    player_lyrics_perf_stats.finish_refreshes_without_present = 0;
-}
-
-static void player_lyrics_perf_abort(const char * reason) {
-    if (!player_lyrics_perf_trace_active) return;
-    player_lyrics_perf_log_summary(false, reason);
-}
-
-static void player_lyrics_perf_log_summary(bool final_presented, const char * reason) {
-    const player_lyrics_perf_stats_t * s = &player_lyrics_perf_stats;
-    uint64_t present_gaps[PLAYER_LYRICS_PERF_FRAME_CAPACITY];
-    unsigned present_gap_count = 0;
-    for (unsigned i = 0; i < s->frame_record_count; ++i) {
-        unsigned index = (s->frame_record_head + i) % PLAYER_LYRICS_PERF_FRAME_CAPACITY;
-        uint64_t gap = s->frames[index].present_gap_us;
-        if (!gap) continue;
-        unsigned insert = present_gap_count;
-        while (insert > 0 && present_gaps[insert - 1] > gap) {
-            present_gaps[insert] = present_gaps[insert - 1];
-            insert--;
-        }
-        present_gaps[insert] = gap;
-        present_gap_count++;
-    }
-    uint64_t present_gap_p95_us = present_gap_count
-        ? present_gaps[((present_gap_count * 95U + 99U) / 100U) - 1U] : 0;
-    uint64_t present_gap_p99_us = present_gap_count
-        ? present_gaps[((present_gap_count * 99U + 99U) / 100U) - 1U] : 0;
-    printf("PERF player_lyrics_%s direction=%s end=%s final_presented=%d presentations=%u count=%u prep_us=%llu render_avg_us=%llu render_max_us=%llu refresh_count=%u refresh_avg_us=%llu refresh_max_us=%llu maxgap_us=%llu present_gap_p95_us=%llu present_gap_p99_us=%llu frame_records=%u frame_records_total=%u frame_records_discarded=%u\n",
-           s->trace_is_timeline ? "timeline" : "morph",
-           s->trace_open ? "open" : "close", reason, final_presented, s->presentation_count, s->render_count,
-           (unsigned long long) s->prep_elapsed_us,
-           (unsigned long long) (s->render_count ? s->render_total_us / s->render_count : 0),
-           (unsigned long long) s->render_max_us, s->refresh_count,
-           (unsigned long long) (s->refresh_count ? s->refresh_total_us / s->refresh_count : 0),
-           (unsigned long long) s->refresh_max_us,
-           (unsigned long long) s->max_gap_us,
-           (unsigned long long) present_gap_p95_us,
-           (unsigned long long) present_gap_p99_us,
-           s->frame_record_count, s->total_frame_records, s->dropped_frame_records);
-    printf("PERF player_lyrics_start runner_us=%llu runner_tick=%u\n",
-           (unsigned long long) s->runner_start_us, s->runner_start_tick);
-    for (unsigned i = 0; i < s->frame_record_count; ++i) {
-        unsigned index = (s->frame_record_head + i) % PLAYER_LYRICS_PERF_FRAME_CAPACITY;
-        const player_lyrics_perf_frame_t * frame = &s->frames[index];
-        uint64_t render_us = frame->render_start_us && frame->render_ready_us >= frame->render_start_us
-            ? frame->render_ready_us - frame->render_start_us : 0;
-        uint64_t raster_us = render_us > frame->flush_total_us
-            ? render_us - frame->flush_total_us : 0;
-        uint64_t refresh_us = frame->refresh_ready_us >= frame->refresh_start_us
-            ? frame->refresh_ready_us - frame->refresh_start_us : 0;
-        printf("PERF player_lyrics_frame seq=%u refresh_start_us=%llu cover_w=%d cover_h=%d raster_us=%llu flush_count=%u flush_total_us=%llu flush_last_us=%llu present_finish_us=%llu present_gap_us=%llu total_us=%llu\n",
-               frame->sequence,
-               (unsigned long long) (frame->refresh_start_us >= s->trace_start_us
-                   ? frame->refresh_start_us - s->trace_start_us : 0),
-               frame->cover_width, frame->cover_height,
-               (unsigned long long) raster_us, frame->flush_count,
-               (unsigned long long) frame->flush_total_us,
-               (unsigned long long) frame->last_flush_us,
-               (unsigned long long) (frame->present_finish_us >= s->trace_start_us
-                   ? frame->present_finish_us - s->trace_start_us : 0),
-               (unsigned long long) frame->present_gap_us,
-               (unsigned long long) refresh_us);
-    }
-    player_lyrics_perf_trace_active = false;
-    player_lyrics_perf_stats.finish_pending = false;
-}
+player_lyrics_perf_stats_t player_lyrics_perf_stats;
+bool player_lyrics_perf_trace_active;
 #endif
 
 static void player_lyrics_restore_controls(void) {
@@ -1197,6 +933,44 @@ static void player_lyrics_timeline_start_timer_cb(lv_timer_t * timer) {
     player_lyrics_release_start_refresh();
 }
 
+static void prepare_embedded_lyrics(void) {
+    lv_area_t area;
+    if (player_lyrics_area_rect(&area)) {
+        int32_t width = lv_area_get_width(&area);
+        gui_lyrics_prepare_layout_for_width(width);
+        gui_lyrics_prepare_embedded(player_screen, area.x1, area.y1, width,
+                                    lv_area_get_height(&area), true);
+    } else {
+        gui_lyrics_prepare_layout();
+        gui_lyrics_prepare_embedded(player_screen, 0, 0, BOARD_SCREEN_WIDTH,
+                                    BOARD_SCREEN_HEIGHT, false);
+    }
+    lv_obj_update_layout(player_screen);
+}
+
+/* The cover image worth keeping scaled copies of while it changes size. */
+static const void * cover_scaling_source(void) {
+    if (!cover_img) return NULL;
+    const void * source = lv_image_get_src(cover_img);
+    if (source == player_inline_cover_info().descriptor ||
+        (player_timeline_cover_cache && source == player_timeline_cover_cache &&
+         player_timeline_cover_frame == player_timeline_cover_cache &&
+         player_timeline_cover_cache->header.cf == LV_COLOR_FORMAT_RGB565)) return source;
+    return NULL;
+}
+
+static void hold_refresh_until_start(void) {
+    lv_display_t * display = lv_obj_get_display(player_screen);
+    lv_timer_t * refresh = lv_display_get_refr_timer(display);
+    if (refresh && display == player_timeline_cover_cache_display &&
+        !player_timeline_display_refreshing && player_inline_view.display_refresh_allowed() &&
+        lv_display_get_screen_active(display) == player_screen) {
+        player_lyrics_start_display = display;
+        player_lyrics_start_refresh_requested = !lv_timer_get_paused(refresh);
+        lv_timer_pause(refresh);
+    }
+}
+
 static void player_lyrics_set_open_timeline(bool open, bool animate) {
     bool was_internal = player_timeline_cover_internal;
     player_timeline_cover_internal = true;
@@ -1213,18 +987,7 @@ static void player_lyrics_set_open_timeline(bool open, bool animate) {
     player_timeline_cover_snapshot_restore();
     if (!player_lyrics_generated_timelines) player_lyrics_object_count = 0;
     if (open) {
-        lv_area_t area;
-        if (player_lyrics_area_rect(&area)) {
-            int32_t width = lv_area_get_width(&area);
-            gui_lyrics_prepare_layout_for_width(width);
-            gui_lyrics_prepare_embedded(player_screen, area.x1, area.y1, width,
-                                        lv_area_get_height(&area), true);
-        } else {
-            gui_lyrics_prepare_layout();
-            gui_lyrics_prepare_embedded(player_screen, 0, 0, BOARD_SCREEN_WIDTH,
-                                        BOARD_SCREEN_HEIGHT, false);
-        }
-        lv_obj_update_layout(player_screen);
+        prepare_embedded_lyrics();
     } else {
         gui_lyrics_hide_embedded();
         /* Authored controls animate back in. Native controls retain their
@@ -1261,14 +1024,7 @@ static void player_lyrics_set_open_timeline(bool open, bool animate) {
 #ifdef UI_PERF_TRACE
     player_lyrics_perf_stats.prep_elapsed_us = ui_perf_now_us() - player_lyrics_perf_stats.trace_start_us;
 #endif
-    const void * intermediate_source = NULL;
-    if (!cached_backdrop && cover_img) {
-        const void * source = lv_image_get_src(cover_img);
-        if (source == player_inline_cover_info().descriptor ||
-            (player_timeline_cover_cache && source == player_timeline_cover_cache &&
-             player_timeline_cover_frame == player_timeline_cover_cache &&
-             player_timeline_cover_cache->header.cf == LV_COLOR_FORMAT_RGB565)) intermediate_source = source;
-    }
+    const void * intermediate_source = cached_backdrop ? NULL : cover_scaling_source();
     /* An unsupported transition does not consume this pool. Preserve prior
      * entries until their owning source is invalidated or replaced. */
     if (intermediate_source) lv_draw_sw_image_cache_set_intermediate_source(intermediate_source);
@@ -1287,15 +1043,7 @@ static void player_lyrics_set_open_timeline(bool open, bool animate) {
         return;
     }
     lv_timer_set_repeat_count(player_lyrics_timeline_timer, 1);
-    lv_display_t * display = lv_obj_get_display(player_screen);
-    lv_timer_t * refresh = lv_display_get_refr_timer(display);
-    if (refresh && display == player_timeline_cover_cache_display &&
-        !player_timeline_display_refreshing && player_inline_view.display_refresh_allowed() &&
-        lv_display_get_screen_active(display) == player_screen) {
-        player_lyrics_start_display = display;
-        player_lyrics_start_refresh_requested = !lv_timer_get_paused(refresh);
-        lv_timer_pause(refresh);
-    }
+    hold_refresh_until_start();
     player_timeline_cover_internal = was_internal;
 }
 
@@ -1314,44 +1062,44 @@ void player_inline_lyrics_generated_release(bool keep_backdrop) {
     player_lyrics_generated_timelines = false;
 }
 
-static bool player_lyrics_generated_prepare(bool opening) {
-    player_inline_lyrics_generated_release(true);
-    if (opening) {
-        lv_obj_update_layout(player_screen);
-        lv_obj_t * objects[PLAYER_LYRICS_GEOMETRY_OBJECT_COUNT] = { cover_card, song_title_label };
-        unsigned count = 2;
-        if (artist_label && !player_artist_standin) objects[count++] = artist_label;
-        if (album_label && !player_album_standin) objects[count++] = album_label;
-        player_lyrics_object_count = count;
-        int32_t cover_size = player_s(112);
-        int32_t left = player_x(24), top = player_y(48);
-        int32_t text_x = left + cover_size + player_x(16), text_y = top;
-        for (unsigned i = 0; i < count; ++i) {
-            player_lyrics_geometry_t * g = &player_lyrics_geometry[i];
-            memset(g, 0, sizeof(*g));
-            g->obj = objects[i];
-            g->x = lv_obj_get_x(g->obj); g->y = lv_obj_get_y(g->obj);
-            g->w = lv_obj_get_width(g->obj); g->h = lv_obj_get_height(g->obj);
-            g->height_style = lv_obj_get_style_height(g->obj, 0);
-            g->normal_pad_left = lv_obj_get_style_pad_left(g->obj, 0);
-            g->translate_x = lv_obj_get_style_translate_x(g->obj, 0);
-            g->translate_y = lv_obj_get_style_translate_y(g->obj, 0);
-            g->compact_x = i ? text_x : left;
-            g->compact_y = i ? text_y : top;
-            g->compact_w = i ? BOARD_SCREEN_WIDTH - text_x - left : cover_size;
-            g->compact_h = i ? g->h : cover_size;
-            if (!player_layout_builtin) {
-                lv_area_t area;
-                lv_obj_get_coords(g->obj, &area);
-                g->compact_x -= area.x1 - g->x;
-                g->compact_y -= area.y1 - g->y;
-            }
-            if (i) { g->long_mode = lv_label_get_long_mode(g->obj); text_y += g->compact_h + player_y(6); }
+/* Where the cover and labels are now, and where they go while the lyrics are open. */
+static void measure_lyrics_geometry(void) {
+    lv_obj_update_layout(player_screen);
+    lv_obj_t * objects[PLAYER_LYRICS_GEOMETRY_OBJECT_COUNT] = { cover_card, song_title_label };
+    unsigned count = 2;
+    if (artist_label && !player_artist_standin) objects[count++] = artist_label;
+    if (album_label && !player_album_standin) objects[count++] = album_label;
+    player_lyrics_object_count = count;
+    int32_t cover_size = player_s(112);
+    int32_t left = player_x(24), top = player_y(48);
+    int32_t text_x = left + cover_size + player_x(16), text_y = top;
+    for (unsigned i = 0; i < count; ++i) {
+        player_lyrics_geometry_t * g = &player_lyrics_geometry[i];
+        memset(g, 0, sizeof(*g));
+        g->obj = objects[i];
+        g->x = lv_obj_get_x(g->obj); g->y = lv_obj_get_y(g->obj);
+        g->w = lv_obj_get_width(g->obj); g->h = lv_obj_get_height(g->obj);
+        g->height_style = lv_obj_get_style_height(g->obj, 0);
+        g->normal_pad_left = lv_obj_get_style_pad_left(g->obj, 0);
+        g->translate_x = lv_obj_get_style_translate_x(g->obj, 0);
+        g->translate_y = lv_obj_get_style_translate_y(g->obj, 0);
+        g->compact_x = i ? text_x : left;
+        g->compact_y = i ? text_y : top;
+        g->compact_w = i ? BOARD_SCREEN_WIDTH - text_x - left : cover_size;
+        g->compact_h = i ? g->h : cover_size;
+        if (!player_layout_builtin) {
+            lv_area_t area;
+            lv_obj_get_coords(g->obj, &area);
+            g->compact_x -= area.x1 - g->x;
+            g->compact_y -= area.y1 - g->y;
         }
-        player_timeline_cover_w = player_lyrics_geometry[0].w;
-        player_timeline_cover_h = player_lyrics_geometry[0].h;
+        if (i) { g->long_mode = lv_label_get_long_mode(g->obj); text_y += g->compact_h + player_y(6); }
     }
-    player_layout_style_transition_t transitions[PLAYER_LYRICS_GEOMETRY_OBJECT_COUNT * 5] = {0};
+    player_timeline_cover_w = player_lyrics_geometry[0].w;
+    player_timeline_cover_h = player_lyrics_geometry[0].h;
+}
+
+static uint32_t build_lyrics_transitions(player_layout_style_transition_t * transitions) {
     uint32_t count = 0;
     for (unsigned i = 0; i < player_lyrics_object_count; ++i) {
         player_lyrics_geometry_t * g = &player_lyrics_geometry[i];
@@ -1384,6 +1132,16 @@ static bool player_lyrics_generated_prepare(bool opening) {
             t->animation.early_apply = true;
         }
     }
+    return count;
+}
+
+static bool player_lyrics_generated_prepare(bool opening) {
+    player_inline_lyrics_generated_release(true);
+    if (opening) {
+        measure_lyrics_geometry();
+    }
+    player_layout_style_transition_t transitions[PLAYER_LYRICS_GEOMETRY_OBJECT_COUNT * 5] = {0};
+    uint32_t count = build_lyrics_transitions(transitions);
     lv_anim_timeline_t * open = player_layouts_create_style_timeline(transitions, count);
     for (uint32_t i = 0; i < count; ++i) {
         int32_t start = transitions[i].start_value;
@@ -1495,8 +1253,6 @@ void player_inline_lyrics_screen_unloaded_cb(lv_event_t * e) {
     (void) e;
     player_inline_lyrics_set_open(false, false);
 }
-
-
 
 void player_inline_lyrics_bind_cover(const player_inline_lyrics_view_t *view) {
     if (view) player_inline_view = *view;

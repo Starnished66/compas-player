@@ -34,6 +34,34 @@ static bool try_mount_candidate_node(const sd_ready_probes_t * probes, const cha
     return probes->mount_point_mounted(probes->ctx);
 }
 
+/* The answer when the clock cannot be read, so there is no way to wait. */
+static sd_ready_result_t check_once(const sd_ready_probes_t * probes, const char * const * exec_candidates,
+                                    int exec_candidate_count) {
+    sd_ready_result_t result = { 0 };
+    result.mounted = probes->mount_point_mounted(probes->ctx);
+    result.executable_ready = result.mounted && any_exec_ready(probes, exec_candidates, exec_candidate_count);
+    result.stage = stage_from_evidence(false, false, false, result.mounted, result.executable_ready);
+    result.elapsed_ms = -1;
+    return result;
+}
+
+/* Tries the partition first, then the whole disk. Returns the node that mounted. */
+static const char * try_mount_card(const sd_ready_probes_t * probes, const char * partition_node,
+                                   const char * whole_disk_node, sd_ready_result_t * result, int64_t start,
+                                   int64_t elapsed, int64_t hard_deadline_ms) {
+    if (try_mount_candidate_node(probes, partition_node, &result->saw_partition_node, start, elapsed, hard_deadline_ms))
+        return partition_node;
+    if (try_mount_candidate_node(probes, whole_disk_node, &result->saw_whole_node, start, elapsed, hard_deadline_ms))
+        return whole_disk_node;
+    return NULL;
+}
+
+static sd_ready_result_t finished(sd_ready_result_t * result, int64_t elapsed, sd_ready_stage_t stage) {
+    result->elapsed_ms = elapsed;
+    result->stage = stage;
+    return *result;
+}
+
 sd_ready_result_t wait_for_sd_ready(const sd_ready_probes_t * probes, const char * partition_node,
                                     const char * whole_disk_node, const char * const * exec_candidates,
                                     int exec_candidate_count, int64_t short_deadline_ms,
@@ -45,17 +73,7 @@ sd_ready_result_t wait_for_sd_ready(const sd_ready_probes_t * probes, const char
 
     int64_t start = probes->monotonic_ms(probes->ctx);
     if (start < 0) {
-        /* Perform a single best-effort check if monotonic clock is unavailable. */
-        bool mounted = probes->mount_point_mounted(probes->ctx);
-        bool exec_ready = false;
-        if (mounted) {
-            exec_ready = any_exec_ready(probes, exec_candidates, exec_candidate_count);
-        }
-        result.mounted = mounted;
-        result.executable_ready = exec_ready;
-        result.stage = stage_from_evidence(false, false, false, mounted, exec_ready);
-        result.elapsed_ms = -1;
-        return result;
+        return check_once(probes, exec_candidates, exec_candidate_count);
     }
 
     /* Record stage at short deadline to determine if progress was made by extended deadline. */
@@ -82,9 +100,7 @@ sd_ready_result_t wait_for_sd_ready(const sd_ready_probes_t * probes, const char
 
             if (any_exec_ready(probes, exec_candidates, exec_candidate_count)) {
                 result.executable_ready = true;
-                result.elapsed_ms = elapsed;
-                result.stage = SD_READY_STAGE_EXEC_READY;
-                return result;
+                return finished(&result, elapsed, SD_READY_STAGE_EXEC_READY);
             }
 
             /* Mounted, but no candidate executable yet -- worth a short,
@@ -96,18 +112,13 @@ sd_ready_result_t wait_for_sd_ready(const sd_ready_probes_t * probes, const char
              * riding out whatever long deadline may have been granted for
              * the MOUNT itself. */
             if (elapsed - mounted_at_ms >= exec_grace_ms) {
-                result.elapsed_ms = elapsed;
-                result.stage = SD_READY_STAGE_MOUNTED;
-                return result;
+                return finished(&result, elapsed, SD_READY_STAGE_MOUNTED);
             }
         } else {
-            /* Attempt mounting partition node first, then whole-disk node if present. */
-            if (try_mount_candidate_node(probes, partition_node, &result.saw_partition_node, start, elapsed, hard_deadline_ms)) {
-                result.device_node_used = partition_node;
-                continue;
-            }
-            if (try_mount_candidate_node(probes, whole_disk_node, &result.saw_whole_node, start, elapsed, hard_deadline_ms)) {
-                result.device_node_used = whole_disk_node;
+            const char * node = try_mount_card(probes, partition_node, whole_disk_node, &result, start, elapsed,
+                                               hard_deadline_ms);
+            if (node) {
+                result.device_node_used = node;
                 continue;
             }
             if (!result.saw_whole_node && !result.saw_partition_node && probes->mmc_evidence_present(probes->ctx)) {
@@ -120,18 +131,14 @@ sd_ready_result_t wait_for_sd_ready(const sd_ready_probes_t * probes, const char
                                                               result.executable_ready);
 
         if (elapsed >= hard_deadline_ms) {
-            result.elapsed_ms = elapsed;
-            result.stage = current_stage;
-            return result;
+            return finished(&result, elapsed, current_stage);
         }
 
         if (elapsed >= extended_deadline_ms && !extended_checkpoint_done) {
             extended_checkpoint_done = true;
             if (current_stage <= stage_at_short_checkpoint) {
                 /* Stop if no stage advancement occurred between checkpoints. */
-                result.elapsed_ms = elapsed;
-                result.stage = current_stage;
-                return result;
+                return finished(&result, elapsed, current_stage);
             }
         }
 
@@ -140,9 +147,7 @@ sd_ready_result_t wait_for_sd_ready(const sd_ready_probes_t * probes, const char
             stage_at_short_checkpoint = current_stage;
             if (current_stage == SD_READY_STAGE_NONE) {
                 /* Exit if no card evidence observed before short deadline. */
-                result.elapsed_ms = elapsed;
-                result.stage = current_stage;
-                return result;
+                return finished(&result, elapsed, current_stage);
             }
         }
 

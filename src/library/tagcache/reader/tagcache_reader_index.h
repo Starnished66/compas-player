@@ -130,7 +130,7 @@ static bool reader_write_album_orders(int32_t gen) {
     int fd = open(tmp, O_CREAT | O_TRUNC | O_WRONLY, 0644);
     bool ok = fd >= 0;
     if (fd >= 0) {
-        if (ok) ok = write_fully(fd, &meta, sizeof(meta));
+        if (ok) ok = fd_write_all(fd, &meta, sizeof(meta));
         bool synced = close_synced(fd);
         fd = -1;
         if (!synced) ok = false;
@@ -353,7 +353,7 @@ bool reader_write_indexes(int32_t gen) {
     if (ok) ok = reader_write_album_orders(gen);
     /* Make every newly written v7 component durable before publishing v7. */
     if (ok) ok = library_fsync_dir(db_dir);
-    if (ok) ok = write_fully(mfd, &meta, sizeof(meta));
+    if (ok) ok = fd_write_all(mfd, &meta, sizeof(meta));
     if (ok) ok = fsync(mfd) == 0;
     if (close(mfd) != 0) ok = false;
     if (ok) ok = rename(tmp, path) == 0;
@@ -957,8 +957,8 @@ static bool reader_write_group(int kind, const reader_group_record_t *record, bo
         int32_t length = (int32_t)strlen(value) + 1;
         off_t position = lseek(reader_artist_names_fd, 0, SEEK_END);
         if (position < 0 || position > INT32_MAX - length - (int32_t)sizeof(length) ||
-            !write_fully(reader_artist_names_fd, &length, sizeof(length)) ||
-            !write_fully(reader_artist_names_fd, value, (size_t)length)) return false;
+            !fd_write_all(reader_artist_names_fd, &length, sizeof(length)) ||
+            !fd_write_all(reader_artist_names_fd, value, (size_t)length)) return false;
         group.representative = (reader_member_t){ (int32_t)position, -1 };
     }
     if (!write_at(reader_group_fd[kind], &group, sizeof(group),
@@ -967,24 +967,16 @@ static bool reader_write_group(int kind, const reader_group_record_t *record, bo
     return true;
 }
 
-static bool reader_build_groups(int kind, int scratch) {
-    int keys = reader_create_temp();
-    int sort_keys = reader_create_temp();
-    reader_group_fd[kind] = reader_create_temp();
-    reader_members_fd[kind] = reader_create_temp();
-    bool ok = keys >= 0 && sort_keys >= 0 && reader_group_fd[kind] >= 0 && reader_members_fd[kind] >= 0;
-    size_t sort_record_size = reader_compact_sort ? offsetof(reader_member_sort_t, path) : sizeof(reader_member_sort_t);
-    size_t sort_batch_capacity = READER_TEMP_BATCH_BYTES / sort_record_size;
+/* Writes one sortable record per song and group it belongs to. */
+static bool reader_collect_members(int kind, int sort_keys, size_t record_size, int64_t *count) {
+    size_t capacity = READER_TEMP_BATCH_BYTES / record_size;
+    size_t used = 0;
     unsigned char *batch = NULL;
-    if (ok && sort_batch_capacity == 0) ok = false;
-    size_t batch_used = 0;
-    int64_t count = 0;
+    bool ok = capacity != 0;
     unsigned fields = kind == TAGCACHE_GROUP_ARTIST ? TAGCACHE_FIELD_ARTIST | TAGCACHE_FIELD_ALBUM :
         kind == TAGCACHE_GROUP_ALBUM_ARTIST ? TAGCACHE_FIELD_ALBUM_ARTIST | TAGCACHE_FIELD_ALBUM :
         TAGCACHE_FIELD_ALBUM | TAGCACHE_FIELD_ALBUM_ARTIST;
     if (!reader_compact_sort) fields |= TAGCACHE_FIELD_PATH;
-    reader_sort_kind = kind;
-    reader_sort_failed = false;
     for (int32_t slot = 0; ok && slot < ent_count; slot++) {
         struct index_entry idx;
         ok = reader_index(slot, &idx);
@@ -1000,92 +992,115 @@ static bool reader_build_groups(int kind, int scratch) {
         for (int j = 0; ok && j < n; j++) {
             reader_member_t member = {slot, j};
             reader_member_sort_t key;
-            ok = reader_make_member_sort(kind, &member, &song, &key);
-            if (ok && batch == NULL) {
-                batch = (unsigned char *)malloc(READER_TEMP_BATCH_BYTES);
-                if (batch == NULL) ok = false;
-            }
-            if (ok) {
-                memcpy(batch + batch_used * sort_record_size, &key, sort_record_size);
-                batch_used++;
-                count++;
-                if (batch_used == sort_batch_capacity) {
-                    ok = write_at(sort_keys, batch, batch_used * sort_record_size,
-                                          (off_t)(count - (int64_t)batch_used) * (off_t)sort_record_size);
-                    if (ok) batch_used = 0;
-                }
+            ok = reader_make_member_sort(kind, &member, &song, &key) &&
+                 (batch != NULL || (batch = (unsigned char *)malloc(READER_TEMP_BATCH_BYTES)) != NULL);
+            if (!ok) break;
+            memcpy(batch + used * record_size, &key, record_size);
+            used++;
+            (*count)++;
+            if (used == capacity) {
+                ok = write_at(sort_keys, batch, used * record_size,
+                              (off_t)(*count - (int64_t)used) * (off_t)record_size);
+                used = 0;
             }
         }
     }
-    if (ok && batch_used != 0)
-        ok = write_at(sort_keys, batch, batch_used * sort_record_size,
-                              (off_t)(count - (int64_t)batch_used) * (off_t)sort_record_size);
+    if (ok && used != 0)
+        ok = write_at(sort_keys, batch, used * record_size, (off_t)(*count - (int64_t)used) * (off_t)record_size);
     free(batch);
-    batch = NULL;
-    if (ok) ok = tc_sort_fd(sort_keys, sort_record_size, count,
-                            reader_compare_member_sort, &kind, scratch) && !reader_sort_failed;
-    if (ok && count != 0) {
-        batch = (unsigned char *)malloc(READER_TEMP_BATCH_BYTES);
-        if (batch == NULL) ok = false;
-    }
-    for (int64_t at = 0; ok && at < count;) {
+    return ok;
+}
+
+/* Once sorted, only the member at the start of each record is needed. */
+static bool reader_strip_member_keys(int sort_keys, int keys, size_t record_size, int64_t count,
+                                     unsigned char *batch) {
+    size_t capacity = READER_TEMP_BATCH_BYTES / record_size;
+    for (int64_t at = 0; at < count;) {
         size_t n = (size_t)(count - at);
-        size_t capacity = READER_TEMP_BATCH_BYTES / sort_record_size;
         if (n > capacity) n = capacity;
-        ok = tc_read_full(sort_keys, batch, n * sort_record_size, (off_t)at * (off_t)sort_record_size);
-        if (ok) {
-            for (size_t j = 0; j < n; j++) {
-                reader_member_t member;
-                memcpy(&member, batch + j * sort_record_size, sizeof(member));
-                memcpy(batch + j * sizeof(member), &member, sizeof(member));
-            }
-            ok = write_at(keys, batch, n * sizeof(reader_member_t),
-                                  (off_t)at * (off_t)sizeof(reader_member_t));
-        }
+        if (!tc_read_full(sort_keys, batch, n * record_size, (off_t)at * (off_t)record_size)) return false;
+        for (size_t j = 0; j < n; j++)
+            memmove(batch + j * sizeof(reader_member_t), batch + j * record_size, sizeof(reader_member_t));
+        if (!write_at(keys, batch, n * sizeof(reader_member_t), (off_t)at * (off_t)sizeof(reader_member_t)))
+            return false;
         at += (int64_t)n;
     }
-    reader_group_record_t group = {0};
-    bool joined = false;
-    char previous[TAGCACHE_PATH_MAX] = "", previous_aa[TAGCACHE_PATH_MAX] = "";
-    unsigned name_fields = kind == TAGCACHE_GROUP_ARTIST ? TAGCACHE_FIELD_ARTIST :
+    return true;
+}
+
+/* The group being gathered while going through its members in order. */
+typedef struct {
+    reader_group_record_t record;
+    bool joined;
+    char name[TAGCACHE_PATH_MAX];
+    char album_artist[TAGCACHE_PATH_MAX];
+} reader_open_group_t;
+
+static bool reader_add_to_group(int kind, reader_open_group_t *group, reader_member_t member, int32_t position) {
+    unsigned fields = kind == TAGCACHE_GROUP_ARTIST ? TAGCACHE_FIELD_ARTIST :
         kind == TAGCACHE_GROUP_ALBUM_ARTIST ? TAGCACHE_FIELD_ALBUM_ARTIST :
         TAGCACHE_FIELD_ALBUM | TAGCACHE_FIELD_ALBUM_ARTIST;
-    size_t member_batch_capacity = READER_TEMP_BATCH_BYTES / sizeof(reader_member_t);
-    for (int64_t at = 0; ok && at < count;) {
+    tagcache_song_t song;
+    char name[TAGCACHE_PATH_MAX], aa[TAGCACHE_PATH_MAX];
+    if (!reader_sort_song_fields(member.slot, fields, &song)) return false;
+    reader_member_names(kind, &member, &song, name, aa);
+    if (!group->record.count || ascii_casecmp(group->name, name) || ascii_casecmp(group->album_artist, aa)) {
+        if (group->record.count && !reader_write_group(kind, &group->record, group->joined)) return false;
+        group->record = (reader_group_record_t) {member, member.slot + 1, 0, position};
+        group->joined = false;
+        snprintf(group->name, sizeof(group->name), "%s", name);
+        snprintf(group->album_artist, sizeof(group->album_artist), "%s", aa);
+    }
+    group->record.count++;
+    group->joined |= reader_join_marked(member.slot);
+    if (member.slot + 1 < group->record.first_id) {
+        group->record.first_id = member.slot + 1;
+        group->record.representative = member;
+    }
+    return true;
+}
+
+static bool reader_write_groups(int kind, int keys, int64_t count, unsigned char *batch) {
+    reader_open_group_t group = {0};
+    size_t capacity = READER_TEMP_BATCH_BYTES / sizeof(reader_member_t);
+    for (int64_t at = 0; at < count;) {
         size_t n = (size_t)(count - at);
-        if (n > member_batch_capacity) n = member_batch_capacity;
-        ok = tc_read_full(keys, batch, n * sizeof(reader_member_t),
-                           (off_t)at * (off_t)sizeof(reader_member_t));
-        for (size_t j = 0; ok && j < n; j++) {
+        if (n > capacity) n = capacity;
+        if (!tc_read_full(keys, batch, n * sizeof(reader_member_t), (off_t)at * (off_t)sizeof(reader_member_t)))
+            return false;
+        for (size_t j = 0; j < n; j++) {
             reader_member_t member;
-            tagcache_song_t song;
-            char name[TAGCACHE_PATH_MAX], aa[TAGCACHE_PATH_MAX];
             memcpy(&member, batch + j * sizeof(member), sizeof(member));
-            ok = reader_sort_song_fields(member.slot, name_fields, &song);
-            if (!ok) break;
-            reader_member_names(kind, &member, &song, name, aa);
-            if (!group.count || ascii_casecmp(previous, name) || ascii_casecmp(previous_aa, aa)) {
-                if (group.count) ok = reader_write_group(kind, &group, joined);
-                group = (reader_group_record_t) {member, member.slot + 1, 0, (int32_t)(at + (int64_t)j)};
-                joined = false;
-                snprintf(previous, sizeof(previous), "%s", name);
-                snprintf(previous_aa, sizeof(previous_aa), "%s", aa);
-            }
-            group.count++;
-            joined |= reader_join_marked(member.slot);
-            if (member.slot + 1 < group.first_id) {
-                group.first_id = member.slot + 1;
-                group.representative = member;
-            }
+            if (!reader_add_to_group(kind, &group, member, (int32_t)(at + (int64_t)j))) return false;
             int32_t id = member.slot + 1;
             memcpy(batch + j * sizeof(id), &id, sizeof(id));
         }
-        if (ok) ok = write_at(reader_members_fd[kind], batch, n * sizeof(int32_t),
-                                      (off_t)at * (off_t)sizeof(int32_t));
+        if (!write_at(reader_members_fd[kind], batch, n * sizeof(int32_t), (off_t)at * (off_t)sizeof(int32_t)))
+            return false;
         at += (int64_t)n;
     }
-    if (ok && group.count) ok = reader_write_group(kind, &group, joined);
-    free(batch);
+    return !group.record.count || reader_write_group(kind, &group.record, group.joined);
+}
+
+static bool reader_build_groups(int kind, int scratch) {
+    int keys = reader_create_temp();
+    int sort_keys = reader_create_temp();
+    reader_group_fd[kind] = reader_create_temp();
+    reader_members_fd[kind] = reader_create_temp();
+    size_t record_size = reader_compact_sort ? offsetof(reader_member_sort_t, path) : sizeof(reader_member_sort_t);
+    int64_t count = 0;
+    reader_sort_kind = kind;
+    reader_sort_failed = false;
+    bool ok = keys >= 0 && sort_keys >= 0 && reader_group_fd[kind] >= 0 && reader_members_fd[kind] >= 0 &&
+              reader_collect_members(kind, sort_keys, record_size, &count) &&
+              tc_sort_fd(sort_keys, record_size, count, reader_compare_member_sort, &kind, scratch) &&
+              !reader_sort_failed;
+    if (ok && count != 0) {
+        unsigned char *batch = (unsigned char *)malloc(READER_TEMP_BATCH_BYTES);
+        ok = batch != NULL && reader_strip_member_keys(sort_keys, keys, record_size, count, batch) &&
+             reader_write_groups(kind, keys, count, batch);
+        free(batch);
+    }
     if (keys >= 0) close(keys);
     if (sort_keys >= 0) close(sort_keys);
     return ok;
@@ -1165,6 +1180,100 @@ static bool reader_build_album_order(int sort, int scratch) {
     return ok;
 }
 
+/* Sortable records of every song, gathered in memory and written a batch at a time. */
+typedef struct {
+    int title_fd;
+    int recency_fd;
+    size_t recency_size; /* without the path when sorting in compact form */
+    size_t capacity;
+    size_t used;
+    unsigned char *titles; /* start of the one allocation that holds all three */
+    unsigned char *recencies;
+    unsigned char *paths;
+} reader_song_keys_t;
+
+static bool reader_flush_song_keys(reader_song_keys_t *keys) {
+    off_t first = (off_t)(live_count - (int32_t)keys->used);
+    size_t n = keys->used;
+    keys->used = 0;
+    return n == 0 ||
+           (write_at(keys->title_fd, keys->titles, n * sizeof(reader_title_sort_t),
+                     first * (off_t)sizeof(reader_title_sort_t)) &&
+            write_at(keys->recency_fd, keys->recencies, n * keys->recency_size, first * (off_t)keys->recency_size) &&
+            write_at(reader_path_fd, keys->paths, n * sizeof(reader_path_key_t),
+                     first * (off_t)sizeof(reader_path_key_t)));
+}
+
+static bool reader_add_song_keys(reader_song_keys_t *keys, int32_t slot, const struct index_entry *idx) {
+    tagcache_song_t song;
+    if (!reader_sort_song_fields(slot, TAGCACHE_FIELD_TITLE | TAGCACHE_FIELD_PATH, &song) || !song.path[0])
+        return false;
+    reader_title_sort_t title = {0};
+    reader_recency_sort_t recency = {0};
+    title.slot = slot;
+    recency.slot = slot;
+    recency.first_seen = idx->tag_seek[tag_commitid];
+    utf8_collate_prefix(tagcache_song_display_title(&song), title.title, sizeof(title.title));
+    if (!reader_compact_sort && !tagcache_sort_prefix(song.path, recency.path, sizeof(recency.path))) return false;
+    reader_path_key_t path = {fnv1a(song.path, strlen(song.path)), slot};
+    if (keys->titles == NULL) {
+        keys->titles = (unsigned char *)malloc(READER_TEMP_BATCH_BYTES);
+        if (keys->titles == NULL) return false;
+        keys->recencies = keys->titles + keys->capacity * sizeof(title);
+        keys->paths = keys->recencies + keys->capacity * keys->recency_size;
+    }
+    memcpy(keys->titles + keys->used * sizeof(title), &title, sizeof(title));
+    memcpy(keys->recencies + keys->used * keys->recency_size, &recency, keys->recency_size);
+    memcpy(keys->paths + keys->used * sizeof(path), &path, sizeof(path));
+    keys->used++;
+    live_count++;
+    return keys->used < keys->capacity || reader_flush_song_keys(keys);
+}
+
+static bool reader_collect_song_keys(int title_fd, int recency_fd, size_t recency_size) {
+    reader_song_keys_t keys = {.title_fd = title_fd, .recency_fd = recency_fd, .recency_size = recency_size};
+    keys.capacity = READER_TEMP_BATCH_BYTES / (sizeof(reader_title_sort_t) + recency_size + sizeof(reader_path_key_t));
+    bool ok = keys.capacity != 0;
+    for (int32_t slot = 0; ok && slot < ent_count; slot++) {
+        struct index_entry idx;
+        ok = reader_index(slot, &idx) && ((idx.flag & FLAG_DELETED) || reader_add_song_keys(&keys, slot, &idx));
+    }
+    ok = ok && reader_flush_song_keys(&keys);
+    free(keys.titles);
+    return ok;
+}
+
+/* Keeps only the slot at the start of each sorted record: the order itself. */
+static bool reader_write_order(int sorted_fd, size_t record_size, int order_fd) {
+    if (live_count == 0) return true;
+    unsigned char *batch = (unsigned char *)malloc(READER_TEMP_BATCH_BYTES);
+    bool ok = batch != NULL;
+    size_t capacity = READER_TEMP_BATCH_BYTES / record_size;
+    for (int32_t rank = 0; ok && rank < live_count;) {
+        size_t n = (size_t)(live_count - rank);
+        if (n > capacity) n = capacity;
+        ok = tc_read_full(sorted_fd, batch, n * record_size, (off_t)rank * (off_t)record_size);
+        for (size_t j = 0; ok && j < n; j++)
+            memmove(batch + j * sizeof(int32_t), batch + j * record_size, sizeof(int32_t));
+        ok = ok && write_at(order_fd, batch, n * sizeof(int32_t), (off_t)rank * (off_t)sizeof(int32_t));
+        rank += (int32_t)n;
+    }
+    free(batch);
+    return ok;
+}
+
+/* The inverse of an order: where each slot is in it, from 1. */
+static bool reader_write_ranks(int order_fd, int *rank_fd) {
+    *rank_fd = reader_create_temp();
+    bool ok = *rank_fd >= 0 && ftruncate(*rank_fd, (off_t) ent_count * sizeof(int32_t)) == 0;
+    for (int32_t rank = 0; ok && rank < live_count; rank++) {
+        int32_t slot, stored = rank + 1;
+        ok = tc_read_full(order_fd, &slot, sizeof(slot), (off_t) rank * sizeof(slot)) &&
+             write_at(*rank_fd, &stored, sizeof(stored), (off_t) slot * sizeof(stored));
+    }
+    return ok;
+}
+
 bool reader_build_indexes(void) {
     reader_close_indexes();
     /* Album-order construction already looks up the newly sorted groups. */
@@ -1178,129 +1287,34 @@ bool reader_build_indexes(void) {
     int title_keys = reader_create_temp();
     int recency_keys = reader_create_temp();
     int scratch = reader_create_temp();
-    bool ok = reader_artist_names_fd >= 0 && reader_title_fd >= 0 && reader_recency_fd >= 0 && reader_path_fd >= 0 &&
-              title_keys >= 0 && recency_keys >= 0 && scratch >= 0;
-    size_t title_record_size = sizeof(reader_title_sort_t);
-    size_t recency_record_size = reader_compact_sort ? offsetof(reader_recency_sort_t, path) : sizeof(reader_recency_sort_t);
-    size_t path_record_size = sizeof(reader_path_key_t);
-    size_t decorate_capacity = READER_TEMP_BATCH_BYTES / (title_record_size + recency_record_size + path_record_size);
-    unsigned char *batch = NULL;
-    if (ok && decorate_capacity == 0) ok = false;
-    size_t batch_used = 0;
+    size_t recency_size = reader_compact_sort ? offsetof(reader_recency_sort_t, path) : sizeof(reader_recency_sort_t);
     live_count = 0;
     reader_sort_failed = false;
-    for (int32_t slot = 0; ok && slot < ent_count; slot++) {
-        struct index_entry idx;
-        ok = reader_index(slot, &idx);
-        if (!ok || (idx.flag & FLAG_DELETED)) continue;
-        tagcache_song_t song;
-        ok = reader_sort_song_fields(slot, TAGCACHE_FIELD_TITLE | TAGCACHE_FIELD_PATH, &song);
-        if (!ok || !song.path[0]) { reader_sort_failed = true; ok = false; break; }
-        reader_title_sort_t title = {0};
-        reader_recency_sort_t recency = {0};
-        title.slot = slot;
-        recency.slot = slot;
-        recency.first_seen = idx.tag_seek[tag_commitid];
-        const char *display_title = tagcache_song_display_title(&song);
-        utf8_collate_prefix(display_title, title.title, sizeof(title.title));
-        if (!reader_compact_sort && !tagcache_sort_prefix(song.path, recency.path, sizeof(recency.path))) {
-            reader_sort_failed = true;
-            ok = false;
-            break;
-        }
-        reader_path_key_t path = {fnv1a(song.path, strlen(song.path)), slot};
-        if (batch == NULL) {
-            batch = (unsigned char *)malloc(READER_TEMP_BATCH_BYTES);
-            if (batch == NULL) { ok = false; break; }
-        }
-        memcpy(batch + batch_used * title_record_size, &title, title_record_size);
-        unsigned char *recency_batch = batch + decorate_capacity * title_record_size;
-        unsigned char *path_batch = recency_batch + decorate_capacity * recency_record_size;
-        memcpy(recency_batch + batch_used * recency_record_size, &recency, recency_record_size);
-        memcpy(path_batch + batch_used * path_record_size, &path, path_record_size);
-        batch_used++;
-        live_count++;
-        if (batch_used == decorate_capacity) {
-            off_t first = (off_t)(live_count - (int32_t)batch_used);
-            ok = write_at(title_keys, batch, batch_used * title_record_size,
-                                  first * (off_t)title_record_size) &&
-                 write_at(recency_keys, recency_batch, batch_used * recency_record_size,
-                                  first * (off_t)recency_record_size) &&
-                 write_at(reader_path_fd, path_batch, batch_used * path_record_size,
-                                  first * (off_t)path_record_size);
-            if (ok) batch_used = 0;
-        }
-    }
-    if (ok && batch_used != 0) {
-        unsigned char *recency_batch = batch + decorate_capacity * title_record_size;
-        unsigned char *path_batch = recency_batch + decorate_capacity * recency_record_size;
-        off_t first = (off_t)(live_count - (int32_t)batch_used);
-        ok = write_at(title_keys, batch, batch_used * title_record_size,
-                              first * (off_t)title_record_size) &&
-             write_at(recency_keys, recency_batch, batch_used * recency_record_size,
-                              first * (off_t)recency_record_size) &&
-             write_at(reader_path_fd, path_batch, batch_used * path_record_size,
-                              first * (off_t)path_record_size);
-    }
-    free(batch);
-    batch = NULL;
-    if (ok) ok = tc_sort_fd(title_keys, title_record_size, live_count,
-                            reader_compare_title_sort, NULL, scratch) && !reader_sort_failed;
-    if (ok) ok = tc_sort_fd(recency_keys, recency_record_size, live_count,
-                            reader_compare_recency_sort, NULL, scratch) && !reader_sort_failed;
-    if (ok) ok = tc_sort_fd(reader_path_fd, sizeof(reader_path_key_t), live_count, reader_compare_path, NULL, scratch);
-    if (ok && live_count != 0) {
-        batch = (unsigned char *)malloc(READER_TEMP_BATCH_BYTES);
-        if (batch == NULL) ok = false;
-    }
-    size_t writeback_capacity = READER_TEMP_BATCH_BYTES / (title_record_size + recency_record_size);
-    unsigned char *title_batch = batch;
-    unsigned char *recency_batch = batch ? batch + writeback_capacity * title_record_size : NULL;
-    for (int32_t rank = 0; ok && rank < live_count;) {
-        size_t n = (size_t)(live_count - rank);
-        if (n > writeback_capacity) n = writeback_capacity;
-        ok = tc_read_full(title_keys, title_batch, n * title_record_size,
-                           (off_t)rank * (off_t)title_record_size) &&
-             tc_read_full(recency_keys, recency_batch, n * recency_record_size,
-                           (off_t)rank * (off_t)recency_record_size);
-        if (ok) {
-            for (size_t j = 0; j < n; j++) {
-                int32_t slot;
-                memcpy(&slot, title_batch + j * title_record_size, sizeof(slot));
-                memcpy(title_batch + j * sizeof(slot), &slot, sizeof(slot));
-                memcpy(&slot, recency_batch + j * recency_record_size, sizeof(slot));
-                memcpy(recency_batch + j * sizeof(slot), &slot, sizeof(slot));
-            }
-            ok = write_at(reader_title_fd, title_batch, n * sizeof(int32_t),
-                                  (off_t)rank * (off_t)sizeof(int32_t)) &&
-                 write_at(reader_recency_fd, recency_batch, n * sizeof(int32_t),
-                                  (off_t)rank * (off_t)sizeof(int32_t));
-        }
-        rank += (int32_t)n;
-    }
-    for (int kind = 0; ok && kind < 2; kind++) {
-        reader_rank_fd[kind] = reader_create_temp();
-        ok = reader_rank_fd[kind] >= 0 && ftruncate(reader_rank_fd[kind], (off_t) ent_count * sizeof(int32_t)) == 0;
-        for (int32_t rank = 0; ok && rank < live_count; rank++) {
-            int32_t slot, stored = rank + 1;
-            ok = tc_read_full(kind ? reader_recency_fd : reader_title_fd, &slot, sizeof(slot),
-                               (off_t) rank * sizeof(slot)) &&
-                 write_at(reader_rank_fd[kind], &stored, sizeof(stored), (off_t) slot * sizeof(stored));
-        }
-    }
+    bool ok = reader_artist_names_fd >= 0 && reader_title_fd >= 0 && reader_recency_fd >= 0 && reader_path_fd >= 0 &&
+              title_keys >= 0 && recency_keys >= 0 && scratch >= 0 &&
+              reader_collect_song_keys(title_keys, recency_keys, recency_size) &&
+              tc_sort_fd(title_keys, sizeof(reader_title_sort_t), live_count,
+                         reader_compare_title_sort, NULL, scratch) && !reader_sort_failed &&
+              tc_sort_fd(recency_keys, recency_size, live_count,
+                         reader_compare_recency_sort, NULL, scratch) && !reader_sort_failed &&
+              tc_sort_fd(reader_path_fd, sizeof(reader_path_key_t), live_count, reader_compare_path, NULL, scratch) &&
+              reader_write_order(title_keys, sizeof(reader_title_sort_t), reader_title_fd) &&
+              reader_write_order(recency_keys, recency_size, reader_recency_fd) &&
+              reader_write_ranks(reader_title_fd, &reader_rank_fd[0]) &&
+              reader_write_ranks(reader_recency_fd, &reader_rank_fd[1]);
     for (int kind = 0; ok && kind < 3; kind++) ok = reader_build_groups(kind, scratch);
     for (int sort = 0; ok && sort < 3; sort++) ok = reader_build_album_order(sort, scratch);
     if (scratch >= 0) close(scratch);
     if (title_keys >= 0) close(title_keys);
     if (recency_keys >= 0) close(recency_keys);
-    free(batch);
     reader_reset_cache();
-    if (!ok) reader_close_indexes();
-    else {
-        reader_loaded_index_version = tagcache_write_index_version();
-        reader_title_order_version = 4u;
+    if (!ok) {
+        reader_close_indexes();
+        return false;
     }
-    return ok;
+    reader_loaded_index_version = tagcache_write_index_version();
+    reader_title_order_version = 4u;
+    return true;
 }
 
 /* Rebuild every derived component into the isolated current-version filename set. The
@@ -1333,7 +1347,7 @@ bool reader_migrate_indexes(int32_t gen, bool join) {
     n = snprintf(meta_tmp, sizeof(meta_tmp), "%s.tmp", meta_path);
     bool restored = n >= 0 && (size_t)n < sizeof(meta_tmp);
     int restore_fd = restored ? open(meta_tmp, O_CREAT | O_TRUNC | O_WRONLY, 0644) : -1;
-    restored = restored && restore_fd >= 0 && write_fully(restore_fd, &old_meta, sizeof(old_meta)) &&
+    restored = restored && restore_fd >= 0 && fd_write_all(restore_fd, &old_meta, sizeof(old_meta)) &&
                fsync(restore_fd) == 0;
     if (restore_fd >= 0 && close(restore_fd) != 0) restored = false;
     if (restored) restored = rename(meta_tmp, meta_path) == 0;

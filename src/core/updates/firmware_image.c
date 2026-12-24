@@ -1,6 +1,7 @@
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "firmware_image.h"
+#include "../math/byte_order.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -52,20 +53,6 @@ static void fail(char *error, size_t n, const char *fmt, ...) {
     va_end(ap);
 }
 
-static uint16_t le16(const unsigned char *p) {
-    return (uint16_t) p[0] | ((uint16_t) p[1] << 8);
-}
-
-static uint32_t le32(const unsigned char *p) {
-    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) |
-           ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
-}
-
-static uint32_t be32(const unsigned char *p) {
-    return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) |
-           ((uint32_t) p[2] << 8) | (uint32_t) p[3];
-}
-
 static bool read_at(int fd, uint64_t off, void *buffer, size_t n) {
     unsigned char *p = buffer;
     while (n) {
@@ -82,9 +69,9 @@ static bool read_at(int fd, uint64_t off, void *buffer, size_t n) {
 static bool record_extent(const unsigned char *r, size_t n, uint64_t file_size,
                           iso_dir_t *out) {
     if (n < 34 || r[1] != 0 || r[26] != 0 || r[27] != 0 ||
-        le32(r + 2) != be32(r + 6) || le32(r + 10) != be32(r + 14)) return false;
-    out->offset = (uint64_t) le32(r + 2) * ISO_SECTOR;
-    out->size = le32(r + 10);
+        load_le32(r + 2) != load_be32(r + 6) || load_le32(r + 10) != load_be32(r + 14)) return false;
+    out->offset = (uint64_t) load_le32(r + 2) * ISO_SECTOR;
+    out->size = load_le32(r + 10);
     return out->offset <= file_size && out->size <= file_size - out->offset;
 }
 
@@ -142,17 +129,17 @@ static bool rr_name_from_sua(int fd, uint64_t file_size, const unsigned char *r,
                 have_name = true;
             }
             if (p[at] == 'P' && p[at + 1] == 'X') {
-                if ((sl != 36 && sl != 44) || have_px || le32(p + at + 4) != be32(p + at + 8)) return false;
-                unsigned mode = le32(p + at + 4) & S_IFMT;
+                if ((sl != 36 && sl != 44) || have_px || load_le32(p + at + 4) != load_be32(p + at + 8)) return false;
+                unsigned mode = load_le32(p + at + 4) & S_IFMT;
                 if (mode != ((r[25] & 2U) ? S_IFDIR : S_IFREG)) return false;
                 have_px = true;
             }
             if (p[at] == 'C' && p[at + 1] == 'E') {
                 if (sl != 28 || ce_len) return false;
-                uint32_t block = le32(p + at + 4), offset = le32(p + at + 12);
-                ce_len = le32(p + at + 20);
-                if (block != be32(p + at + 8) || offset != be32(p + at + 16) ||
-                    ce_len != be32(p + at + 24) || ce_len == 0 || ce_len > sizeof(continuation)) return false;
+                uint32_t block = load_le32(p + at + 4), offset = load_le32(p + at + 12);
+                ce_len = load_le32(p + at + 20);
+                if (block != load_be32(p + at + 8) || offset != load_be32(p + at + 16) ||
+                    ce_len != load_be32(p + at + 24) || ce_len == 0 || ce_len > sizeof(continuation)) return false;
                 ce_off = (uint64_t) block * ISO_SECTOR + offset;
                 if (ce_off > file_size || ce_len > file_size - ce_off) return false;
             }
@@ -232,8 +219,8 @@ static bool parse_directory(int fd, uint64_t file_size, iso_dir_t dir, iso_names
                 &(iso_dir_t){0})) {
             fail(error, error_size, "invalid or multi-extent ISO entry"); return false;
         }
-        e->extent = le32(r + 2);
-        e->size = le32(r + 10);
+        e->extent = load_le32(r + 2);
+        e->size = load_le32(r + 10);
         pos += rec_len;
     }
     return true;
@@ -271,10 +258,10 @@ static bool get_roots(int fd, uint64_t file_size, iso_dir_t *primary, iso_dir_t 
         if (memcmp(d + 1, "CD001", 5) != 0 || d[6] != 1) break;
         if (d[0] == 255) { ended = true; break; }
         if (d[0] == 1) {
-            if (have_primary || le16(d + 128) != ISO_SECTOR ||
+            if (have_primary || load_le16(d + 128) != ISO_SECTOR ||
                 ((uint16_t) d[130] << 8 | d[131]) != ISO_SECTOR ||
-                le32(d + 80) != be32(d + 84) ||
-                (uint64_t) le32(d + 80) * ISO_SECTOR != file_size ||
+                load_le32(d + 80) != load_be32(d + 84) ||
+                (uint64_t) load_le32(d + 80) * ISO_SECTOR != file_size ||
                 !record_extent(d + 156, sizeof(d) - 156, file_size, primary)) {
                 fail(error, error_size, "invalid primary volume descriptor"); return false;
             }
@@ -282,10 +269,10 @@ static bool get_roots(int fd, uint64_t file_size, iso_dir_t *primary, iso_dir_t 
         }
         if (d[0] == 2 && d[88] == '%' && d[89] == '/' &&
             (d[90] == '@' || d[90] == 'C' || d[90] == 'E')) {
-            if (have_joliet || le16(d + 128) != ISO_SECTOR ||
+            if (have_joliet || load_le16(d + 128) != ISO_SECTOR ||
                 ((uint16_t) d[130] << 8 | d[131]) != ISO_SECTOR ||
-                le32(d + 80) != be32(d + 84) ||
-                (uint64_t) le32(d + 80) * ISO_SECTOR != file_size ||
+                load_le32(d + 80) != load_be32(d + 84) ||
+                (uint64_t) load_le32(d + 80) * ISO_SECTOR != file_size ||
                 !record_extent(d + 156, sizeof(d) - 156, file_size, joliet)) {
                 fail(error, error_size, "invalid Joliet volume descriptor"); return false;
             }

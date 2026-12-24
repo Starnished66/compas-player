@@ -152,7 +152,7 @@ void gui_accent_build_screens(void) {
 }
 
 void gui_accent_teardown(void) {
-    if (accent_color_screen) { lv_obj_delete(accent_color_screen); accent_color_screen = NULL; }
+    ui_delete(&accent_color_screen);
     accent_dynamic_switch = NULL;
     accent_picker = NULL; /* accent_screen_sync() is a no-op until the screen is rebuilt */
 }

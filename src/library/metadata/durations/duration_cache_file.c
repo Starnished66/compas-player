@@ -1,4 +1,5 @@
 #include "duration_cache.h"
+#include "../../../core/math/byte_order.h"
 #include "duration_cache_internal.h"
 
 #include <errno.h>
@@ -22,8 +23,6 @@ static uint32_t fnv32(const uint8_t * p, size_t n) {
 
 static void put_u32(uint8_t * p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t) (v >> (8 * i)); }
 static void put_u64(uint8_t * p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t) (v >> (8 * i)); }
-static uint32_t get_u32(const uint8_t * p) { uint32_t v = 0; for (int i = 3; i >= 0; i--) v = (v << 8) | p[i]; return v; }
-static uint64_t get_u64(const uint8_t * p) { uint64_t v = 0; for (int i = 7; i >= 0; i--) v = (v << 8) | p[i]; return v; }
 
 static void pack(uint8_t * p, const dc_entry_t * e) {
     put_u64(p, e->key);
@@ -34,10 +33,10 @@ static void pack(uint8_t * p, const dc_entry_t * e) {
 }
 
 static bool unpack(const uint8_t * p, dc_entry_t * e) {
-    if (get_u32(p + 20) != fnv32(p, 20)) return false;
-    e->key = get_u64(p);
-    e->duration_ms = get_u32(p + 8);
-    e->sample_rate = get_u32(p + 12);
+    if (load_le32(p + 20) != fnv32(p, 20)) return false;
+    e->key = load_le64(p);
+    e->duration_ms = load_le32(p + 8);
+    e->sample_rate = load_le32(p + 12);
     e->bit_depth = p[16]; e->codec = p[17]; e->flags = p[18];
     if (e->flags & DURATION_CACHE_FLAG_FAILED) return e->key != 0 && e->duration_ms == 0;
     return e->key != 0 && e->duration_ms > 0;
@@ -56,8 +55,8 @@ dc_table_t * dc_table_alloc(size_t count) {
 
 static dc_table_t * parse_file(const uint8_t * data, size_t size) {
     if (size < DURATION_HEADER_BYTES || memcmp(data, "CDUR", 4) != 0 ||
-        get_u32(data + 4) != DURATION_FILE_VERSION || get_u32(data + 12) != fnv32(data, 12)) return NULL;
-    uint32_t count = get_u32(data + 8);
+        load_le32(data + 4) != DURATION_FILE_VERSION || load_le32(data + 12) != fnv32(data, 12)) return NULL;
+    uint32_t count = load_le32(data + 8);
     if (count > DURATION_CACHE_MAX_ENTRIES ||
         size != DURATION_HEADER_BYTES + (size_t) count * DURATION_RECORD_BYTES) return NULL;
     dc_table_t * t = dc_table_alloc((size_t) count + 1);

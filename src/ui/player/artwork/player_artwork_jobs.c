@@ -30,8 +30,8 @@
 #include "../../../library/artwork/prefetch/player_cover_prefetch.h"
 #include "../../../library/artwork/albumart/albumart_info.h"
 #include "../../../library/artwork/support/library_player_art.h"
+#include "../../../core/system/runtime/crash_altstack.h"
 /* Weak so source-inclusion specs can link without main.c's real hook. */
-extern void install_thread_crash_altstack(void) __attribute__((weak));
 static bool player_cover_decode_cancelled(void * user_data);
 
 static pthread_t cover_decode_thread;
@@ -40,32 +40,8 @@ static atomic_bool cover_decode_done_flag = false;
 static atomic_bool cover_reload_active;
 static pthread_mutex_t cover_decode_partial_mutex = PTHREAD_MUTEX_INITIALIZER;
 static cover_decode_partial_t cover_decode_partial;
-static int cover_decode_result_for_index;
-static unsigned int cover_decode_result_generation;
-static bool cover_decode_result_reflection_only;
-static uint64_t cover_decode_result_source_cover_generation;
-static int cover_decode_result_edge;
-static audio_current_format_info_t cover_decode_result_format;
-static bool cover_decode_result_ok;
-static uint16_t * cover_decode_result_pixels;
-static uint8_t * cover_decode_result_reflection;
-static unsigned int cover_decode_result_reflection_epoch;
-static bool cover_decode_result_flat;
-static bool cover_decode_result_has_bg_color;
-static uint32_t cover_decode_result_bg_color;
-static int cover_decode_result_blur_radius, cover_decode_result_blur_passes;
-static int cover_decode_result_darken_num, cover_decode_result_darken_den;
-static uint32_t cover_decode_result_tint_rgb;
-static int cover_decode_result_tint_weight;
-static uint32_t cover_decode_result_overlay_rgb;
-static int cover_decode_result_overlay_weight;
-static bool cover_decode_result_accent_valid;
-static uint32_t cover_decode_result_accent;
-static cover_file_id_t cover_decode_result_file;
-static bool cover_decode_result_same;
-#ifdef UI_PERF_TRACE
-static uint64_t cover_decode_result_request_perf_us;
-#endif
+/* Written by the worker, read once cover_decode_done_flag is set. */
+static player_artwork_result_t cover_decode_result;
 static bool cover_decode_pending_valid;
 /* At most one superseded request is retained. A newer pending request
  * replaces it so a track change during decoding is not silently dropped. */
@@ -141,7 +117,6 @@ static void cover_decode_partial_publish(const cover_decode_request_t * req,
     ui_wake_notify();
 }
 
-
 /* Cover art decoding (cover_decode_to_rgb565()) and reflection blur
  * computation (player_compute_reflection_bytes_cancelable()) are offloaded to a background
  * pthread to avoid blocking the UI thread. Frost parameters (radius,
@@ -152,8 +127,6 @@ static void cover_decode_partial_publish(const cover_decode_request_t * req,
  * from update_timer_cb) applies the decoded RGB565 buffers or flat styling
  * to the image widgets once ready. */
 
-
-#define EXTERNAL_COVER_MAX_BYTES (4U * 1024U * 1024U)
 #define COVER_DECODE_THREAD_STACK_SIZE (256 * 1024)
 
 static uint64_t player_cover_path_hash(const char * path) {
@@ -213,7 +186,6 @@ static uint64_t bt_cover_file_key(const cover_file_id_t * id) {
     return key ? key : 1;
 }
 
-
 static bool load_generated_player_cover(const albumart_info_t * info, const char * track_path, int edge,
                                         unsigned int generation, uint64_t bt_art_token, bool require_fresh,
                                         const cover_file_id_t * shown, cover_file_id_t * out_id,
@@ -269,7 +241,7 @@ static bool load_generated_player_cover(const albumart_info_t * info, const char
     }
     uint8_t * data = NULL;
     uint32_t size = 0;
-    if (albumart_load_file_ex(found, &data, &size, EXTERNAL_COVER_MAX_BYTES,
+    if (albumart_load_file_ex(found, &data, &size, ALBUMART_SIDECAR_MAX_BYTES,
                               ARTWORK_PRIO_PLAYER) != ALBUMART_LOAD_OK)
         return false;
     cover_decode_result_t result = cover_decode_to_rgb565_ex(data, size,
@@ -377,6 +349,80 @@ static bool cover_decode_stream(const cover_decode_request_t * req, uint16_t ** 
     return res == COVER_DECODE_OK;
 }
 
+/* The format shown in the quality badge. */
+static void read_requested_format(const cover_decode_request_t * req) {
+    audio_current_format_info_t * format = &cover_decode_result.format;
+    memset(format, 0, sizeof(*format));
+    if (req->reflection_only || !req->local_track_path[0]) return;
+    if (audio_get_current_format_info(format) && strcmp(format->path, req->local_track_path) == 0) return;
+    memset(format, 0, sizeof(*format));
+    /* Restored paused tracks have no decoder yet. Probe off the UI
+     * thread; never start playback merely to populate the badge. */
+    player_read_flac_format(req->local_track_path, format);
+}
+
+static bool decode_requested_cover(cover_decode_request_t * req, uint16_t ** pixels, cover_file_id_t * file_id,
+                                   bool * same) {
+    /* Reflection-only jobs borrow the request-owned copy until the worker frees the request. */
+    if (req->reflection_only) {
+        *file_id = req->shown_cover;
+        if (!req->picture_data || req->picture_size < (uint32_t)((size_t)req->edge * req->edge * 2)) return false;
+        *pixels = (uint16_t *)req->picture_data;
+        return true;
+    }
+    if (req->stream_url[0] || req->subsonic_cover_id[0]) return cover_decode_stream(req, pixels);
+    if (!req->local_track_path[0]) return false;
+    return load_cached_player_cover(req->local_track_path, req->artist, req->album, req->album_artist, req->edge,
+                                    req->generation, req->bt_art_token, req->force_source, &req->shown_cover,
+                                    file_id, same, pixels);
+}
+
+static uint8_t * blur_requested_cover(const cover_decode_request_t * req, const cover_file_id_t * file_id,
+                                      const uint16_t * pixels) {
+    player_frost_params_t params = {
+        .flat = false, .blur_radius = req->blur_radius, .blur_passes = req->blur_passes,
+        .darken_num = req->darken_num, .darken_den = req->darken_den,
+        .tint_rgb = req->tint_rgb, .tint_weight = req->tint_weight,
+        .overlay_rgb = req->overlay_rgb, .overlay_weight = req->overlay_weight
+    };
+    uint8_t * reflection = player_reflection_cache_get(file_id, &params);
+#ifdef UI_PERF_TRACE
+    if (reflection)
+        printf("PERF frost_cache reused=1 source=worker generation=%u\n", req->generation);
+#endif
+    if (reflection) return reflection;
+    return player_compute_reflection_bytes_cancelable((const uint8_t *) pixels, req->edge,
+                                                      req->blur_radius, req->blur_passes,
+                                                      req->darken_num, req->darken_den,
+                                                      req->tint_rgb, req->tint_weight,
+                                                      req->overlay_rgb, req->overlay_weight,
+                                                      player_cover_decode_cancelled,
+                                                      (void *) (uintptr_t) req->generation);
+}
+
+/* The parts of the request that the UI checks when it takes the result. */
+static void store_result_request(const cover_decode_request_t * req) {
+    cover_decode_result.for_index = req->for_index;
+    cover_decode_result.generation = req->generation;
+    cover_decode_result.reflection_only = req->reflection_only;
+    cover_decode_result.source_cover_generation = req->source_cover_generation;
+    cover_decode_result.edge = req->edge;
+    cover_decode_result.flat = req->flat;
+    cover_decode_result.has_bg_color = req->has_bg_color;
+    cover_decode_result.bg_color = req->bg_color;
+    cover_decode_result.blur_radius = req->blur_radius;
+    cover_decode_result.blur_passes = req->blur_passes;
+    cover_decode_result.darken_num = req->darken_num;
+    cover_decode_result.darken_den = req->darken_den;
+    cover_decode_result.tint_rgb = req->tint_rgb;
+    cover_decode_result.tint_weight = req->tint_weight;
+    cover_decode_result.overlay_rgb = req->overlay_rgb;
+    cover_decode_result.overlay_weight = req->overlay_weight;
+#ifdef UI_PERF_TRACE
+    cover_decode_result.request_perf_us = req->request_perf_us;
+#endif
+}
+
 /* Player-size JPEG/PNG cover. Album thumbnails use a 4 MiB stack. */
 static void * cover_decode_thread_func(void * arg) {
 #ifdef __linux__
@@ -388,35 +434,10 @@ static void * cover_decode_thread_func(void * arg) {
 #ifdef UI_PERF_TRACE
     uint32_t work_begin = (uint32_t)(ui_perf_now_us() / 1000), load_done = work_begin, bt_done = work_begin;
 #endif
-    bool ok = false;
     bool same = false;
     cover_file_id_t file_id = { .valid = false };
-
-    memset(&cover_decode_result_format, 0, sizeof(cover_decode_result_format));
-    /* Reflection-only jobs borrow the request-owned copy until the worker frees the request. */
-    if (req->reflection_only) {
-        file_id = req->shown_cover;
-        if (req->picture_data && req->picture_size >= (uint32_t)((size_t)req->edge * req->edge * 2)) {
-            pixels = (uint16_t *)req->picture_data;
-            ok = true;
-        }
-    } else if (req->local_track_path[0]) {
-        if (!audio_get_current_format_info(&cover_decode_result_format) ||
-            strcmp(cover_decode_result_format.path, req->local_track_path) != 0) {
-            memset(&cover_decode_result_format, 0, sizeof(cover_decode_result_format));
-            /* Restored paused tracks have no decoder yet. Probe off the UI
-             * thread; never start playback merely to populate the badge. */
-            player_read_flac_format(req->local_track_path, &cover_decode_result_format);
-        }
-    }
-
-    if (!req->reflection_only && (req->stream_url[0] || req->subsonic_cover_id[0])) {
-        ok = cover_decode_stream(req, &pixels);
-    } else if (!req->reflection_only && req->local_track_path[0]) {
-        ok = load_cached_player_cover(req->local_track_path, req->artist, req->album,
-                                       req->album_artist, req->edge, req->generation, req->bt_art_token, req->force_source,
-                                       &req->shown_cover, &file_id, &same, &pixels);
-    }
+    read_requested_format(req);
+    bool ok = decode_requested_cover(req, &pixels, &file_id, &same);
 
 #ifdef UI_PERF_TRACE
     load_done = (uint32_t)(ui_perf_now_us() / 1000);
@@ -449,29 +470,7 @@ static void * cover_decode_thread_func(void * arg) {
     uint8_t * reflection = NULL;
     unsigned int reflection_cache_epoch = player_reflection_cache_epoch();
     if (ok && pixels && !req->flat) {
-        player_frost_params_t params = {
-            .flat = false, .blur_radius = req->blur_radius, .blur_passes = req->blur_passes,
-            .darken_num = req->darken_num, .darken_den = req->darken_den,
-            .tint_rgb = req->tint_rgb, .tint_weight = req->tint_weight,
-            .overlay_rgb = req->overlay_rgb, .overlay_weight = req->overlay_weight
-        };
-        reflection = player_reflection_cache_get(&file_id, &params);
-#ifdef UI_PERF_TRACE
-        if (reflection)
-            printf("PERF frost_cache reused=1 source=worker generation=%u\n", req->generation);
-#endif
-        if (!reflection)
-            reflection = player_compute_reflection_bytes_cancelable((const uint8_t *) pixels, req->edge,
-                                                                     req->blur_radius,
-                                                                     req->blur_passes,
-                                                                     req->darken_num,
-                                                                     req->darken_den,
-                                                                     req->tint_rgb,
-                                                                     req->tint_weight,
-                                                                     req->overlay_rgb,
-                                                                     req->overlay_weight,
-                                                                     player_cover_decode_cancelled,
-                                                                     (void *) (uintptr_t) req->generation);
+        reflection = blur_requested_cover(req, &file_id, pixels);
     }
     if (player_cover_decode_cancelled((void *) (uintptr_t) req->generation)) {
         if (!req->reflection_only) free(pixels);
@@ -493,33 +492,15 @@ static void * cover_decode_thread_func(void * arg) {
 #endif
     /* An unclaimed preview is redundant once the final pixels are ready. */
     cover_decode_partial_clear_generation(req->generation);
-    cover_decode_result_for_index = req->for_index;
-    cover_decode_result_generation = req->generation;
-    cover_decode_result_reflection_only = req->reflection_only;
-    cover_decode_result_source_cover_generation = req->source_cover_generation;
-    cover_decode_result_edge = req->edge;
-    cover_decode_result_ok = ok;
-    cover_decode_result_pixels = req->reflection_only ? NULL : pixels;
-    cover_decode_result_reflection = reflection;
-    cover_decode_result_reflection_epoch = reflection_cache_epoch;
-    cover_decode_result_flat = req->flat;
-    cover_decode_result_has_bg_color = req->has_bg_color;
-    cover_decode_result_bg_color = req->bg_color;
-    cover_decode_result_blur_radius = req->blur_radius;
-    cover_decode_result_blur_passes = req->blur_passes;
-    cover_decode_result_darken_num = req->darken_num;
-    cover_decode_result_darken_den = req->darken_den;
-    cover_decode_result_tint_rgb = req->tint_rgb;
-    cover_decode_result_tint_weight = req->tint_weight;
-    cover_decode_result_overlay_rgb = req->overlay_rgb;
-    cover_decode_result_overlay_weight = req->overlay_weight;
-    cover_decode_result_accent_valid = accent_valid;
-    cover_decode_result_accent = accent;
-    cover_decode_result_file = file_id;
-    cover_decode_result_same = same;
-#ifdef UI_PERF_TRACE
-    cover_decode_result_request_perf_us = req->request_perf_us;
-#endif
+    store_result_request(req);
+    cover_decode_result.ok = ok;
+    cover_decode_result.pixels = req->reflection_only ? NULL : pixels;
+    cover_decode_result.reflection = reflection;
+    cover_decode_result.reflection_epoch = reflection_cache_epoch;
+    cover_decode_result.accent_valid = accent_valid;
+    cover_decode_result.accent = accent;
+    cover_decode_result.file = file_id;
+    cover_decode_result.same = same;
     if (req->reflection_only) free(req->picture_data);
     free(req);
     atomic_store_explicit(&cover_decode_running, false, memory_order_release);
@@ -527,7 +508,6 @@ static void * cover_decode_thread_func(void * arg) {
     ui_wake_notify(); /* written last -- poll_cover_decode() only checks this flag */
     return NULL;
 }
-
 
 static bool cover_decode_start_request(cover_decode_request_t r, const cover_file_id_t * shown_file,
                                        bool allow_queue) {
@@ -601,7 +581,6 @@ void player_artwork_jobs_park_retry(cover_decode_request_t request) {
     cover_decode_pending_valid = true;
 }
 
-
 bool player_artwork_jobs_take_pending(cover_decode_request_t * request) {
     if (!request || !cover_decode_pending_valid) return false;
     *request=cover_decode_pending;
@@ -633,23 +612,9 @@ bool player_artwork_jobs_take_result(player_artwork_result_t * result) {
     if (!result || !atomic_load_explicit(&cover_decode_done_flag,memory_order_acquire)) return false;
     cover_decode_active=false;
     pthread_join(cover_decode_thread,NULL);
-    *result=(player_artwork_result_t){.for_index=cover_decode_result_for_index,.generation=cover_decode_result_generation,
-        .reflection_only=cover_decode_result_reflection_only,
-        .source_cover_generation=cover_decode_result_source_cover_generation,.edge=cover_decode_result_edge,
-        .format=cover_decode_result_format,.ok=cover_decode_result_ok,.pixels=cover_decode_result_pixels,
-        .reflection=cover_decode_result_reflection,.reflection_epoch=cover_decode_result_reflection_epoch,.flat=cover_decode_result_flat,
-        .has_bg_color=cover_decode_result_has_bg_color,.bg_color=cover_decode_result_bg_color,
-        .blur_radius=cover_decode_result_blur_radius,.blur_passes=cover_decode_result_blur_passes,
-        .darken_num=cover_decode_result_darken_num,.darken_den=cover_decode_result_darken_den,
-        .tint_rgb=cover_decode_result_tint_rgb,.tint_weight=cover_decode_result_tint_weight,
-        .overlay_rgb=cover_decode_result_overlay_rgb,.overlay_weight=cover_decode_result_overlay_weight,
-        .accent_valid=cover_decode_result_accent_valid,.accent=cover_decode_result_accent,
-        .file=cover_decode_result_file,.same=cover_decode_result_same
-#ifdef UI_PERF_TRACE
-        ,.request_perf_us=cover_decode_result_request_perf_us
-#endif
-    };
-    cover_decode_result_pixels=NULL; cover_decode_result_reflection=NULL;
+    *result = cover_decode_result;
+    cover_decode_result.pixels = NULL;
+    cover_decode_result.reflection = NULL;
     atomic_store_explicit(&cover_decode_done_flag, false, memory_order_release);
     return true;
 }
@@ -658,13 +623,11 @@ void player_artwork_jobs_end_reload(void) { atomic_store_explicit(&cover_reload_
 void player_artwork_jobs_cancel_worker(void) {
     if (cover_decode_active) {
         pthread_join(cover_decode_thread,NULL); cover_decode_active=false; cover_decode_partial_clear_generation(0);
-        free(cover_decode_result_pixels); free(cover_decode_result_reflection);
-        cover_decode_result_pixels=NULL; cover_decode_result_reflection=NULL;
+        free(cover_decode_result.pixels);
+        free(cover_decode_result.reflection);
+        cover_decode_result.pixels = NULL;
+        cover_decode_result.reflection = NULL;
         atomic_store_explicit(&cover_decode_done_flag,false,memory_order_relaxed);
     }
 }
 void player_artwork_jobs_invalidate_negatives(void) { atomic_fetch_add_explicit(&player_cover_negative_epoch,1u,memory_order_relaxed); }
-bool player_artwork_jobs_cache_write_stale(unsigned int generation) {
-    return player_cover_decode_cancelled((void *)(uintptr_t)generation) ||
-           atomic_load_explicit(&cover_reload_active,memory_order_relaxed);
-}

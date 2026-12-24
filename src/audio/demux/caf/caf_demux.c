@@ -1,5 +1,6 @@
 #define _FILE_OFFSET_BITS 64
 #include "caf_demux.h"
+#include "../../../core/math/byte_order.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,12 +25,8 @@ struct caf_demux {
     uint64_t * offsets; /* packet_count + 1 file offsets, last is the end */
 };
 
-static uint32_t be32(const uint8_t * p) {
-    return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) | ((uint32_t) p[2] << 8) | p[3];
-}
-
 static int64_t be64(const uint8_t * p) {
-    return (int64_t) (((uint64_t) be32(p) << 32) | be32(p + 4));
+    return (int64_t) (((uint64_t) load_be32(p) << 32) | load_be32(p + 4));
 }
 
 /* Reads one chunk header: 4-byte type and big-endian int64 size. */
@@ -50,8 +47,8 @@ static bool read_desc(FILE * f, char fourcc[5], uint32_t * fpp, uint32_t * bpp) 
         size != CAF_DESC_SIZE || fread(d, 1, CAF_DESC_SIZE, f) != CAF_DESC_SIZE) return false;
     memcpy(fourcc, d + 8, 4);
     fourcc[4] = '\0';
-    *bpp = be32(d + 16);
-    *fpp = be32(d + 20);
+    *bpp = load_be32(d + 16);
+    *fpp = load_be32(d + 20);
     return true;
 }
 
@@ -77,7 +74,7 @@ static bool parse_pakt(caf_demux_t * d, const uint8_t * b, size_t len) {
     if (len < 24) return false;
     int64_t packets = be64(b);
     d->valid_frames = be64(b + 8);
-    d->priming = (int32_t) be32(b + 16);
+    d->priming = (int32_t) load_be32(b + 16);
     if (packets < 0 || packets > CAF_MAX_PACKETS || (uint64_t) packets > len - 24 ||
         d->valid_frames < 0 || d->priming < 0) return false;
     d->packet_count = (uint32_t) packets;

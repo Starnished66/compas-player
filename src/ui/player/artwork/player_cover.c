@@ -48,7 +48,6 @@ static unsigned int cover_decode_partial_applied_generation;
 static uint64_t current_cover_generation;
 
 const uint8_t * player_cover_bytes(void) { return current_cover_bytes; }
-int player_cover_edge(void) { return current_cover_edge; }
 uint64_t player_cover_generation(void) { return current_cover_generation; }
 const cover_file_id_t * player_cover_file(void) { return &current_cover_file; }
 
@@ -162,7 +161,7 @@ void launch_cover_decode_req(cover_decode_request_t r) {
 }
 
 void launch_cover_decode_from_track(int for_index, const char * track_path, const char * artist,
-                                            const char * album, const char * album_artist) {
+                                    const char * album, const char * album_artist) {
     cover_decode_request_t r = { .for_index = for_index, .generation = 0,
                                   .picture_data = NULL, .picture_size = 0,
                                   .stream_url = "", .stream_verify_tls = false };
@@ -327,7 +326,6 @@ static void apply_decoded_cover_pixels(uint16_t * pixels, int edge, int for_inde
         if (gui_player_get_current_reflection_dsc()) player_panel_show_reflection();
     }
     gui_theme_set_cover_accent(accent_valid, accent);
-    gui_lyrics_on_cover_changed(for_index);
     player_transition_mark_dirty();
 }
 
@@ -356,6 +354,132 @@ static void poll_cover_decode_partial(void) {
  * decode() call superseded it via cover_decode_pending, in which case that
  * one is now either running or about to be), in which case the result is
  * just discarded rather than briefly flashing a stale track's art. */
+static bool result_used_frost(const player_artwork_result_t * result, const player_frost_params_t * live) {
+    return live->blur_radius == result->blur_radius && live->blur_passes == result->blur_passes &&
+           live->darken_num == result->darken_num && live->darken_den == result->darken_den &&
+           live->tint_rgb == result->tint_rgb && live->tint_weight == result->tint_weight &&
+           live->overlay_rgb == result->overlay_rgb && live->overlay_weight == result->overlay_weight;
+}
+
+static void apply_reflection_result(player_artwork_result_t * result, bool generation_current) {
+    player_frost_params_t live = resolve_player_frost_params();
+    /* Reject stale cover or effect settings so old blur cannot replace the live backdrop. */
+    bool current = generation_current && !player_artwork_jobs_reload_active() &&
+        result->source_cover_generation == current_cover_generation && current_cover_bytes &&
+        result->edge == current_cover_edge && result->for_index == current_cover_for_index &&
+        (result->file.valid == current_cover_file.valid &&
+         (!current_cover_file.valid || cover_file_id_same(&result->file, &current_cover_file))) && !live.flat &&
+        result_used_frost(result, &live);
+    free(result->pixels);
+    if (current && result->ok && result->reflection) {
+        player_backdrop_adopt_reflection(result->reflection, &live, result->reflection_epoch);
+        result->reflection = NULL;
+        reflection_refresh_pending = false;
+        reflection_refresh_retry_at = 0;
+        gui_shell_refresh_quick_drawer_cover();
+        player_transition_mark_dirty();
+    } else {
+        free(result->reflection);
+        if (!live.flat) retry_reflection_refresh();
+    }
+}
+
+static void show_placeholder_cover(void) {
+    reflection_refresh_pending = false;
+    reflection_refresh_retry_at = 0;
+    player_inline_lyrics_invalidate_cover_source();
+    /* Retarget every live image object before releasing the backing
+     * buffers. The lock screen may keep current_cover_dsc as its source,
+     * so clear the descriptor before freeing its pixels. */
+    if (cover_img) lv_image_set_src(cover_img, asset_path("playing_plane/default_cover_565.png"));
+    lv_image_cache_drop(&current_cover_dsc);
+    uint8_t * old_cover_bytes = current_cover_bytes;
+    current_cover_bytes = NULL;
+    current_cover_generation++;
+    current_cover_for_index = -1;
+    current_cover_file.valid = false;
+    /* current_cover_dsc.data still points at the old pixels until it is
+     * cleared below -- gui_player_get_current_cover_dsc() hands this same static
+     * struct's address out to other callers (the lock screen), who keep
+     * referencing &current_cover_dsc for as long as they're showing. */
+    current_cover_dsc.data = NULL;
+    current_cover_dsc.data_size = 0;
+    fit_cover_img_to_card();
+    player_cover_fade_follow();
+    player_lyrics_backdrop_invalidate();
+    /* No in-memory raw bitmap to reflect for the static placeholder
+     * cover. Apply a configured flat color if set (it needs no cover
+     * pixels), otherwise reset the panel back to its plain background
+     * rather than leaving a stale reflection from whatever track played
+     * before this one. */
+    player_frost_params_t failure_params = resolve_player_frost_params();
+    if (failure_params.flat) {
+        apply_player_flat_background(failure_params.has_bg_color, failure_params.bg_color);
+    } else {
+        drop_current_reflection();
+        /* Clear any flat-mode BG_COLOR left over from a previous live
+         * switch away from flat -- same reasoning as gui_player_
+         * refresh_frosted_background()'s own no-cover-yet branch. */
+        if (player_overlay_panel)
+            lv_obj_remove_local_style_prop(player_overlay_panel, LV_STYLE_BG_COLOR, 0);
+        gui_player_update_backdrop_contrast();
+    }
+    free(old_cover_bytes);
+    gui_lock_screen_refresh(true);
+    gui_theme_set_cover_accent(false, 0);
+    player_transition_mark_dirty(); /* cover_img just changed to the placeholder -- see the cache's own doc comment */
+}
+
+static void apply_cover_result(player_artwork_result_t * result) {
+    bool pixels_already_applied = cover_decode_partial_applied_generation == result->generation;
+    if (pixels_already_applied) {
+        /* The UI owns the partial display copy; this original remained
+         * worker-owned for reflection generation. */
+        free(result->pixels);
+    } else {
+        apply_decoded_cover_pixels(result->pixels, result->edge, result->for_index,
+                                   &result->file, result->accent_valid,
+                                   result->accent);
+        result->pixels = NULL;
+    }
+
+    /* The reflection this decode computed was built from frost params
+     * snapshotted when the decode was LAUNCHED. If a plugin changed
+     * player_layout_config while this decode was in flight (a rare
+     * race, e.g. plugin.set_player_layout()/refresh_theme() firing
+     * mid-decode), that stale snapshot must not silently overwrite the
+     * live config the plugin just applied -- compare against the
+     * current live params and only trust the worker's precomputed
+     * result when they still match. */
+    player_frost_params_t live_params = resolve_player_frost_params();
+    bool snapshot_is_stale = (live_params.flat != result->flat) ||
+        (live_params.flat
+            ? (live_params.has_bg_color != result->has_bg_color ||
+               (live_params.has_bg_color && live_params.bg_color != result->bg_color))
+            : !result_used_frost(result, &live_params));
+
+    if (snapshot_is_stale) {
+        /* Discard the worker's outdated result; the live refresh path
+         * schedules replacement work without blocking the UI thread. */
+        free(result->reflection);
+        gui_player_refresh_frosted_background();
+    } else if (result->flat) {
+        free(result->reflection);
+        apply_player_flat_background(result->has_bg_color, result->bg_color);
+    } else if (result->reflection) {
+        player_backdrop_adopt_reflection(result->reflection, &live_params, result->reflection_epoch);
+        reflection_refresh_pending = false;
+        reflection_refresh_retry_at = 0;
+    } else {
+        retry_reflection_refresh();
+    }
+
+    /* The drawer shows this same frosted copy, so it can only be
+     * refreshed once the new one has replaced the previous track's. */
+    gui_shell_refresh_quick_drawer_cover();
+    player_transition_mark_dirty(); /* cover_img/player_overlay_panel's reflection just changed -- see the cache's own doc comment */
+}
+
 void poll_cover_decode(void) {
     /* Slides display owned snapshots. Applying artwork now cannot update
      * those frames, and a reload must retain its just-finished result until
@@ -389,29 +513,7 @@ void poll_cover_decode(void) {
     }
 
     if (cover_result.reflection_only) {
-        player_frost_params_t live = resolve_player_frost_params();
-        /* Reject stale cover or effect settings so old blur cannot replace the live backdrop. */
-        bool current = result_generation_current && !player_artwork_jobs_reload_active() &&
-            cover_result.source_cover_generation == current_cover_generation && current_cover_bytes &&
-            cover_result.edge == current_cover_edge && cover_result.for_index == current_cover_for_index &&
-            (cover_result.file.valid == current_cover_file.valid &&
-             (!current_cover_file.valid || cover_file_id_same(&cover_result.file, &current_cover_file))) && !live.flat &&
-            live.blur_radius == cover_result.blur_radius && live.blur_passes == cover_result.blur_passes &&
-            live.darken_num == cover_result.darken_num && live.darken_den == cover_result.darken_den &&
-            live.tint_rgb == cover_result.tint_rgb && live.tint_weight == cover_result.tint_weight &&
-            live.overlay_rgb == cover_result.overlay_rgb && live.overlay_weight == cover_result.overlay_weight;
-        free(cover_result.pixels);
-        if (current && cover_result.ok && cover_result.reflection) {
-            player_backdrop_adopt_reflection(cover_result.reflection, &live, cover_result.reflection_epoch);
-            cover_result.reflection = NULL;
-            reflection_refresh_pending = false;
-            reflection_refresh_retry_at = 0;
-            gui_shell_refresh_quick_drawer_cover();
-            player_transition_mark_dirty();
-        } else {
-            free(cover_result.reflection);
-            if (!live.flat) retry_reflection_refresh();
-        }
+        apply_reflection_result(&cover_result, result_generation_current);
     } else if (!result_generation_current || cover_result.for_index != player_queue_model_current()) {
         free(cover_result.pixels);
         free(cover_result.reflection);
@@ -424,7 +526,6 @@ void poll_cover_decode(void) {
         free(cover_result.reflection);
         current_cover_for_index = cover_result.for_index;
         gui_player_refresh_frosted_background();
-        gui_lyrics_on_cover_changed(player_queue_model_current());
     } else if (cover_result.same) {
         /* The shown cover changed after this worker started, so the result
          * has no pixels to apply; decode this track's cover properly. */
@@ -435,110 +536,10 @@ void poll_cover_decode(void) {
             player_artwork_jobs_park_retry(retry);
         }
     } else if (!cover_result.ok) {
-        reflection_refresh_pending = false;
-        reflection_refresh_retry_at = 0;
         free(cover_result.reflection);
-        player_inline_lyrics_invalidate_cover_source();
-        /* Retarget every live image object before releasing the backing
-         * buffers. The lock screen may keep current_cover_dsc as its source,
-         * so clear the descriptor before freeing its pixels. */
-        if (cover_img) lv_image_set_src(cover_img, asset_path("playing_plane/default_cover_565.png"));
-        lv_image_cache_drop(&current_cover_dsc);
-        uint8_t * old_cover_bytes = current_cover_bytes;
-        current_cover_bytes = NULL;
-        current_cover_generation++;
-        current_cover_for_index = -1;
-        current_cover_file.valid = false;
-        /* current_cover_dsc.data still points at the old pixels until it is
-         * cleared below -- gui_player_get_current_cover_dsc() hands this same static
-         * struct's address out to other callers (the lock screen), who keep
-         * referencing &current_cover_dsc for as long as they're showing. */
-        current_cover_dsc.data = NULL;
-        current_cover_dsc.data_size = 0;
-        fit_cover_img_to_card();
-        player_cover_fade_follow();
-        player_lyrics_backdrop_invalidate();
-        /* No in-memory raw bitmap to reflect for the static placeholder
-         * cover. Apply a configured flat color if set (it needs no cover
-         * pixels), otherwise reset the panel back to its plain background
-         * rather than leaving a stale reflection from whatever track played
-         * before this one. */
-        player_frost_params_t failure_params = resolve_player_frost_params();
-        if (failure_params.flat) {
-            apply_player_flat_background(failure_params.has_bg_color, failure_params.bg_color);
-        } else {
-            drop_current_reflection();
-            /* Clear any flat-mode BG_COLOR left over from a previous live
-             * switch away from flat -- same reasoning as gui_player_
-             * refresh_frosted_background()'s own no-cover-yet branch. */
-            if (player_overlay_panel)
-                lv_obj_remove_local_style_prop(player_overlay_panel, LV_STYLE_BG_COLOR, 0);
-            gui_player_update_backdrop_contrast();
-        }
-        free(old_cover_bytes);
-        gui_lock_screen_refresh(true);
-        gui_theme_set_cover_accent(false, 0);
-        player_transition_mark_dirty(); /* cover_img just changed to the placeholder -- see the cache's own doc comment */
+        show_placeholder_cover();
     } else {
-        bool pixels_already_applied = cover_decode_partial_applied_generation == cover_result.generation;
-        if (pixels_already_applied) {
-            /* The UI owns the partial display copy; this original remained
-             * worker-owned for reflection generation. */
-            free(cover_result.pixels);
-        } else {
-            apply_decoded_cover_pixels(cover_result.pixels, cover_result.edge, cover_result.for_index,
-                                       &cover_result.file, cover_result.accent_valid,
-                                       cover_result.accent);
-            cover_result.pixels = NULL;
-        }
-
-        /* The reflection this decode computed was built from frost params
-         * snapshotted when the decode was LAUNCHED. If a plugin changed
-         * player_layout_config while this decode was in flight (a rare
-         * race, e.g. plugin.set_player_layout()/refresh_theme() firing
-         * mid-decode), that stale snapshot must not silently overwrite the
-         * live config the plugin just applied -- compare against the
-         * current live params and only trust the worker's precomputed
-         * result when they still match. */
-        player_frost_params_t live_params = resolve_player_frost_params();
-        bool snapshot_is_stale = (live_params.flat != cover_result.flat) ||
-            (live_params.flat
-                ? (live_params.has_bg_color != cover_result.has_bg_color ||
-                   (live_params.has_bg_color && live_params.bg_color != cover_result.bg_color))
-                : (live_params.blur_radius != cover_result.blur_radius ||
-                   live_params.blur_passes != cover_result.blur_passes ||
-                   live_params.darken_num != cover_result.darken_num ||
-                   live_params.darken_den != cover_result.darken_den ||
-                   live_params.tint_rgb != cover_result.tint_rgb ||
-                   live_params.tint_weight != cover_result.tint_weight ||
-                   live_params.overlay_rgb != cover_result.overlay_rgb ||
-                   live_params.overlay_weight != cover_result.overlay_weight));
-
-        if (snapshot_is_stale) {
-            /* Discard the worker's outdated result; the live refresh path
-             * schedules replacement work without blocking the UI thread. */
-            free(cover_result.reflection);
-            gui_player_refresh_frosted_background();
-        } else if (cover_result.flat) {
-            free(cover_result.reflection);
-            apply_player_flat_background(cover_result.has_bg_color, cover_result.bg_color);
-        } else if (cover_result.reflection) {
-            player_backdrop_adopt_reflection(cover_result.reflection, &live_params, cover_result.reflection_epoch);
-            reflection_refresh_pending = false;
-            reflection_refresh_retry_at = 0;
-        } else {
-            retry_reflection_refresh();
-        }
-
-        /* The drawer shows this same frosted copy, so it can only be
-         * refreshed once the new one has replaced the previous track's. */
-        gui_shell_refresh_quick_drawer_cover();
-
-        /* Refresh lyrics screen backdrop now that current_cover_bytes has
-         * been updated with new cover art. */
-        if (!pixels_already_applied)
-            gui_lyrics_on_cover_changed(player_queue_model_current());
-        player_transition_mark_dirty(); /* cover_img/player_overlay_panel's reflection just changed -- see the cache's own doc comment */
+        apply_cover_result(&cover_result);
     }
 
     if (player_artwork_jobs_pending()) {
@@ -640,16 +641,6 @@ bool player_inline_query_cover(player_inline_cover_info_t * info) {
     info->has_pixels = current_cover_bytes != NULL;
     info->generation = current_cover_generation;
     return true;
-}
-
-uint8_t * gui_player_copy_cover_rgb565(int for_index, int * out_edge) {
-    if (!out_edge || !current_cover_bytes || current_cover_for_index != for_index) return NULL;
-    size_t bytes = (size_t) current_cover_edge * current_cover_edge * 2;
-    uint8_t * copy = malloc(bytes);
-    if (!copy) return NULL;
-    memcpy(copy, current_cover_bytes, bytes);
-    *out_edge = current_cover_edge;
-    return copy;
 }
 
 const lv_image_dsc_t * gui_player_get_current_cover_dsc(uint64_t * generation) {

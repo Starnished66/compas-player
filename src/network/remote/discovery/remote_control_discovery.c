@@ -21,7 +21,7 @@ static int discovery_socket = -1;
 static int discovery_wake_read = -1;
 static int discovery_wake_write = -1;
 
-bool remote_control_discovery_request_is_valid(const uint8_t * packet, size_t packet_size) {
+static bool remote_control_discovery_request_is_valid(const uint8_t * packet, size_t packet_size) {
     if (!packet || packet_size != REMOTE_CONTROL_DISCOVERY_REQUEST_SIZE) return false;
     const size_t prefix_size = sizeof(discovery_request_prefix) - 1;
     if (memcmp(packet, discovery_request_prefix, prefix_size) != 0) return false;
@@ -31,7 +31,7 @@ bool remote_control_discovery_request_is_valid(const uint8_t * packet, size_t pa
     return true;
 }
 
-size_t remote_control_discovery_make_reply(uint8_t * out, size_t out_size) {
+static size_t remote_control_discovery_make_reply(uint8_t * out, size_t out_size) {
     const size_t reply_size = sizeof(discovery_reply) - 1;
     if (!out || out_size < reply_size) return 0;
     memcpy(out, discovery_reply, reply_size);

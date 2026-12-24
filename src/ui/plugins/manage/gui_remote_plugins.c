@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "gui_remote_plugins.h"
+#include "../../../core/time/monotonic.h"
 
 #include "../../../network/remote/control/remote_plugins.h"
 #include "../../../network/remote/control/remote_plugin_store.h"
@@ -146,12 +147,6 @@ static bool valid_filename(const char * s) {
     for (const unsigned char * p = (const unsigned char *) s; *p; ++p)
         if (*p < 0x20 || *p == 0x7f || *p == '/' || *p == '\\') return false;
     return true;
-}
-
-static uint64_t monotonic_ms(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u;
 }
 
 static void soft_reload_try(void) {

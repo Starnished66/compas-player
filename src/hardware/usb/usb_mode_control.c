@@ -240,6 +240,14 @@ static bool restore_dac_usb_policy(void) {
 #endif
 }
 
+#if BOARD_R1_HARDWARE
+/* Takes the charger for the DAC session, stopping it or not as the user chose. */
+static bool claim_dac_charger(bool originally_enabled) {
+    return dac_charging_disabled ? charge_limiter_dac_session_resume(originally_enabled)
+                                 : charge_limiter_dac_session_release(originally_enabled);
+}
+#endif
+
 static bool prepare_dac_usb_policy(void) {
 #if BOARD_R1_HARDWARE
     dac_last_prepare_captured_baseline = false;
@@ -271,9 +279,7 @@ static bool prepare_dac_usb_policy(void) {
         return false;
     }
     dac_journal_cleanup = DAC_JOURNAL_CLEAN; /* this journal is the live record */
-    bool charger_ok = dac_charging_disabled
-        ? charge_limiter_dac_session_resume(dac_saved_charger_enabled)
-        : charge_limiter_dac_session_release(dac_saved_charger_enabled);
+    bool charger_ok = claim_dac_charger(dac_saved_charger_enabled);
     if (!charger_ok) {
         fprintf(stderr, "usb_mode_control: failed to apply the R1 DAC charging preference\n");
         if (!already_owned) (void) restore_dac_usb_policy();
@@ -352,10 +358,6 @@ static dev_t storage_exported_dev;
 static dev_t block_device_number(const char * path) {
     struct stat st;
     return stat(path, &st) == 0 && S_ISBLK(st.st_mode) ? st.st_rdev : 0;
-}
-
-bool usb_mode_control_cable_connected(void) {
-    return battery_get_external_power_state() == BATTERY_EXTERNAL_POWER_CONNECTED;
 }
 
 /* A gadget's UDC sysfs file holds the bound UDC's name (e.g.
@@ -751,89 +753,76 @@ static bool usb_mode_control_apply_locked(usb_mode_t mode) {
     return finish_dac_usb_policy_apply(mode, applied, dac_still_bound);
 }
 
-bool usb_mode_control_reconcile_dac_session(void) {
 #if BOARD_R1_HARDWARE
-    pthread_mutex_lock(&usb_mode_mutex);
-    if (storage_write_lease_count != 0) {
-        pthread_mutex_unlock(&usb_mode_mutex);
+/* With nothing trustworthy saved, go back to the safe role with charging off. */
+static void assume_safe_dac_baseline(void) {
+    snprintf(dac_saved_usb_role, sizeof(dac_saved_usb_role), "Sink");
+    dac_saved_charger_enabled = false;
+    dac_saved_charger_valid = true;
+    dac_usb_policy_owned = true;
+}
+
+/* A DAC session of an older version is live and could not be taken over cleanly. Always false: retry later. */
+static bool keep_legacy_dac_session(void) {
+    if (dac_usb_policy_owned || dac_last_prepare_captured_baseline) {
+        /* Preparation may have captured the real legacy-session
+         * baseline before a transient role failure. A successful
+         * rollback can clear ownership, but must not erase that
+         * still-needed snapshot while the legacy gadget remains live. */
+        if (!dac_saved_charger_valid) {
+            /* The register read itself failed before an original bit
+             * could be captured. Keep charging off conservatively. */
+            dac_saved_charger_enabled = false;
+            dac_saved_charger_valid = true;
+        }
+        dac_usb_policy_owned = true;
+        bool charger_claimed = claim_dac_charger(dac_saved_charger_enabled);
+        bool journal_ok = save_dac_session_journal(
+            dac_saved_usb_role, dac_saved_charger_enabled);
+        bool role_ok = r1_usb_role_set("Sink");
+        fprintf(stderr, "usb_mode_control: legacy DAC retry retains captured baseline (charger=%d journal=%d role=%d)\n",
+                charger_claimed, journal_ok, role_ok);
         return false;
     }
+    /* A legacy live DAC may be active even when its prior role
+     * cannot be captured or durable journaling is unavailable. Keep
+     * it on the conservative role with charging inhibited, and
+     * persist that safe fallback if possible for the next restart. */
+    assume_safe_dac_baseline();
+    bool charger_ok = claim_dac_charger(false);
+    if (access(USB_MODE_CONTROL_DAC_JOURNAL_PATH, F_OK) != 0)
+        (void) save_dac_session_journal("Sink", false);
+    bool role_ok = r1_usb_role_set("Sink");
+    fprintf(stderr, "usb_mode_control: legacy DAC recovery retained conservatively (charger=%d role=%d)\n",
+            charger_ok, role_ok);
+    return false;
+}
 
+static bool reconcile_dac_session_locked(void) {
     bool dac_may_be_bound = dac_gadget_may_be_bound();
     char saved_role[24];
     bool charger_enabled = false;
     dac_journal_result_t journal = load_dac_session_journal(
         saved_role, sizeof(saved_role), &charger_enabled);
     if (journal == DAC_JOURNAL_ABSENT) {
-        bool ok = true;
-        if (dac_may_be_bound && !prepare_dac_usb_policy()) {
-            if (dac_usb_policy_owned || dac_last_prepare_captured_baseline) {
-                /* Preparation may have captured the real legacy-session
-                 * baseline before a transient role failure. A successful
-                 * rollback can clear ownership, but must not erase that
-                 * still-needed snapshot while the legacy gadget remains live. */
-                if (!dac_saved_charger_valid) {
-                    /* The register read itself failed before an original bit
-                     * could be captured. Keep charging off conservatively. */
-                    dac_saved_charger_enabled = false;
-                    dac_saved_charger_valid = true;
-                }
-                dac_usb_policy_owned = true;
-                bool charger_claimed = dac_charging_disabled
-                    ? charge_limiter_dac_session_resume(dac_saved_charger_enabled)
-                    : charge_limiter_dac_session_release(dac_saved_charger_enabled);
-                bool journal_ok = save_dac_session_journal(
-                    dac_saved_usb_role, dac_saved_charger_enabled);
-                bool role_ok = r1_usb_role_set("Sink");
-                fprintf(stderr, "usb_mode_control: legacy DAC retry retains captured baseline (charger=%d journal=%d role=%d)\n",
-                        charger_claimed, journal_ok, role_ok);
-                pthread_mutex_unlock(&usb_mode_mutex);
-                return false;
-            }
-            /* A legacy live DAC may be active even when its prior role
-             * cannot be captured or durable journaling is unavailable. Keep
-             * it on the conservative role with charging inhibited, and
-             * persist that safe fallback if possible for the next restart. */
-            snprintf(dac_saved_usb_role, sizeof(dac_saved_usb_role), "Sink");
-            dac_saved_charger_enabled = false;
-            dac_saved_charger_valid = true;
-            dac_usb_policy_owned = true;
-            bool charger_ok = dac_charging_disabled
-                ? charge_limiter_dac_session_resume(false)
-                : charge_limiter_dac_session_release(false);
-            if (access(USB_MODE_CONTROL_DAC_JOURNAL_PATH, F_OK) != 0)
-                (void) save_dac_session_journal("Sink", false);
-            bool role_ok = r1_usb_role_set("Sink");
-            fprintf(stderr, "usb_mode_control: legacy DAC recovery retained conservatively (charger=%d role=%d)\n",
-                    charger_ok, role_ok);
-            ok = false;
-        }
-        pthread_mutex_unlock(&usb_mode_mutex);
-        return ok;
+        return !dac_may_be_bound || prepare_dac_usb_policy() || keep_legacy_dac_session();
     }
 
     if (journal == DAC_JOURNAL_ERROR) {
         fprintf(stderr, "usb_mode_control: DAC session journal is unreadable or invalid\n");
         if (!dac_may_be_bound) {
             bool cleaned = remove_dac_session_journal();
-            pthread_mutex_unlock(&usb_mode_mutex);
             return cleaned;
         }
 
         /* Without a trustworthy saved role/state, use the safe session role
          * and keep charging inhibited. Leave the corrupt record for diagnosis
          * and retry rather than guessing the prior Type-C/charger policy. */
-        snprintf(dac_saved_usb_role, sizeof(dac_saved_usb_role), "Sink");
-        dac_saved_charger_enabled = false;
-        dac_saved_charger_valid = true;
-        dac_usb_policy_owned = true;
-        bool charger_ok = dac_charging_disabled
-            ? charge_limiter_dac_session_resume(false)
-            : charge_limiter_dac_session_release(false);
+        assume_safe_dac_baseline();
+        bool charger_ok = claim_dac_charger(false);
         bool role_ok = r1_usb_role_set("Sink");
         fprintf(stderr, "usb_mode_control: retaining conservative DAC policy (charger=%d role=%d)\n",
                 charger_ok, role_ok);
-        pthread_mutex_unlock(&usb_mode_mutex);
         return false;
     }
 
@@ -842,26 +831,35 @@ bool usb_mode_control_reconcile_dac_session(void) {
     dac_saved_charger_valid = true;
     dac_usb_policy_owned = true;
     if (dac_may_be_bound) {
-        bool charger_ok = dac_charging_disabled
-            ? charge_limiter_dac_session_resume(charger_enabled)
-            : charge_limiter_dac_session_release(charger_enabled);
+        bool charger_ok = claim_dac_charger(charger_enabled);
         bool role_ok = r1_usb_role_set("Sink");
         if (!charger_ok || !role_ok)
             fprintf(stderr, "usb_mode_control: DAC recovery remains owned (charger=%d role=%d)\n",
                     charger_ok, role_ok);
-        pthread_mutex_unlock(&usb_mode_mutex);
         return charger_ok && role_ok;
     }
 
     bool charger_ok = charge_limiter_dac_session_resume(charger_enabled);
     if (!charger_ok) {
         fprintf(stderr, "usb_mode_control: charger could not be inhibited while recovering stale DAC lease\n");
-        pthread_mutex_unlock(&usb_mode_mutex);
         return false;
     }
     bool restored = restore_dac_usb_policy();
-    pthread_mutex_unlock(&usb_mode_mutex);
     return restored;
+}
+#endif
+
+bool usb_mode_control_reconcile_dac_session(void) {
+#if BOARD_R1_HARDWARE
+    pthread_mutex_lock(&usb_mode_mutex);
+    if (storage_write_lease_count != 0) {
+        pthread_mutex_unlock(&usb_mode_mutex);
+        return false;
+    }
+
+    bool ok = reconcile_dac_session_locked();
+    pthread_mutex_unlock(&usb_mode_mutex);
+    return ok;
 #else
     return true;
 #endif
@@ -945,10 +943,6 @@ bool usb_mode_control_apply_with_status(usb_mode_t mode, bool * storage_busy) {
     wireless_adb_usb_adb_claim(retain_claim);
     pthread_mutex_unlock(&usb_mode_mutex);
     return applied;
-}
-
-bool usb_mode_control_apply(usb_mode_t mode) {
-    return usb_mode_control_apply_with_status(mode, NULL);
 }
 
 bool usb_mode_control_detect_current(usb_mode_t * out_mode) {

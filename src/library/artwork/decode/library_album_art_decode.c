@@ -38,11 +38,11 @@ uint64_t song_album_thumbnail_key(const song_row_t * row) {
     return albumart_artist_thumbnail_key(directory);
 }
 
-bool album_thumbnail_sized_cache_hit(const albumart_info_t * info, char * found, size_t found_size) {
+static bool album_thumbnail_sized_cache_hit(const albumart_info_t * info, char * found, size_t found_size) {
     return albumart_sized_thumb_fresh(info, ALBUM_THUMBNAIL_PX, ALBUM_THUMBNAIL_PX, found, found_size);
 }
 
-bool album_player_cache_hit(const albumart_info_t * info, char * found, size_t found_size) {
+static bool album_player_cache_hit(const albumart_info_t * info, char * found, size_t found_size) {
     return albumart_generated_cache_fresh(info, ALBUM_PLAYER_CACHE_PX, ALBUM_PLAYER_CACHE_PX,
                                           found, found_size);
 }

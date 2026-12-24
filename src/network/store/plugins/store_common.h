@@ -52,8 +52,8 @@ bool store_json_uint(const cJSON * o, const char * name, uint32_t min, uint32_t 
 bool store_hash_file(const char * path, uint64_t * size, char hex[65]);
 
 /* GET url (up to 5 redirects, verified TLS) into dest, then check that the
- * file has exactly the given size and SHA-256. http_get_to_file_redirects
- * removes dest when the transfer fails. */
+ * file has exactly the given size and SHA-256. dest is
+ * removed when the transfer fails. */
 bool store_download_verified(const char * url, const char * dest, uint32_t size, const char * sha256,
                              size_t max_bytes, http_progress_cb_t progress, void * context);
 

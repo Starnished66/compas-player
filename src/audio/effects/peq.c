@@ -280,6 +280,8 @@ static void recompute_all_coeffs(unsigned int sample_rate) {
     live_coeffs_stale = false;
 }
 
+static void peq_load(void);
+
 void peq_init(void) {
     set_defaults(true);
     memset(state, 0, sizeof(state));
@@ -1295,7 +1297,7 @@ bool peq_save_to_path(const char * path) {
     return true;
 }
 
-void peq_load(void) {
+static void peq_load(void) {
     peq_load_from_path(PEQ_FILE_PATH);
 }
 

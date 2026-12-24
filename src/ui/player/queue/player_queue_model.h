@@ -80,7 +80,6 @@ bool player_queue_model_make_shuffle_order(int count, int **order_out, int *firs
 void player_queue_model_adopt_sd_dirfd(int dirfd);
 
 bool player_queue_model_display_snapshot(int mode, player_queue_display_snapshot_t *out);
-void player_queue_model_display_snapshot_free(player_queue_display_snapshot_t *snapshot);
 
 /* Active selected queue only. The GUI keeps the no-current queue-ready case as
  * a preflighted install transaction with its existing UI/audio effects. */

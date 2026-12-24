@@ -1,4 +1,6 @@
 #include "subprocess.h"
+#include "../time/monotonic.h"
+#include "environ.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -15,16 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Closes all file descriptors above stderr in the child after fork().
- * Many open()/pcm_open() calls in this codebase (including tinyalsa's
- * pcm_hw_open()) do not set O_CLOEXEC, so every fd is duplicated into
- * any forked child. Long-lived daemons spawned via exec can permanently
- * hold duplicates of, e.g., the ALSA PCM fd, causing EBUSY on every
- * subsequent pcm_open() in the parent even after its own handle is closed.
- * Closing inherited fds in the child right before exec protects every
- * subprocess call regardless of what the parent has open at the time.
- * Safe after fork(): the child is single-threaded at that point. */
-static void close_inherited_fds(void) {
+void subprocess_close_inherited_fds(void) {
     DIR * dir = opendir("/proc/self/fd");
     if (!dir) return;
     int dir_fd = dirfd(dir);
@@ -38,11 +31,9 @@ static void close_inherited_fds(void) {
     closedir(dir);
 }
 
-extern char ** environ;
-
-/* posix_spawn() equivalent of close_inherited_fds(): queues a close in the
+/* posix_spawn() equivalent of subprocess_close_inherited_fds(): queues a close in the
  * child for every fd above stderr that lacks FD_CLOEXEC (those are the ones
- * that would otherwise survive exec -- see close_inherited_fds()). fds that
+ * that would otherwise survive exec -- see subprocess_close_inherited_fds()). fds that
  * are already close-on-exec are skipped, so a descriptor another thread
  * closes between this scan and the spawn is the only possible stale entry.
  * Must be queued AFTER any adddup2() whose source it would close. Best
@@ -138,20 +129,14 @@ bool subprocess_run_checked_group(char * const argv[], char * out_buf, size_t ou
     return subprocess_run_impl(argv, out_buf, out_buf_size, timeout_ms, out_exit_code, 0, true);
 }
 
-static int64_t subprocess_monotonic_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
 /* Keep the group leader unreaped during the grace period so its PID/PGID
  * cannot be recycled. TERM lets shell EXIT traps stop their own sessions;
  * KILL then removes remaining members of this group. */
 static void subprocess_cancel(pid_t pid, bool process_group) {
     if (process_group) {
         (void) kill(-pid, SIGTERM);
-        int64_t grace_end = subprocess_monotonic_ms() + 1500;
-        while (subprocess_monotonic_ms() < grace_end) usleep(10000);
+        int64_t grace_end = (int64_t) monotonic_ms() + 1500;
+        while ((int64_t) monotonic_ms() < grace_end) usleep(10000);
         (void) kill(-pid, SIGKILL);
     } else {
         (void) kill(pid, SIGKILL);
@@ -168,7 +153,7 @@ static bool subprocess_run_impl(char * const argv[], char * out_buf, size_t out_
     if (timeout_ms < 0) return false;
     /* One deadline covers stdout and child exit. Repeated output must not
      * reset the budget (radio clients can keep printing while unresponsive). */
-    int64_t deadline = subprocess_monotonic_ms() + timeout_ms;
+    int64_t deadline = (int64_t) monotonic_ms() + timeout_ms;
 
     int pipefd[2] = { -1, -1 };
     if (out_buf && out_buf_size > 0) {
@@ -202,7 +187,7 @@ static bool subprocess_run_impl(char * const argv[], char * out_buf, size_t out_
         for (;;) {
             if (total + 1 >= out_buf_size) break;
             struct pollfd pfd = { .fd = pipefd[0], .events = POLLIN };
-            int64_t remaining = deadline - subprocess_monotonic_ms();
+            int64_t remaining = deadline - (int64_t) monotonic_ms();
             if (remaining <= 0) { timed_out = true; break; }
             int pr = poll(&pfd, 1, (int)remaining);
             if (pr < 0 && errno == EINTR) continue;
@@ -236,7 +221,7 @@ static bool subprocess_run_impl(char * const argv[], char * out_buf, size_t out_
             return true;
         }
         if (r < 0 && errno != EINTR) break;
-        int64_t remaining = deadline - subprocess_monotonic_ms();
+        int64_t remaining = deadline - (int64_t) monotonic_ms();
         if (remaining <= 0) break;
         usleep((useconds_t)(remaining < 50 ? remaining : 50) * 1000);
     }
@@ -279,7 +264,7 @@ bool subprocess_spawn_daemon_logged(char * const argv[], const char * log_path) 
                 dup2(out_fd, STDERR_FILENO);
                 close(out_fd);
             }
-            close_inherited_fds();
+            subprocess_close_inherited_fds();
             execvp(argv[0], argv);
             _exit(127); /* execvp only returns on failure */
         }

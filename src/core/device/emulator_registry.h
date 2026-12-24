@@ -55,28 +55,15 @@ typedef struct {
 /* The id rule shared with the store catalog: ^[a-z0-9][a-z0-9_-]{0,31}$ */
 bool emulator_id_valid(const char * id);
 
-/* Parses and validates a manifest. The error is a short English reason for
- * the log, not for the UI. */
-bool emulator_manifest_parse(const char * json, size_t length, emulator_manifest_t * out,
-                             char * error, size_t error_size);
-
 /* Loads dir/emulator.json and also requires the manifest id to equal
  * expected_id and the exec file to be an executable regular file. */
 bool emulator_manifest_load_dir(const char * dir, const char * expected_id, emulator_manifest_t * out,
                                 char * error, size_t error_size);
 
-/* Loads root/<folder>/emulator.json and also requires the manifest id to
- * equal the folder name and the exec file to be an executable regular file. */
-bool emulator_manifest_load(const char * root, const char * folder, emulator_manifest_t * out,
-                            char * error, size_t error_size);
-
 /* Valid emulators below root, sorted by name. Invalid folders are skipped
  * with one log line each. Caller frees the array; NULL with *count 0 when
  * there are none. */
 emulator_manifest_t * emulator_registry_scan(const char * root, int * count);
-
-/* "<sd_root>/Games/<games_dir>" for a system. */
-bool emulator_games_dir(char * out, size_t size, const char * sd_root, const emulator_system_t * system);
 
 /* Regular files whose extension matches (case-insensitive) in the system's
  * games folder on the SD card and in the games the emulator bundles,

@@ -85,12 +85,6 @@ void mseb_get_config(mseb_config_t * config) {
     pthread_mutex_unlock(&config_mutex);
 }
 
-void mseb_reset(void) {
-    mseb_config_t neutral = { .width = 1.0 };
-    (void)mseb_set_config(&neutral);
-    mseb_note_pcm_discontinuity();
-}
-
 void mseb_note_pcm_discontinuity(void) {
     atomic_store_explicit(&discontinuity, true, memory_order_relaxed);
 }

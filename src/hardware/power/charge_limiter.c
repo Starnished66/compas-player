@@ -77,9 +77,7 @@ typedef struct {
 } baseline_t;
 
 static baseline_t baseline;
-#endif
 static bool voltage_limited;
-#if CHARGE_LIMITER_ACTIVE
 static bool percent_held; /* charging is off because the battery reached its percent limit */
 static bool charging_maybe_off; /* the limit tried to switch charging off and has not confirmed it back on */
 /* REG18H is shared by the periodic charge limiter and the USB DAC session.
@@ -531,8 +529,6 @@ void charge_limiter_set_powering_off(bool pending) {
     (void)pending;
 #endif
 }
-
-bool charge_limiter_is_holding(void) { return voltage_limited; }
 
 bool charge_limiter_is_confirmed_off(void) {
 #if CHARGE_LIMITER_ACTIVE

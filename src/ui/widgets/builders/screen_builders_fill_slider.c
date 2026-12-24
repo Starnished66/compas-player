@@ -2,7 +2,7 @@
 #include "../../shell/gui_shell.h"
 
 /* Shared surface and fill for horizontal rows and vertical pills. */
-void style_fill_slider(lv_obj_t * slider, int32_t radius) {
+static void style_fill_slider(lv_obj_t * slider, int32_t radius) {
     lv_obj_remove_style_all(slider);
     lv_obj_set_ext_click_area(slider, 0);
     lv_obj_add_style(slider, gui_shell_drawer_row_style(), LV_PART_MAIN);

@@ -17,6 +17,149 @@ plugin_settings_list_row_ref_t
 int plugin_settings_list_row_counts[PLUGIN_SETTINGS_LIST_SCREEN_POOL_SIZE];
 plugin_order_editor_callback_t plugin_order_editor_callback = { NULL, LUA_NOREF };
 
+/* The rows as the list screen wants them. Lua owns the memory. */
+typedef struct {
+    size_t label_capacity;
+    char * label_bufs;
+    bool * wrap_labels;
+    const char ** labels;
+    char (*icon_bufs)[256];
+    const char ** icon_paths;
+    char (*text_size_bufs)[8];
+    const char ** text_sizes;
+} list_rows_t;
+
+typedef struct {
+    int32_t height;
+    int32_t width;
+    int selected_index;
+    int columns; /* 0: a plain list */
+    bool reset_scroll;
+    bool has_hold;
+} list_options_t;
+
+/* False if options.replace names a list that is no longer on top. */
+static bool find_replaced_list(lua_State * L, int * replace_slot) {
+    lua_State * owner = plugin_lua_main_state(L);
+    lua_getfield(L, 4, "replace");
+    if (!lua_isnil(L, -1)) {
+        lua_Integer handle = luaL_checkinteger(L, -1);
+        for (int i = 0; i < PLUGIN_LIST_SCREEN_POOL_SIZE; i++) {
+            if (handle > 0 && plugin_list_callbacks[i].L == owner &&
+                plugin_list_callbacks[i].handle == handle && gui_plugin_list_is_top(i)) {
+                *replace_slot = i;
+                break;
+            }
+        }
+        if (*replace_slot < 0) return false;
+    }
+    lua_pop(L, 1);
+    return true;
+}
+
+static bool any_row_wraps(lua_State * L, int n) {
+    bool wraps = false;
+    for (int i = 0; i < n && !wraps; i++) {
+        lua_rawgeti(L, 2, i + 1);
+        if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, "wrap");
+            wraps = lua_isboolean(L, -1) && lua_toboolean(L, -1);
+            lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+    }
+    return wraps;
+}
+
+/* Reads row i, the value at the top of the stack: a text or a table. */
+static void read_list_row(lua_State * L, list_rows_t * rows, int i) {
+    char * label_buf = rows->label_bufs + (size_t)i * rows->label_capacity;
+    rows->icon_bufs[i][0] = '\0';
+    rows->icon_paths[i] = NULL;
+    rows->text_size_bufs[i][0] = '\0';
+    rows->text_sizes[i] = NULL;
+    rows->wrap_labels[i] = false;
+
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, "wrap");
+        if (!lua_isnil(L, -1)) {
+            luaL_checktype(L, -1, LUA_TBOOLEAN);
+            rows->wrap_labels[i] = lua_toboolean(L, -1);
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, -1, "label");
+        const char * s = lua_tostring(L, -1);
+        snprintf(label_buf, rows->wrap_labels[i] ? rows->label_capacity : 160, "%s", s ? s : "");
+        lua_pop(L, 1);
+
+        lua_getfield(L, -1, "icon");
+        const char * icon = lua_tostring(L, -1);
+        if (icon) {
+            snprintf(rows->icon_bufs[i], sizeof(rows->icon_bufs[i]), "%s", icon);
+            rows->icon_paths[i] = rows->icon_bufs[i];
+        }
+        lua_pop(L, 1);
+
+        lua_getfield(L, -1, "text_size");
+        const char * text_size = lua_tostring(L, -1);
+        if (text_size) {
+            if (!is_valid_text_size(text_size)) {
+                luaL_error(L, "plugin.show_list: row %d has an unknown text_size '%s' (expected \"small\", \"medium\", \"large\", or \"mono\")",
+                            i + 1, text_size);
+            }
+            snprintf(rows->text_size_bufs[i], sizeof(rows->text_size_bufs[i]), "%s", text_size);
+            rows->text_sizes[i] = rows->text_size_bufs[i];
+        }
+        lua_pop(L, 1);
+    } else {
+        const char * s = lua_tostring(L, -1);
+        snprintf(label_buf, 160, "%s", s ? s : "");
+    }
+    rows->labels[i] = label_buf;
+}
+
+static void read_list_options(lua_State * L, int n, list_options_t * options) {
+    lua_getfield(L, 4, "on_hold");
+    if (!lua_isnil(L, -1)) {
+        if (!lua_isfunction(L, -1)) luaL_error(L, "plugin.show_list: on_hold must be a function");
+        options->has_hold = true;
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, 4, "layout");
+    if (!lua_isnil(L, -1)) {
+        const char * layout = luaL_checkstring(L, -1);
+        if (strcmp(layout, "grid") == 0) options->columns = 3;
+        else if (strcmp(layout, "list") != 0)
+            luaL_error(L, "plugin.show_list: layout must be \"list\" or \"grid\"");
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, 4, "columns");
+    if (!lua_isnil(L, -1)) {
+        lua_Integer c = luaL_checkinteger(L, -1);
+        if (c < 2 || c > 4) luaL_error(L, "plugin.show_list: columns must be 2..4");
+        if (options->columns > 0) options->columns = (int) c;
+    }
+    lua_pop(L, 1);
+    options->height = (int32_t) plugin_lua_opt_integer_field(L, 4, "height", 0);
+    options->width = (int32_t) plugin_lua_opt_integer_field(L, 4, "width", 0);
+    lua_getfield(L, 4, "selected");
+    if (!lua_isnil(L, -1)) {
+        lua_Integer selected = luaL_checkinteger(L, -1);
+        if (selected < 1 || selected > n)
+            luaL_error(L, "plugin.show_list: selected index %I is outside 1..%d",
+                       (LUAI_UACINT) selected, n);
+        options->selected_index = (int) selected - 1;
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, 4, "reset_scroll");
+    if (!lua_isnil(L, -1)) {
+        luaL_checktype(L, -1, LUA_TBOOLEAN);
+        options->reset_scroll = lua_toboolean(L, -1);
+    }
+    lua_pop(L, 1);
+}
+
 /* Each items[] entry is either a plain string (today's original behavior,
  * unchanged) or a table { label = "...", icon = "...", text_size = "...",
  * wrap = true } for a row that wants its own icon/text size or wrapped label
@@ -34,157 +177,49 @@ static int l_plugin_show_list(lua_State * L) {
      * Closed, covered, foreign, or superseded lists cannot be reopened by a
      * late asynchronous callback. Each render gets a new handle below. */
     int replace_slot = -1;
-    lua_State * owner = plugin_lua_main_state(L);
     if (lua_istable(L, 4)) {
-        lua_getfield(L, 4, "replace");
-        if (!lua_isnil(L, -1)) {
-            lua_Integer handle = luaL_checkinteger(L, -1);
-            for (int i = 0; i < PLUGIN_LIST_SCREEN_POOL_SIZE; i++) {
-                if (handle > 0 && plugin_list_callbacks[i].L == owner &&
-                    plugin_list_callbacks[i].handle == handle && gui_plugin_list_is_top(i)) {
-                    replace_slot = i;
-                    break;
-                }
-            }
-            if (replace_slot < 0) { lua_pushnil(L); return 1; }
-        }
-        lua_pop(L, 1);
+        if (!find_replaced_list(L, &replace_slot)) { lua_pushnil(L); return 1; }
     }
 
     lua_Unsigned raw_n = lua_rawlen(L, 2);
     int n = (raw_n > (lua_Unsigned) PLUGIN_MAX_LIST_ITEMS) ? PLUGIN_MAX_LIST_ITEMS : (int) raw_n;
 
-    size_t label_capacity = 160;
-    for (int i = 0; i < n; i++) {
-        lua_rawgeti(L, 2, i + 1);
-        if (lua_istable(L, -1)) {
-            lua_getfield(L, -1, "wrap");
-            if (lua_isboolean(L, -1) && lua_toboolean(L, -1)) label_capacity = 512;
-            lua_pop(L, 1);
-        }
-        lua_pop(L, 1);
-        if (label_capacity == 512) break;
-    }
+    size_t label_capacity = any_row_wraps(L, n) ? 512 : 160;
     size_t alloc_n = (n > 0) ? (size_t) n : 1;
-    char * label_bufs = lua_newuserdata(L, alloc_n * label_capacity);
-    bool * wrap_labels = lua_newuserdata(L, (size_t) alloc_n * sizeof(*wrap_labels));
-    const char ** labels = lua_newuserdata(L, (size_t) alloc_n * sizeof(*labels));
-    char (*icon_bufs)[256] = lua_newuserdata(L, (size_t) alloc_n * sizeof(*icon_bufs));
-    const char ** icon_paths = lua_newuserdata(L, (size_t) alloc_n * sizeof(*icon_paths));
-    char (*text_size_bufs)[8] = lua_newuserdata(L, (size_t) alloc_n * sizeof(*text_size_bufs));
-    const char ** text_sizes = lua_newuserdata(L, (size_t) alloc_n * sizeof(*text_sizes));
-
+    list_rows_t rows;
+    rows.label_capacity = label_capacity;
+    rows.label_bufs = lua_newuserdata(L, alloc_n * label_capacity);
+    rows.wrap_labels = lua_newuserdata(L, alloc_n * sizeof(*rows.wrap_labels));
+    rows.labels = lua_newuserdata(L, alloc_n * sizeof(*rows.labels));
+    rows.icon_bufs = lua_newuserdata(L, alloc_n * sizeof(*rows.icon_bufs));
+    rows.icon_paths = lua_newuserdata(L, alloc_n * sizeof(*rows.icon_paths));
+    rows.text_size_bufs = lua_newuserdata(L, alloc_n * sizeof(*rows.text_size_bufs));
+    rows.text_sizes = lua_newuserdata(L, alloc_n * sizeof(*rows.text_sizes));
     for (int i = 0; i < n; i++) {
-        char * label_buf = label_bufs + (size_t)i * label_capacity;
         lua_rawgeti(L, 2, i + 1);
-        icon_bufs[i][0] = '\0';
-        icon_paths[i] = NULL;
-        text_size_bufs[i][0] = '\0';
-        text_sizes[i] = NULL;
-        wrap_labels[i] = false;
-
-        if (lua_istable(L, -1)) {
-            lua_getfield(L, -1, "wrap");
-            if (!lua_isnil(L, -1)) {
-                luaL_checktype(L, -1, LUA_TBOOLEAN);
-                wrap_labels[i] = lua_toboolean(L, -1);
-            }
-            lua_pop(L, 1);
-
-            lua_getfield(L, -1, "label");
-            const char * s = lua_tostring(L, -1);
-            snprintf(label_buf, wrap_labels[i] ? label_capacity : 160, "%s", s ? s : "");
-            lua_pop(L, 1);
-
-            lua_getfield(L, -1, "icon");
-            const char * icon = lua_tostring(L, -1);
-            if (icon) {
-                snprintf(icon_bufs[i], sizeof(icon_bufs[i]), "%s", icon);
-                icon_paths[i] = icon_bufs[i];
-            }
-            lua_pop(L, 1);
-
-            lua_getfield(L, -1, "text_size");
-            const char * text_size = lua_tostring(L, -1);
-            if (text_size) {
-                if (!is_valid_text_size(text_size)) {
-                    return luaL_error(L, "plugin.show_list: row %d has an unknown text_size '%s' (expected \"small\", \"medium\", \"large\", or \"mono\")",
-                                       i + 1, text_size);
-                }
-                snprintf(text_size_bufs[i], sizeof(text_size_bufs[i]), "%s", text_size);
-                text_sizes[i] = text_size_bufs[i];
-            }
-            lua_pop(L, 1);
-        } else {
-            const char * s = lua_tostring(L, -1);
-            snprintf(label_buf, 160, "%s", s ? s : "");
-        }
-        labels[i] = label_buf;
+        read_list_row(L, &rows, i);
         lua_pop(L, 1);
     }
 
-    int32_t height = 0;
-    int32_t width = 0;
-    int selected_index = -1;
-    int columns = 0;
-    bool reset_scroll = false;
-    bool has_hold = false;
-    if (lua_gettop(L) >= 4 && lua_istable(L, 4)) {
-        lua_getfield(L, 4, "on_hold");
-        if (!lua_isnil(L, -1)) {
-            if (!lua_isfunction(L, -1)) return luaL_error(L, "plugin.show_list: on_hold must be a function");
-            has_hold = true;
-        }
-        lua_pop(L, 1);
-        lua_getfield(L, 4, "layout");
-        if (!lua_isnil(L, -1)) {
-            const char * layout = luaL_checkstring(L, -1);
-            if (strcmp(layout, "grid") == 0) columns = 3;
-            else if (strcmp(layout, "list") != 0)
-                return luaL_error(L, "plugin.show_list: layout must be \"list\" or \"grid\"");
-        }
-        lua_pop(L, 1);
-        lua_getfield(L, 4, "columns");
-        if (!lua_isnil(L, -1)) {
-            lua_Integer c = luaL_checkinteger(L, -1);
-            if (c < 2 || c > 4) return luaL_error(L, "plugin.show_list: columns must be 2..4");
-            if (columns > 0) columns = (int) c;
-        }
-        lua_pop(L, 1);
-        height = (int32_t) plugin_lua_opt_integer_field(L, 4, "height", 0);
-        width = (int32_t) plugin_lua_opt_integer_field(L, 4, "width", 0);
-        lua_getfield(L, 4, "selected");
-        if (!lua_isnil(L, -1)) {
-            lua_Integer selected = luaL_checkinteger(L, -1);
-            if (selected < 1 || selected > n)
-                return luaL_error(L, "plugin.show_list: selected index %I is outside 1..%d",
-                                  (LUAI_UACINT) selected, n);
-            selected_index = (int) selected - 1;
-        }
-        lua_pop(L, 1);
-        lua_getfield(L, 4, "reset_scroll");
-        if (!lua_isnil(L, -1)) {
-            luaL_checktype(L, -1, LUA_TBOOLEAN);
-            reset_scroll = lua_toboolean(L, -1);
-        }
-        lua_pop(L, 1);
-    }
+    list_options_t options = { .selected_index = -1 };
+    if (lua_gettop(L) >= 4 && lua_istable(L, 4)) read_list_options(L, n, &options);
 
     lua_pushvalue(L, 3);
     int new_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     int new_hold_ref = LUA_NOREF;
-    if (has_hold) {
+    if (options.has_hold) {
         lua_getfield(L, 4, "on_hold");
         new_hold_ref = luaL_ref(L, LUA_REGISTRYINDEX);
     }
-    int slot = gui_plugin_show_list(title, labels, icon_paths, text_sizes, wrap_labels, height, width, selected_index, n, columns, replace_slot);
+    int slot = gui_plugin_show_list(title, rows.labels, rows.icon_paths, rows.text_sizes, rows.wrap_labels, options.height,
+                                    options.width, options.selected_index, n, options.columns, replace_slot);
     if (slot < 0 || slot >= PLUGIN_LIST_SCREEN_POOL_SIZE) {
         luaL_unref(L, LUA_REGISTRYINDEX, new_ref);
         luaL_unref(L, LUA_REGISTRYINDEX, new_hold_ref);
         lua_pushnil(L);
         return 1;
     }
-    if (replace_slot >= 0 && reset_scroll) gui_plugin_list_reset_scroll(slot);
+    if (replace_slot >= 0 && options.reset_scroll) gui_plugin_list_reset_scroll(slot);
     plugin_list_callback_t * cb = &plugin_list_callbacks[slot];
     plugin_unref(cb->L, cb->select_ref);
     plugin_unref(cb->L, cb->hold_ref);
@@ -508,7 +543,7 @@ static void parse_settings_list_options(lua_State * L, settings_list_options_t *
         const char * preview_error = NULL;
         if (!plugin_parse_lock_screen_options(L, -1, &opts->preview_options, &preview_error)) {
             luaL_error(L, "plugin.show_settings_list: invalid preview options: %s",
-                              preview_error ? preview_error : "invalid options");
+                       preview_error ? preview_error : "invalid options");
         }
         opts->has_preview = true;
     }
@@ -632,7 +667,7 @@ static void parse_settings_row_look(lua_State * L, int i, int at) {
     if (text_size) {
         if (!is_valid_text_size(text_size)) {
             luaL_error(L, "plugin.show_settings_list: row %d has an unknown text_size '%s' (expected \"small\", \"medium\", \"large\", or \"mono\")",
-                               i + 1, text_size);
+                        i + 1, text_size);
         }
         snprintf(settings_rows.text_size_bufs[at], sizeof(settings_rows.text_size_bufs[at]), "%s", text_size);
         settings_rows.text_sizes[at] = settings_rows.text_size_bufs[at];

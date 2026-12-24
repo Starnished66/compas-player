@@ -262,6 +262,34 @@ static bool album_warm_playback_album(album_warm_run_t * run, const song_row_t *
     return true;
 }
 
+/* Counts one decode, and decides whether it is worth another pass later. */
+static void album_warm_note_outcome(album_warm_run_t * run, const song_row_t * song, time_t source_mtime,
+                                    bool decoded) {
+    /* One failure-cache lookup for the failed decode: it takes a mutex and can drop an expired entry. */
+    artwork_fail_reason_t failed_reason = ARTWORK_FAIL_NONE;
+    bool failed_blocked = !decoded && artwork_failure_cache_is_blocked(song->id, source_mtime, &failed_reason);
+    if (!decoded && ((!run->user_visible && audio_is_playing()) || album_thumb_gen_should_cancel(run->generation) ||
+        (failed_blocked && failed_reason == ARTWORK_FAIL_TEMPORARY)))
+        atomic_store(&album_thumb_gen_retry_pending, true);
+    if (decoded) { artwork_failure_cache_note_success(song->id); run->generated++; } else { run->failed++; }
+    if (run->force_reload && decoded && !album_thumbnail_reload_persisted(song)) {
+        /* Decoded but not saved (e.g. card full): the next boot
+         * would lose it, so report the reload as incomplete. */
+        atomic_fetch_add(&album_thumb_gen_error_count, 1);
+    }
+    if (run->force_reload && !decoded && (!failed_blocked || failed_reason == ARTWORK_FAIL_TEMPORARY))
+        atomic_fetch_add(&album_thumb_gen_error_count, 1);
+    if (!decoded)
+        DB_LOG("ART_CACHE", "album_failed song=%lld path=%s reason=%s",
+               (long long) song->id, song->path,
+               !failed_blocked ? "unrecorded" :
+               (failed_reason == ARTWORK_FAIL_PERMANENT ? "PERMANENT" : "TEMPORARY"));
+
+#ifdef UI_PERF_TRACE
+    if (decoded) run->perf_generated++; else run->perf_failed++;
+#endif
+}
+
 /* Decodes (or reads) one album's thumbnail and hands it over. False ends the run. */
 static bool album_warm_decode_album(album_warm_run_t * run, const song_row_t * song,
                                     const albumart_info_t * info, uint64_t album_key, bool * batch_worked) {
@@ -311,29 +339,7 @@ static bool album_warm_decode_album(album_warm_run_t * run, const song_row_t * s
         album_thumbnail_load_or_decode_ex(song, run->decode_prio,
                                           album_thumb_gen_cancel_cb, (void *) (intptr_t) run->generation,
                                           &pixels);
-    /* One failure-cache lookup for the failed decode: it takes a mutex and can drop an expired entry. */
-    artwork_fail_reason_t failed_reason = ARTWORK_FAIL_NONE;
-    bool failed_blocked = !pixels && artwork_failure_cache_is_blocked(song->id, source_mtime, &failed_reason);
-    if (!pixels && ((!run->user_visible && audio_is_playing()) || album_thumb_gen_should_cancel(run->generation) ||
-        (failed_blocked && failed_reason == ARTWORK_FAIL_TEMPORARY)))
-        atomic_store(&album_thumb_gen_retry_pending, true);
-    if (pixels) { artwork_failure_cache_note_success(song->id); run->generated++; } else { run->failed++; }
-    if (run->force_reload && pixels && !album_thumbnail_reload_persisted(song)) {
-        /* Decoded but not saved (e.g. card full): the next boot
-         * would lose it, so report the reload as incomplete. */
-        atomic_fetch_add(&album_thumb_gen_error_count, 1);
-    }
-    if (run->force_reload && !pixels && (!failed_blocked || failed_reason == ARTWORK_FAIL_TEMPORARY))
-        atomic_fetch_add(&album_thumb_gen_error_count, 1);
-    if (!pixels)
-        DB_LOG("ART_CACHE", "album_failed song=%lld path=%s reason=%s",
-               (long long) song->id, song->path,
-               !failed_blocked ? "unrecorded" :
-               (failed_reason == ARTWORK_FAIL_PERMANENT ? "PERMANENT" : "TEMPORARY"));
-
-#ifdef UI_PERF_TRACE
-    if (pixels) run->perf_generated++; else run->perf_failed++;
-#endif
+    album_warm_note_outcome(run, song, source_mtime, pixels != NULL);
     bool keep_in_ram = album_thumb_gen_ram_filled < ALBUM_THUMBNAIL_CACHE_SIZE;
     if (keep_in_ram) album_thumb_gen_ram_filled++;
     if (keep_in_ram || (!run->user_visible && album_thumbnail_lazy_work_pending())) {

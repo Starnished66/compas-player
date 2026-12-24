@@ -587,6 +587,82 @@ static void lock_settle_done_cb(lv_anim_t * a) {
     slide_transition_done_cb(a);
 }
 
+/* A touch that has left the dead zone either starts the swipe up or is something else. */
+static void confirm_lock_swipe(lv_indev_t * indev, const lv_point_t * p) {
+    int32_t dx = p->x - lock_swipe_touch_start_x;
+    int32_t dy = p->y - lock_swipe_touch_start_y;
+    int32_t adx = dx < 0 ? -dx : dx;
+    int32_t ady = dy < 0 ? -dy : dy;
+
+    if (adx < BOARD_SCALE_PX(LOCK_SWIPE_DEADZONE) && ady < BOARD_SCALE_PX(LOCK_SWIPE_DEADZONE)) return;
+    lock_swipe_candidate = false;
+
+    if (dy < 0 && ady > adx) {
+        lv_obj_t * target = gui_navigation_get_screen_at(gui_navigation_get_depth() - 2);
+        if (!target) return;
+        lock_swipe_ctx = begin_slide_transition_ex(target, true, true, true);
+        if (!lock_swipe_ctx) return;
+        lock_swipe_ctx->commit = false;
+        lock_swipe_tracking = true;
+        lock_swipe_just_confirmed = true;
+        lock_swipe_last_v = 0;
+        lock_swipe_last_velocity = 0;
+        lv_indev_wait_release(indev);
+    } else if (adx > ady && !lv_indev_get_scroll_obj(indev)) {
+        lv_indev_wait_release(indev);
+    }
+}
+
+static void follow_lock_swipe(const lv_point_t * p, int32_t screen_height) {
+    int32_t v = p->y - lock_swipe_touch_start_y;
+    if (v < -screen_height) v = -screen_height;
+    if (v > 0) v = 0;
+
+    int32_t delta = v - lock_swipe_last_v;
+    if (delta != 0) lock_swipe_last_velocity = delta;
+    lock_swipe_last_v = v;
+
+    if (lock_swipe_just_confirmed) {
+        lock_swipe_just_confirmed = false;
+    } else {
+        slide_transition_anim_x_cb(lock_swipe_ctx, v);
+    }
+}
+
+static void settle_lock_swipe(int32_t screen_height) {
+    lock_swipe_tracking = false;
+    int32_t current_v = lock_swipe_last_v;
+    bool commit = (lock_swipe_last_velocity < 0) ? true
+                 : (lock_swipe_last_velocity > 0) ? false
+                 : (current_v < -screen_height / 2);
+
+    slide_transition_ctx_t * settle_ctx = lock_swipe_ctx;
+    lock_swipe_ctx = NULL;
+    lock_swipe_candidate = false;
+    lock_swipe_just_confirmed = false;
+    lock_swipe_was_pressed = false;
+
+    settle_ctx->commit = commit;
+
+    if (commit) {
+        stop_timers();
+        nav_pop_stack_only();
+    }
+
+    lock_settle_ctx = settle_ctx;
+
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, settle_ctx);
+    lv_anim_set_user_data(&a, settle_ctx);
+    lv_anim_set_values(&a, current_v, commit ? -screen_height : 0);
+    lv_anim_set_duration(&a, gui_anim_ms(LOCK_SWIPE_SETTLE_MS));
+    lv_anim_set_exec_cb(&a, slide_transition_anim_x_cb);
+    lv_anim_set_completed_cb(&a, lock_settle_done_cb);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
 static void lock_touch_timer_cb(lv_timer_t * timer) {
     (void) timer;
     if (!gui_lock_screen_is_showing()) return;
@@ -612,85 +688,14 @@ static void lock_touch_timer_cb(lv_timer_t * timer) {
         lock_swipe_tracking = false;
     }
 
-    if (pressed && lock_swipe_candidate && !lock_swipe_tracking) {
-        int32_t dx = p.x - lock_swipe_touch_start_x;
-        int32_t dy = p.y - lock_swipe_touch_start_y;
-        int32_t adx = dx < 0 ? -dx : dx;
-        int32_t ady = dy < 0 ? -dy : dy;
-
-        if (adx >= BOARD_SCALE_PX(LOCK_SWIPE_DEADZONE) || ady >= BOARD_SCALE_PX(LOCK_SWIPE_DEADZONE)) {
-            if (dy < 0 && ady > adx) {
-                lv_obj_t * target = gui_navigation_get_screen_at(gui_navigation_get_depth() - 2);
-                if (target) {
-                    lock_swipe_ctx = begin_slide_transition_ex(target, true, true, true);
-                    if (lock_swipe_ctx) {
-                        lock_swipe_ctx->commit = false;
-                        lock_swipe_tracking = true;
-                        lock_swipe_just_confirmed = true;
-                        lock_swipe_last_v = 0;
-                        lock_swipe_last_velocity = 0;
-                        lv_indev_wait_release(indev);
-                    }
-                }
-            } else if (adx > ady && !lv_indev_get_scroll_obj(indev)) {
-                lv_indev_wait_release(indev);
-            }
-            lock_swipe_candidate = false;
-        }
-    }
+    if (pressed && lock_swipe_candidate && !lock_swipe_tracking) confirm_lock_swipe(indev, &p);
 
     /* Keep as a separate `if` (not `else if`): on the tick deadzone confirmation sets lock_swipe_tracking, we must
      * sample lock_swipe_last_v/last_velocity immediately so a fast flick releasing next tick does not see 0 and cancel.
      * lock_swipe_just_confirmed defers only the first frame presentation. */
-    if (pressed && lock_swipe_tracking) {
-        int32_t v = p.y - lock_swipe_touch_start_y;
-        if (v < -screen_height) v = -screen_height;
-        if (v > 0) v = 0;
+    if (pressed && lock_swipe_tracking) follow_lock_swipe(&p, screen_height);
 
-        int32_t delta = v - lock_swipe_last_v;
-        if (delta != 0) lock_swipe_last_velocity = delta;
-        lock_swipe_last_v = v;
-
-        if (lock_swipe_just_confirmed) {
-            lock_swipe_just_confirmed = false;
-        } else {
-            slide_transition_anim_x_cb(lock_swipe_ctx, v);
-        }
-    }
-
-    if (!pressed && lock_swipe_was_pressed && lock_swipe_tracking) {
-        lock_swipe_tracking = false;
-        int32_t current_v = lock_swipe_last_v;
-        bool commit = (lock_swipe_last_velocity < 0) ? true
-                     : (lock_swipe_last_velocity > 0) ? false
-                     : (current_v < -screen_height / 2);
-
-        slide_transition_ctx_t * settle_ctx = lock_swipe_ctx;
-        lock_swipe_ctx = NULL;
-        lock_swipe_candidate = false;
-        lock_swipe_just_confirmed = false;
-        lock_swipe_was_pressed = false;
-
-        settle_ctx->commit = commit;
-
-        if (commit) {
-            stop_timers();
-            nav_pop_stack_only();
-        }
-
-        lock_settle_ctx = settle_ctx;
-
-        lv_anim_t a;
-        lv_anim_init(&a);
-        lv_anim_set_var(&a, settle_ctx);
-        lv_anim_set_user_data(&a, settle_ctx);
-        lv_anim_set_values(&a, current_v, commit ? -screen_height : 0);
-        lv_anim_set_duration(&a, gui_anim_ms(LOCK_SWIPE_SETTLE_MS));
-        lv_anim_set_exec_cb(&a, slide_transition_anim_x_cb);
-        lv_anim_set_completed_cb(&a, lock_settle_done_cb);
-        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-        lv_anim_start(&a);
-    }
+    if (!pressed && lock_swipe_was_pressed && lock_swipe_tracking) settle_lock_swipe(screen_height);
 
     lock_swipe_was_pressed = pressed;
 }

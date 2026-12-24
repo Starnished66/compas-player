@@ -681,11 +681,11 @@ void subsonic_delete_browse_screens(void) {
     memset(subsonic_refresh_buttons, 0, sizeof(subsonic_refresh_buttons)); /* children of the screens deleted below */
     library_az_index_unregister(subsonic_artists_screen);
     library_az_index_unregister(subsonic_albums_screen);
-    if (subsonic_artists_screen) { lv_obj_delete(subsonic_artists_screen); subsonic_artists_screen = NULL; }
-    if (subsonic_albums_screen) { lv_obj_delete(subsonic_albums_screen); subsonic_albums_screen = NULL; }
+    ui_delete(&subsonic_artists_screen);
+    ui_delete(&subsonic_albums_screen);
     gui_subsonic_album_teardown();
-    if (subsonic_songs_screen) { lv_obj_delete(subsonic_songs_screen); subsonic_songs_screen = NULL; }
-    if (subsonic_playlists_screen) { lv_obj_delete(subsonic_playlists_screen); subsonic_playlists_screen = NULL; }
+    ui_delete(&subsonic_songs_screen);
+    ui_delete(&subsonic_playlists_screen);
 }
 
 

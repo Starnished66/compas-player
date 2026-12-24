@@ -1,5 +1,5 @@
-#include "../player/screen/gui_lyrics.h"
 #include "gui_shell_internal.h"
+#include "../player/transport/player_transport_images.h"
 #include "../network/gui_network.h"
 
 #if defined(BOARD_TEMPOTEC_V1)
@@ -579,17 +579,16 @@ static void quick_drawer_open_player_cb(lv_event_t * e) {
     quick_drawer_dismiss_for_navigation();
     lv_obj_t *player = gui_player_get_screen();
     if (gui_navigation_contains(player)) {
-        while (!gui_navigation_is_top(player) && gui_navigation_get_depth() > 1) {
-            if (gui_navigation_is_top(gui_lyrics_get_screen())) gui_lyrics_prepare_exit();
+        while (!gui_navigation_is_top(player) && gui_navigation_get_depth() > 1)
             nav_pop_stack_only();
-        }
     }
     nav_push(player);
 }
 
-void gui_shell_build_mini_player_widgets(lv_obj_t * cover_parent, lv_obj_t * title_parent,
-                                         lv_obj_t * play_parent,
-                                         gui_shell_mini_player_widgets_t * out) {
+/* Shared cover/title/play widget constructor used by the drawer and Home. */
+static void gui_shell_build_mini_player_widgets(lv_obj_t * cover_parent, lv_obj_t * title_parent,
+                                                lv_obj_t * play_parent,
+                                                gui_shell_mini_player_widgets_t * out) {
     if (!cover_parent || !title_parent || !play_parent || !out) return;
     out->cover = lv_image_create(cover_parent);
     lv_image_set_src(out->cover, asset_path("playing_plane/default_cover_565.png"));

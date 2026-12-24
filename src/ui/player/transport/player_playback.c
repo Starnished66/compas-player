@@ -205,7 +205,7 @@ void play_track_at_from(int index, double start_seconds) {
  * handoff or a completed crossfade) -- audio is already playing it, so
  * unlike play_track_at_from() this must NOT call audio_play_file_at()
  * (that would hard-restart audio that's already mid-track). */
-void on_track_auto_advanced(int index) {
+static void on_track_auto_advanced(int index) {
     if (index < 0 || index >= player_queue_model_count()) return;
 
     player_seek_input_progress_reset();

@@ -31,7 +31,7 @@ static uint64_t lookup_key;
 static bool lookup_wanted;
 static duration_lookup_t * retired[LOOKUP_RETIRE_SLOTS];
 
-void album_state_free(void) {
+static void album_state_free(void) {
     for (int i = 0; A.paths && i < A.count; i++) free(A.paths[i]);
     free(A.paths); free(A.state); free(A.dur); free(A.ident_mtime); free(A.ident_size);
     free(A.identified); free(A.unplayable); free(A.track);

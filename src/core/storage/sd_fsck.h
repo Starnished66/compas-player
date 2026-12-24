@@ -77,23 +77,13 @@ bool sd_mounts_next(const char ** cursor, sd_mount_entry_t * out);
  * an exact "ro" token and no "rw" token. */
 bool sd_fsck_parse_mounts(const char * mounts_text, sd_mount_info_t * out);
 
-sd_fs_kind_t sd_fsck_kind_from_type(const char * fstype);
-
 /* Repair is only offered for the internal card's own block nodes. */
 bool sd_fsck_device_allowed(const char * device);
-
-/* Candidate absolute paths, NULL-terminated. The image overlay installs
- * the first entry of each list. */
-const char * const * sd_fsck_tool_candidates(sd_fs_kind_t kind);
 
 /* exists() reports whether a candidate path can be executed. */
 const char * sd_fsck_select_tool(sd_fs_kind_t kind, bool (* exists)(const char * path, void * ctx), void * ctx);
 
 bool sd_fsck_plan(sd_fs_kind_t kind, const char * tool, const char * device, sd_fsck_plan_t * out);
-
-/* Standard fsck status bits: 0 clean, 1 corrected, 2 reboot requested.
- * Any other bit means the filesystem was not left consistent. */
-bool sd_fsck_exit_usable(int exit_code);
 
 /* Whether the checker finished its work. fsck.fat exits 1 both after a
  * repair and when it dies (including out of memory), so its status alone

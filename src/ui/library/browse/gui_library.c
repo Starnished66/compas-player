@@ -89,10 +89,6 @@
 #include <errno.h>
 #include <sys/resource.h>
 
-#define COMPACT_LIST_PAGE_CACHE_SIZE 64
-/* STATUS_BAR_CLEARANCE is provided by screen_builders.h. */
-#define EXTERNAL_COVER_MAX_BYTES (4U * 1024U * 1024U)
-
 static metadata_db_album_sort_t configured_album_order(int mode, bool reverse, int maximum) {
     if (mode < 0 || mode > maximum) mode = 0;
     return (metadata_db_album_sort_t)(mode | (reverse ? METADATA_DB_ALBUM_SORT_REVERSE : 0));
@@ -279,7 +275,7 @@ int cmp_song_disc_track(const void * a, const void * b) {
 }
 
 void set_album_disc_headers(const song_row_t * songs, int count,
-                                   bool multi_disc, group_song_entry_t * entries) {
+                            bool multi_disc, group_song_entry_t * entries) {
     int previous_disc = effective_disc_number(&songs[0]);
     for (int i = 0; i < count; i++) {
         entries[i].disc_number = effective_disc_number(&songs[i]);
@@ -333,7 +329,8 @@ void gui_library_jobs_ready_timers(void) {
     artist_songs_ready_timer();
 }
 
-bool gui_library_background_busy(void) {
+/* True while any library worker is running or queued: page loads, lookups, probes, covers. */
+static bool gui_library_background_busy(void) {
     /* A finished prefetch only waits for a tap; it is not work in progress. */
     bool album_reading = album_load_job && !(album_load_job->prefetch &&
         atomic_load_explicit(&album_load_job->done, memory_order_acquire));
@@ -376,10 +373,6 @@ static bool az_index_strip_allowed(lv_obj_t * list) {
     if (!metadata_db_try_album_sort_available(requested, &available)) return false;
     if (!available) return true; /* effective_album_sort() falls back to name */
     return false;
-}
-
-void poll_az_index_drag(lv_timer_t * timer) {
-    library_az_index_poll(timer);
 }
 
 /* Row `index` of the whole Albums list in its sort order. */
@@ -512,6 +505,8 @@ void rearm_library_list(lv_obj_t * list, compact_list_fetch_page_cb_t fetch_page
     }
 }
 
+static void refresh_targeted_nested_views(void);
+
 void refresh_library_lists_in_place(void) {
     int artist_count = 0, album_artist_count = 0, album_count = 0;
     metadata_db_get_group_counts(&artist_count, &album_artist_count, &album_count);
@@ -531,7 +526,7 @@ void refresh_library_lists_in_place(void) {
 }
 
 void invalidate_library_views_after_publication(library_rescan_mode_t completed_mode,
-                                                       bool identity_changed) {
+                                                bool identity_changed) {
     library_search_invalidate_catalog();
     library_search_invalidate_bindings();
     hide_collection_menu();
@@ -953,7 +948,7 @@ bool library_screen_in_navigation(lv_obj_t * screen) {
     return false;
 }
 
-void refresh_targeted_nested_views(void) {
+static void refresh_targeted_nested_views(void) {
     hide_collection_menu();
     if (library_screen_in_navigation(artist_albums_screen)) {
         char name[128];
@@ -967,6 +962,76 @@ void refresh_targeted_nested_views(void) {
 /* Diagnostic logging helper for teardown and initialization steps. */
 static void library_teardown_diag(const char * step);
 static void library_teardown_diag_end(void);
+
+static void build_artist_albums(void) {
+    library_teardown_diag("build_compact_list_screen(Albums) before");
+    artist_albums_screen = build_compact_list_screen(TR("Albums"), generic_back_cb, NULL, 0,
+                                                      artist_album_row_click_cb, NULL,
+                                                      &artist_albums_list, &artist_albums_title_label,
+                                                      LIST_ROW_WIDTH_WIDE, true, gui_theme_accent_style());
+    library_teardown_diag("compact_list_set_row_height before");
+    compact_list_set_row_height(artist_albums_list, MUSIC_LIST_ROW_HEIGHT);
+    library_teardown_diag("artist_albums event cbs before");
+    compact_list_set_press_cb(artist_albums_list, artist_album_row_press_cb);
+    lv_obj_add_event_cb(artist_albums_list, artist_albums_scroll_begin_cb, LV_EVENT_SCROLL_BEGIN, NULL);
+    library_thumbnails_bind_list(artist_albums_screen, artist_albums_list,
+                                 LIBRARY_THUMB_LIST_ARTIST_ALBUMS);
+    library_teardown_diag("finalize_screen_navigation(artist_albums) before");
+    finalize_screen_navigation(artist_albums_screen);
+}
+
+static void register_library_indexes(void) {
+    library_teardown_diag("register_az_index(artists) before");
+    library_az_index_register(artists_screen, artists_list, METADATA_DB_AZ_ARTIST);
+    library_teardown_diag("register_az_index(albums) before");
+    library_az_index_register(albums_screen, albums_list, METADATA_DB_AZ_ALBUM);
+    library_az_index_set_reverse(albums_screen, (effective_album_sort() & METADATA_DB_ALBUM_SORT_REVERSE) != 0);
+    library_teardown_diag("register_az_index(album_artist) before");
+    library_az_index_register(album_artist_screen, album_artist_list, METADATA_DB_AZ_ALBUM_ARTIST);
+    library_teardown_diag("register_az_index(all_songs) before");
+    library_az_index_register(all_songs_screen, all_songs_list, METADATA_DB_AZ_ALL_SONGS);
+    library_az_index_set_reverse(all_songs_screen, all_songs_title_reversed());
+}
+
+static void register_library_searches(void) {
+    library_teardown_diag("register_search(artists) before");
+    register_search(SEARCH_BINDING_ARTISTS, artists_screen, artists_list, NULL, NULL, false,
+                     true, METADATA_DB_AZ_ARTIST, artists_fetch_page);
+    library_teardown_diag("register_search(albums) before");
+    register_search(SEARCH_BINDING_ALBUMS, albums_screen, albums_list, NULL, NULL, false,
+                     true, METADATA_DB_AZ_ALBUM, albums_fetch_page);
+    library_teardown_diag("register_search(album_artist) before");
+    register_search(SEARCH_BINDING_ALBUM_ARTIST, album_artist_screen, album_artist_list, NULL,
+                     NULL, false, true, METADATA_DB_AZ_ALBUM_ARTIST, album_artists_fetch_page);
+    library_teardown_diag("register_search(all_songs) before");
+    register_search(SEARCH_BINDING_ALL_SONGS, all_songs_screen, all_songs_list, NULL, NULL, false,
+                     true, METADATA_DB_AZ_ALL_SONGS, all_songs_fetch_page);
+    library_teardown_diag("register_search(recently_added) before");
+    register_search(SEARCH_BINDING_RECENTLY_ADDED, recently_added_screen, recently_added_list, NULL, NULL, false,
+                    true, METADATA_DB_AZ_ALL_SONGS, recently_added_fetch_page);
+}
+
+static void build_group_songs_search(void) {
+    library_teardown_diag("build_compact_list_widget(group_songs_search) before");
+    group_songs_search_list = build_compact_list_widget(group_songs_screen, NULL, 0,
+                                                        group_songs_search_row_click_cb,
+                                                        group_songs_search_row_long_press_cb,
+                                                        LIST_ROW_WIDTH_WIDE, true, gui_theme_accent_style());
+    lv_obj_set_style_bg_opa(group_songs_search_list, LV_OPA_COVER, 0);
+    lv_obj_add_style(group_songs_search_list, &style_theme_screen_bg, 0);
+    lv_obj_add_flag(group_songs_search_list, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(group_songs_search_list, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    library_thumbnails_bind_list(group_songs_screen, group_songs_search_list,
+                                 LIBRARY_THUMB_LIST_GROUP_SONGS_SEARCH);
+    library_teardown_diag("enable_gesture_bubble_recursive(group_songs_search_list) before");
+    enable_gesture_bubble_recursive(group_songs_search_list);
+
+    library_teardown_diag("register_search(group_songs) before");
+    register_search(SEARCH_BINDING_GROUP_SONGS, group_songs_screen, group_songs_search_list,
+                    group_songs_search_name_of, &group_songs_count, true, false,
+                    METADATA_DB_AZ_ALL_SONGS, NULL);
+    update_group_songs_search_button(false);
+}
 
 void gui_library_init(void) {
     now_playing_lookup_set_live(true);
@@ -1007,76 +1072,20 @@ void gui_library_init(void) {
     library_teardown_diag("build_group_songs_screen before");
     group_songs_screen = build_group_songs_screen();
 
-    library_teardown_diag("build_compact_list_screen(Albums) before");
-    artist_albums_screen = build_compact_list_screen(TR("Albums"), generic_back_cb, NULL, 0,
-                                                      artist_album_row_click_cb, NULL,
-                                                      &artist_albums_list, &artist_albums_title_label,
-                                                      LIST_ROW_WIDTH_WIDE, true, gui_theme_accent_style());
-    library_teardown_diag("compact_list_set_row_height before");
-    compact_list_set_row_height(artist_albums_list, MUSIC_LIST_ROW_HEIGHT);
-    library_teardown_diag("artist_albums event cbs before");
-    compact_list_set_press_cb(artist_albums_list, artist_album_row_press_cb);
-    lv_obj_add_event_cb(artist_albums_list, artist_albums_scroll_begin_cb, LV_EVENT_SCROLL_BEGIN, NULL);
-    library_thumbnails_bind_list(artist_albums_screen, artist_albums_list,
-                                 LIBRARY_THUMB_LIST_ARTIST_ALBUMS);
-    library_teardown_diag("finalize_screen_navigation(artist_albums) before");
-    finalize_screen_navigation(artist_albums_screen);
+    build_artist_albums();
     library_teardown_diag("build_add_to_playlist_screen before");
     gui_playlists_build_add_screen();
     library_teardown_diag("build_music_screen before");
     build_global_search_screen();
     music_screen = build_music_screen();
 
-    /* Register A-Z index & search */
-    library_teardown_diag("register_az_index(artists) before");
-    library_az_index_register(artists_screen, artists_list, METADATA_DB_AZ_ARTIST);
-    library_teardown_diag("register_az_index(albums) before");
-    library_az_index_register(albums_screen, albums_list, METADATA_DB_AZ_ALBUM);
-    library_az_index_set_reverse(albums_screen, (effective_album_sort() & METADATA_DB_ALBUM_SORT_REVERSE) != 0);
-    library_teardown_diag("register_az_index(album_artist) before");
-    library_az_index_register(album_artist_screen, album_artist_list, METADATA_DB_AZ_ALBUM_ARTIST);
-    library_teardown_diag("register_az_index(all_songs) before");
-    library_az_index_register(all_songs_screen, all_songs_list, METADATA_DB_AZ_ALL_SONGS);
-    library_az_index_set_reverse(all_songs_screen, all_songs_title_reversed());
-
-    library_teardown_diag("register_search(artists) before");
-    register_search(SEARCH_BINDING_ARTISTS, artists_screen, artists_list, NULL, NULL, false,
-                     true, METADATA_DB_AZ_ARTIST, artists_fetch_page);
-    library_teardown_diag("register_search(albums) before");
-    register_search(SEARCH_BINDING_ALBUMS, albums_screen, albums_list, NULL, NULL, false,
-                     true, METADATA_DB_AZ_ALBUM, albums_fetch_page);
-    library_teardown_diag("register_search(album_artist) before");
-    register_search(SEARCH_BINDING_ALBUM_ARTIST, album_artist_screen, album_artist_list, NULL,
-                     NULL, false, true, METADATA_DB_AZ_ALBUM_ARTIST, album_artists_fetch_page);
-    library_teardown_diag("register_search(all_songs) before");
-    register_search(SEARCH_BINDING_ALL_SONGS, all_songs_screen, all_songs_list, NULL, NULL, false,
-                     true, METADATA_DB_AZ_ALL_SONGS, all_songs_fetch_page);
-    library_teardown_diag("register_search(recently_added) before");
-    register_search(SEARCH_BINDING_RECENTLY_ADDED, recently_added_screen, recently_added_list, NULL, NULL, false,
-                    true, METADATA_DB_AZ_ALL_SONGS, recently_added_fetch_page);
+    register_library_indexes();
+    register_library_searches();
 
     library_teardown_diag("files_search before");
     gui_library_files_build_search();
 
-    library_teardown_diag("build_compact_list_widget(group_songs_search) before");
-    group_songs_search_list = build_compact_list_widget(group_songs_screen, NULL, 0,
-                                                        group_songs_search_row_click_cb,
-                                                        group_songs_search_row_long_press_cb,
-                                                        LIST_ROW_WIDTH_WIDE, true, gui_theme_accent_style());
-    lv_obj_set_style_bg_opa(group_songs_search_list, LV_OPA_COVER, 0);
-    lv_obj_add_style(group_songs_search_list, &style_theme_screen_bg, 0);
-    lv_obj_add_flag(group_songs_search_list, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(group_songs_search_list, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    library_thumbnails_bind_list(group_songs_screen, group_songs_search_list,
-                                 LIBRARY_THUMB_LIST_GROUP_SONGS_SEARCH);
-    library_teardown_diag("enable_gesture_bubble_recursive(group_songs_search_list) before");
-    enable_gesture_bubble_recursive(group_songs_search_list);
-
-    library_teardown_diag("register_search(group_songs) before");
-    register_search(SEARCH_BINDING_GROUP_SONGS, group_songs_screen, group_songs_search_list,
-                    group_songs_search_name_of, &group_songs_count, true, false,
-                    METADATA_DB_AZ_ALL_SONGS, NULL);
-    update_group_songs_search_button(false);
+    build_group_songs_search();
 
     library_teardown_diag("build_sd_mount_failed_popup before");
     build_sd_mount_failed_popup();
@@ -1132,83 +1141,63 @@ static void teardown_rating_lists(void) {
     albums_rating_teardown();
 }
 
-void gui_library_teardown(void) {
-    artist_choice_close();
-    favorite_albums_teardown();
-    now_playing_lookup_set_live(false);
-    gui_folder_actions_stop_work();
-    library_setup_scan_complete = NULL;
-    cancel_album_load();
-    reload_orphan_deadline = 0; /* the reload's budget ends with the teardown */
-    cancel_group_song_probes();
-    if (albums_screen) library_az_index_unregister(albums_screen);
-    library_az_index_reset_bindings();
-    library_prompt_requeue_visible();
-    gui_popup_teardown(&library_update_prompt_popup);
-    gui_folder_actions_teardown();
-    gui_playlist_target_clear_folder();
-    gui_playlists_reset_name_target_mode();
-    gui_popup_teardown(&refresh_all_metadata_popup);
-    gui_popup_teardown(&refresh_all_covers_popup);
-    library_update_prompt_title = NULL;
-    library_update_prompt_body = NULL;
-    library_update_prompt_confirm_label = NULL;
-    gui_playlists_teardown_popups();
-    library_teardown_diag("power_action_overlay before");
-    gui_power_hub_teardown();
+static void teardown_library_popups(void) {
     library_teardown_diag("sd_mount_failed_popup before");
     gui_popup_teardown(&sd_mount_failed_popup);
     library_teardown_diag("sd_format_confirm_popup before");
     gui_popup_teardown(&sd_format_confirm_popup);
     library_teardown_diag("collection_menu_popup before");
     if (collection_menu_backdrop) gui_popup_backdrop_hide(collection_menu_backdrop);
-    if (collection_menu_popup) { lv_obj_delete(collection_menu_popup); collection_menu_popup = NULL; }
+    ui_delete(&collection_menu_popup);
     library_teardown_diag("collection_menu_backdrop before");
-    if (collection_menu_backdrop) { lv_obj_delete(collection_menu_backdrop); collection_menu_backdrop = NULL; }
+    ui_delete(&collection_menu_backdrop);
     library_teardown_diag("album_collection_menu_popup before");
     if (album_collection_menu_backdrop) gui_popup_backdrop_hide(album_collection_menu_backdrop);
-    if (album_collection_menu_popup) { lv_obj_delete(album_collection_menu_popup); album_collection_menu_popup = NULL; }
+    ui_delete(&album_collection_menu_popup);
     library_teardown_diag("album_collection_menu_backdrop before");
-    if (album_collection_menu_backdrop) {
-        lv_obj_delete(album_collection_menu_backdrop);
-        album_collection_menu_backdrop = NULL;
-    }
+    ui_delete(&album_collection_menu_backdrop);
+}
+
+static void teardown_library_screens(void) {
     library_thumbnails_forget_list(global_search_list);
     if (global_search_screen) lv_obj_delete(global_search_screen);
     global_search_screen = global_search_list = NULL;
     library_teardown_diag("music_screen before");
-    if (music_screen) { lv_obj_delete(music_screen); music_screen = NULL; }
+    ui_delete(&music_screen);
     library_teardown_diag("files_screen before");
     gui_library_files_teardown();
     library_teardown_diag("all_songs_screen before");
-    if (all_songs_screen) { lv_obj_delete(all_songs_screen); all_songs_screen = NULL; }
+    ui_delete(&all_songs_screen);
     library_teardown_diag("recently_added_screen before");
-    if (recently_added_screen) { lv_obj_delete(recently_added_screen); recently_added_screen = NULL; }
+    ui_delete(&recently_added_screen);
     library_teardown_diag("artists_screen before");
-    if (artists_screen) { lv_obj_delete(artists_screen); artists_screen = NULL; }
+    ui_delete(&artists_screen);
     library_teardown_diag("albums_screen before");
-    if (albums_screen) { lv_obj_delete(albums_screen); albums_screen = NULL; }
+    ui_delete(&albums_screen);
     library_teardown_diag("album_artist_screen before");
-    if (album_artist_screen) { lv_obj_delete(album_artist_screen); album_artist_screen = NULL; }
+    ui_delete(&album_artist_screen);
     library_teardown_diag("genres_screen before");
-    if (genres_screen) { lv_obj_delete(genres_screen); genres_screen = NULL; }
-    if (genre_groups_screen) { lv_obj_delete(genre_groups_screen); genre_groups_screen = NULL; }
-    if (genre_albums_screen) { lv_obj_delete(genre_albums_screen); genre_albums_screen = NULL; }
-    if (genre_view_screen) { lv_obj_delete(genre_view_screen); genre_view_screen = NULL; }
+    ui_delete(&genres_screen);
+    ui_delete(&genre_groups_screen);
+    ui_delete(&genre_albums_screen);
+    ui_delete(&genre_view_screen);
     memset(genre_view_options, 0, sizeof(genre_view_options));
     library_teardown_diag("group_songs_screen before");
-    if (group_songs_screen) { lv_obj_delete(group_songs_screen); group_songs_screen = NULL; }
+    ui_delete(&group_songs_screen);
     library_teardown_diag("artist_albums_screen before");
     gui_artist_page_release(artist_albums_list);
     gui_artist_page_forget(artist_albums_list);
     gui_artist_data_close();
-    if (artist_albums_screen) { lv_obj_delete(artist_albums_screen); artist_albums_screen = NULL; }
+    ui_delete(&artist_albums_screen);
     library_teardown_diag("playlists_screen before");
     gui_playlists_teardown_saved_screen();
     library_teardown_diag("cue_tracks_screen before");
-    if (cue_tracks_screen) { lv_obj_delete(cue_tracks_screen); cue_tracks_screen = NULL; }
+    ui_delete(&cue_tracks_screen);
     library_teardown_diag("add_to_playlist_screen before");
     gui_playlists_teardown_add_screen();
+}
+
+static void forget_library_lists(void) {
     /* The screens owned these children. Forget pointer identities before
      * clearing them; the component never dereferences them here. */
     library_thumbnails_forget_list(group_songs_search_list);
@@ -1247,6 +1236,35 @@ void gui_library_teardown(void) {
     artist_albums_title_label = NULL;
     cue_tracks_list = NULL;
     cue_tracks_title_label = NULL;
+}
+
+void gui_library_teardown(void) {
+    artist_choice_close();
+    favorite_albums_teardown();
+    now_playing_lookup_set_live(false);
+    gui_folder_actions_stop_work();
+    library_setup_scan_complete = NULL;
+    cancel_album_load();
+    reload_orphan_deadline = 0; /* the reload's budget ends with the teardown */
+    cancel_group_song_probes();
+    if (albums_screen) library_az_index_unregister(albums_screen);
+    library_az_index_reset_bindings();
+    library_prompt_requeue_visible();
+    gui_popup_teardown(&library_update_prompt_popup);
+    gui_folder_actions_teardown();
+    gui_playlist_target_clear_folder();
+    gui_playlists_reset_name_target_mode();
+    gui_popup_teardown(&refresh_all_metadata_popup);
+    gui_popup_teardown(&refresh_all_covers_popup);
+    library_update_prompt_title = NULL;
+    library_update_prompt_body = NULL;
+    library_update_prompt_confirm_label = NULL;
+    gui_playlists_teardown_popups();
+    library_teardown_diag("power_action_overlay before");
+    gui_power_hub_teardown();
+    teardown_library_popups();
+    teardown_library_screens();
+    forget_library_lists();
     /* Power Hub objects live on lv_layer_sys() and must be torn down with
      * the rebuilt library UI. Keep this teardown call in its existing slot. */
     library_teardown_diag("power_action_overlay before");
@@ -1360,11 +1378,3 @@ void gui_library_cancel_background_work(void) {
 }
 
 lv_obj_t * gui_library_get_music_screen(void) { return music_screen; }
-lv_obj_t * gui_library_get_all_songs_screen(void) { return all_songs_screen; }
-lv_obj_t * gui_library_get_recently_added_screen(void) { return recently_added_screen; }
-lv_obj_t * gui_library_get_artists_screen(void) { return artists_screen; }
-lv_obj_t * gui_library_get_albums_screen(void) { return albums_screen; }
-lv_obj_t * gui_library_get_album_artist_screen(void) { return album_artist_screen; }
-lv_obj_t * gui_library_get_genres_screen(void) { return genres_screen; }
-lv_obj_t * gui_library_get_group_songs_screen(void) { return group_songs_screen; }
-lv_obj_t * gui_library_get_playlists_screen(void) { return gui_playlists_get_saved_screen(); }

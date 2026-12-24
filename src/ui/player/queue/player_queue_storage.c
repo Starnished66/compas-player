@@ -14,7 +14,6 @@
 #include "../../../library/browser/files/file_ops.h"
 #include "../../../hardware/usb/usb_mode_control.h"
 
-#define PLAYER_QUEUE_PLAYLISTS_DIR MUSIC_ROOT_DIR "/Playlists"
 
 typedef struct {
     int target_dirfd;
@@ -251,7 +250,7 @@ bool player_queue_storage_save_start(player_queue_storage_save_source_t source) 
         if (parent >= 0) (void) mkdirat(parent, "Playlists", 0755);
         w->dirfd = parent >= 0 ? openat(parent, "Playlists", O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
         if (parent >= 0) close(parent);
-    } else w->dirfd = open(PLAYER_QUEUE_PLAYLISTS_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    } else w->dirfd = open(PLAYLISTS_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (w->dirfd < 0 || pthread_create(&w->thread, NULL, queue_save_worker_func, w) != 0) {
         if (w->dirfd >= 0) close(w->dirfd);
         if (w->provider.snapshot) metadata_db_snapshot_close(w->provider.snapshot);

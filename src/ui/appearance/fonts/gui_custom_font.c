@@ -224,6 +224,6 @@ void gui_custom_font_build_screen(void) {
 }
 
 void gui_custom_font_teardown(void) {
-    if (custom_font_screen) { lv_obj_delete(custom_font_screen); custom_font_screen = NULL; }
+    ui_delete(&custom_font_screen);
 }
 

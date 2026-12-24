@@ -1,9 +1,12 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "waveform.h"
+#include "../../core/math/byte_order.h"
+#include "../../core/time/monotonic.h"
 
 #include "../engine/audio.h"
 #include "../../core/persistence/storage_paths.h"
+#include "../../core/system/runtime/crash_altstack.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -21,10 +24,6 @@
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
-
-/* main.c defines the real hook. A waveform_check link of this file alone
- * leaves the symbol unresolved-weak and skips the call. */
-extern void install_thread_crash_altstack(void) __attribute__((weak));
 
 #define WAVEFORM_PATH_MAX 2048
 #define WAVEFORM_CACHE_DIR SD_COMPAS_ROOT "/waveforms"
@@ -215,33 +214,8 @@ static void put_u64(uint8_t * out, uint64_t value) {
     for (unsigned i = 0; i < 8; i++) out[i] = (uint8_t) (value >> (8U * i));
 }
 
-static uint16_t get_u16(const uint8_t * in) {
-    return (uint16_t) in[0] | ((uint16_t) in[1] << 8);
-}
-
-static uint32_t get_u32(const uint8_t * in) {
-    uint32_t value = 0;
-    for (unsigned i = 0; i < 4; i++) value |= (uint32_t) in[i] << (8U * i);
-    return value;
-}
-
-static uint64_t get_u64(const uint8_t * in) {
-    uint64_t value = 0;
-    for (unsigned i = 0; i < 8; i++) value |= (uint64_t) in[i] << (8U * i);
-    return value;
-}
-
-static uint64_t monotonic_now_ns(void) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || now.tv_sec < 0 || now.tv_nsec < 0)
-        return 0;
-    uint64_t seconds = (uint64_t) now.tv_sec;
-    if (seconds > (UINT64_MAX - (uint64_t) now.tv_nsec) / UINT64_C(1000000000)) return 0;
-    return seconds * UINT64_C(1000000000) + (uint64_t) now.tv_nsec;
-}
-
 static uint64_t elapsed_ns(uint64_t start_ns) {
-    uint64_t end_ns = monotonic_now_ns();
+    uint64_t end_ns = monotonic_ns();
     return start_ns != 0 && end_ns > start_ns ? end_ns - start_ns : 0;
 }
 
@@ -307,7 +281,7 @@ static bool cache_store_worthwhile(const cache_lookup_t * lookup, uint64_t gener
 
 static bool cache_load(const char * path, const file_facts_t * facts, uint8_t * bins,
                        cache_lookup_t * lookup) {
-    uint64_t started_ns = monotonic_now_ns();
+    uint64_t started_ns = monotonic_ns();
     if (lookup) memset(lookup, 0, sizeof(*lookup));
     bool loaded = false;
     if (!ensure_cache_dir()) goto done;
@@ -332,15 +306,15 @@ static bool cache_load(const char * path, const file_facts_t * facts, uint8_t * 
     else if (memcmp(record, WAVEFORM_CACHE_MAGIC_V2, 4) == 0) {
         header_size = WAVEFORM_CACHE_V2_HEADER_SIZE;
         if (got < header_size + WAVEFORM_BINS + 4U) goto done;
-        generation_ns = get_u64(record + 26);
+        generation_ns = load_le64(record + 26);
         if (generation_ns > WAVEFORM_CACHE_MAX_GENERATION_NS) goto done;
     }
     else goto done;
 
-    uint16_t path_len = get_u16(record + 4);
-    uint64_t size = get_u64(record + 6);
-    int64_t mtime_sec = (int64_t) get_u64(record + 14);
-    uint32_t mtime_nsec = get_u32(record + 22);
+    uint16_t path_len = load_le16(record + 4);
+    uint64_t size = load_le64(record + 6);
+    int64_t mtime_sec = (int64_t) load_le64(record + 14);
+    uint32_t mtime_nsec = load_le32(record + 22);
     size_t expected = header_size + path_len + WAVEFORM_BINS + 4U;
     if (path_len == 0 || path_len >= WAVEFORM_PATH_MAX || expected != got ||
         size != (uint64_t) facts->size || mtime_sec != facts->mtime_sec ||
@@ -348,7 +322,7 @@ static bool cache_load(const char * path, const file_facts_t * facts, uint8_t * 
         memcmp(record + header_size, path, path_len) != 0)
         goto done;
 
-    uint32_t stored_checksum = get_u32(record + got - 4U);
+    uint32_t stored_checksum = load_le32(record + got - 4U);
     if (stored_checksum != record_checksum(record, got - 4U)) goto done;
     memcpy(bins, record + header_size + path_len, WAVEFORM_BINS);
     loaded = true;
@@ -487,7 +461,7 @@ static void process_prefetch(const char * path, uint64_t generation, uint64_t re
     if (prefetch_cancelled(&context)) return;
 
     uint8_t samples[WAVEFORM_SAMPLE_BINS];
-    uint64_t generation_started_ns = monotonic_now_ns();
+    uint64_t generation_started_ns = monotonic_ns();
     if (!audio_extract_waveform_progress(path, samples, WAVEFORM_SAMPLE_BINS,
                                          prefetch_cancelled, &context, NULL, NULL))
         return;
@@ -566,7 +540,7 @@ static void * waveform_worker(void * unused) {
         waveform_progress_context_t progress = {
             .generation = generation, .path = path, .facts = facts
         };
-        uint64_t generation_started_ns = monotonic_now_ns();
+        uint64_t generation_started_ns = monotonic_ns();
         if (!audio_extract_waveform_progress(path, samples, WAVEFORM_SAMPLE_BINS,
                                             generation_cancelled, &generation,
                                             publish_progress, &progress)) {

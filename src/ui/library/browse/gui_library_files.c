@@ -1,6 +1,7 @@
 /* The Files screen: the folder browser with its selection menu, folder
  * options, sorting and search. */
 #include "gui_library_internal.h"
+#include "../../../core/text/string_list.h"
 
 #include "gui_folder_actions.h"
 #include "gui_library.h"
@@ -98,7 +99,7 @@ static void files_menu_row_cb(lv_event_t * e) {
             int count = 0;
             if (!file_browser_selected_paths(music_files_browser, &paths, &count)) return;
             gui_playlists_open_for_paths((const char *const *)paths, count);
-            gui_playlist_paths_free(paths, count);
+            string_list_free(paths, count);
             /* The selection stays for another try when the picker did not open. */
             if (!gui_navigation_is_top(files_screen)) file_browser_set_selecting(music_files_browser, false);
             break;

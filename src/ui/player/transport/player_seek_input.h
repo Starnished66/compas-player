@@ -8,7 +8,6 @@
 
 #define TRANSPORT_SEEK_EOF_GUARD_SECONDS 0.5
 
-/* Existing public ABI also declared by gui_player.h. */
 extern bool user_seeking;
 
 /* UI-thread-owned controller. Bound targets outlive their event callbacks.

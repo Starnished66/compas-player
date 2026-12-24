@@ -528,13 +528,13 @@ void gui_updates_teardown(void) {
     gui_popup_teardown(&player_update_confirm_popup);
     player_update_offer_title = player_update_confirm_title = NULL;
     if (player_update_backdrop) gui_popup_backdrop_hide(player_update_backdrop);
-    if (player_update_menu) { lv_obj_delete(player_update_menu); player_update_menu = NULL; }
-    if (player_update_backdrop) { lv_obj_delete(player_update_backdrop); player_update_backdrop = NULL; }
+    ui_delete(&player_update_menu);
+    ui_delete(&player_update_backdrop);
     gui_popup_teardown(&firmware_update_popup);
     gui_popup_teardown(&ota_offer_popup);
     gui_popup_teardown(&ota_install_popup);
     ota_offer_title = ota_install_title = NULL;
     if (firmware_source_backdrop) gui_popup_backdrop_hide(firmware_source_backdrop);
-    if (firmware_source_menu) { lv_obj_delete(firmware_source_menu); firmware_source_menu = NULL; }
-    if (firmware_source_backdrop) { lv_obj_delete(firmware_source_backdrop); firmware_source_backdrop = NULL; }
+    ui_delete(&firmware_source_menu);
+    ui_delete(&firmware_source_backdrop);
 }

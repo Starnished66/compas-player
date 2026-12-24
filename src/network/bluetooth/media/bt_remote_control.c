@@ -1,4 +1,5 @@
 #include "bt_remote_control.h"
+#include "../../../core/time/monotonic.h"
 #include "../../../core/system/logging/db_log.h"
 #include "../../../core/system/logging/debug_log.h"
 #include "../../remote/control/remote_control.h"
@@ -56,21 +57,6 @@ static bool registered;
  * thread as its argument, closed by stop after the join. */
 static int wake_fd = -1;
 
-static void send_empty_reply(DBusConnection * c, DBusMessage * msg) {
-    DBusMessage * reply = dbus_message_new_method_return(msg);
-    if (!reply) return;
-    dbus_connection_send(c, reply, NULL);
-    dbus_message_unref(reply);
-}
-
-static void send_error(DBusConnection * c, DBusMessage * msg, const char * name,
-                       const char * text) {
-    DBusMessage * reply = dbus_message_new_error(msg, name, text);
-    if (!reply) return;
-    dbus_connection_send(c, reply, NULL);
-    dbus_message_unref(reply);
-}
-
 static void * serve_client(void * arg) {
     int fd = (int) (intptr_t) arg;
     char mac[BT_RC_TRUST_MAC_SIZE];
@@ -89,94 +75,75 @@ static void * serve_client(void * arg) {
     return NULL;
 }
 
-static DBusHandlerResult profile_message_handler(DBusConnection * c,
-                                                   DBusMessage * msg,
-                                                   void * user_data) {
-    (void) user_data;
-    const char * interface = dbus_message_get_interface(msg);
-    const char * member = dbus_message_get_member(msg);
-    if (!interface || strcmp(interface, "org.bluez.Profile1") != 0 || !member)
-        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
-    const char * sender = dbus_message_get_sender(msg);
-    if (!sender || !bluez_owner[0] || strcmp(sender, bluez_owner) != 0) {
-        send_error(c, msg, "org.bluez.Error.Rejected", "Profile requests must come from bluetoothd");
-        return DBUS_HANDLER_RESULT_HANDLED;
-    }
+static bool refuse(DBusConnection * c, DBusMessage * msg, const char * error, const char * text) {
+    bt_dbus_reply_error(c, msg, error, text);
+    return false;
+}
 
-    if (strcmp(member, "Release") == 0) {
-        registered = false;
-        atomic_store(&profile_status, BT_REMOTE_CONTROL_WAITING);
-        send_empty_reply(c, msg);
-        return DBUS_HANDLER_RESULT_HANDLED;
-    }
-    if (strcmp(member, "RequestDisconnection") == 0) {
-        const char * device = NULL;
-        DBusError err;
-        dbus_error_init(&err);
-        if (dbus_message_get_args(msg, &err, DBUS_TYPE_OBJECT_PATH, &device,
-                                  DBUS_TYPE_INVALID)) {
-            pthread_mutex_lock(&client_mutex);
-            if (active_client_fd >= 0 && strcmp(active_device_path, device) == 0)
-                shutdown(active_client_fd, SHUT_RDWR);
-            pthread_mutex_unlock(&client_mutex);
-        }
-        dbus_error_free(&err);
-        send_empty_reply(c, msg);
-        return DBUS_HANDLER_RESULT_HANDLED;
-    }
-    if (strcmp(member, "NewConnection") != 0)
-        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
-
+static void handle_disconnection_request(DBusConnection * c, DBusMessage * msg) {
     const char * device = NULL;
-    int received_fd = -1;
+    DBusError err;
+    dbus_error_init(&err);
+    if (dbus_message_get_args(msg, &err, DBUS_TYPE_OBJECT_PATH, &device,
+                              DBUS_TYPE_INVALID)) {
+        pthread_mutex_lock(&client_mutex);
+        if (active_client_fd >= 0 && strcmp(active_device_path, device) == 0)
+            shutdown(active_client_fd, SHUT_RDWR);
+        pthread_mutex_unlock(&client_mutex);
+    }
+    dbus_error_free(&err);
+    bt_dbus_reply_empty(c, msg);
+}
+
+static bool read_new_connection(DBusConnection * c, DBusMessage * msg, const char ** device, int * fd) {
     DBusMessageIter iter;
     if (!dbus_message_iter_init(msg, &iter) ||
         dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_OBJECT_PATH) {
-        send_error(c, msg, DBUS_ERROR_INVALID_ARGS, "Expected BlueZ device path");
-        return DBUS_HANDLER_RESULT_HANDLED;
+        return refuse(c, msg, DBUS_ERROR_INVALID_ARGS, "Expected BlueZ device path");
     }
-    dbus_message_iter_get_basic(&iter, &device);
+    dbus_message_iter_get_basic(&iter, device);
     if (!dbus_message_iter_next(&iter) ||
         dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_UNIX_FD) {
-        send_error(c, msg, DBUS_ERROR_INVALID_ARGS, "Expected RFCOMM file descriptor");
-        return DBUS_HANDLER_RESULT_HANDLED;
+        return refuse(c, msg, DBUS_ERROR_INVALID_ARGS, "Expected RFCOMM file descriptor");
     }
-    dbus_message_iter_get_basic(&iter, &received_fd);
+    dbus_message_iter_get_basic(&iter, fd);
     if (!dbus_message_iter_next(&iter) ||
         dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_ARRAY) {
-        if (received_fd >= 0) close(received_fd);
-        send_error(c, msg, DBUS_ERROR_INVALID_ARGS, "Expected connection options dictionary");
-        return DBUS_HANDLER_RESULT_HANDLED;
+        if (*fd >= 0) close(*fd);
+        return refuse(c, msg, DBUS_ERROR_INVALID_ARGS, "Expected connection options dictionary");
     }
+    return true;
+}
 
-    /* libdbus gives us an owned descriptor for DBUS_TYPE_UNIX_FD. Keep that
-     * descriptor for the worker; duplicating it here would leak the original. */
-    int fd_flags = fcntl(received_fd, F_GETFD);
-    int status_flags = fcntl(received_fd, F_GETFL);
-    if (received_fd < 0 || fd_flags < 0 || status_flags < 0 ||
-        fcntl(received_fd, F_SETFD, fd_flags | FD_CLOEXEC) < 0 ||
-        fcntl(received_fd, F_SETFL, status_flags & ~O_NONBLOCK) < 0) {
-        if (received_fd >= 0) close(received_fd);
-        send_error(c, msg, "org.bluez.Error.Rejected", "Could not retain RFCOMM connection");
-        return DBUS_HANDLER_RESULT_HANDLED;
+/* Blocking, with timeouts, and not inherited by programs the player starts. Closes fd on failure. */
+static bool prepare_client_socket(DBusConnection * c, DBusMessage * msg, int fd) {
+    int fd_flags = fcntl(fd, F_GETFD);
+    int status_flags = fcntl(fd, F_GETFL);
+    if (fd < 0 || fd_flags < 0 || status_flags < 0 ||
+        fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) < 0 ||
+        fcntl(fd, F_SETFL, status_flags & ~O_NONBLOCK) < 0) {
+        if (fd >= 0) close(fd);
+        return refuse(c, msg, "org.bluez.Error.Rejected", "Could not retain RFCOMM connection");
     }
     struct timeval io_timeout = { .tv_sec = 5, .tv_usec = 0 };
-    if (setsockopt(received_fd, SOL_SOCKET, SO_RCVTIMEO, &io_timeout, sizeof(io_timeout)) != 0 ||
-        setsockopt(received_fd, SOL_SOCKET, SO_SNDTIMEO, &io_timeout, sizeof(io_timeout)) != 0) {
-        close(received_fd);
-        send_error(c, msg, "org.bluez.Error.Rejected", "Could not configure RFCOMM timeouts");
-        return DBUS_HANDLER_RESULT_HANDLED;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &io_timeout, sizeof(io_timeout)) != 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &io_timeout, sizeof(io_timeout)) != 0) {
+        close(fd);
+        return refuse(c, msg, "org.bluez.Error.Rejected", "Could not configure RFCOMM timeouts");
     }
+    return true;
+}
 
+/* Serves the connection on its own thread. Closes fd on failure. */
+static bool start_client(DBusConnection * c, DBusMessage * msg, const char * device, int fd) {
     pthread_mutex_lock(&client_mutex);
     if (client_active || !atomic_load(&enabled)) {
         pthread_mutex_unlock(&client_mutex);
-        close(received_fd);
-        send_error(c, msg, "org.bluez.Error.Rejected", "Remote control is busy or disabled");
-        return DBUS_HANDLER_RESULT_HANDLED;
+        close(fd);
+        return refuse(c, msg, "org.bluez.Error.Rejected", "Remote control is busy or disabled");
     }
     client_active = true;
-    active_client_fd = received_fd;
+    active_client_fd = fd;
     strncpy(active_device_path, device, sizeof(active_device_path) - 1);
     active_device_path[sizeof(active_device_path) - 1] = '\0';
     pthread_mutex_unlock(&client_mutex);
@@ -187,7 +154,7 @@ static DBusHandlerResult profile_message_handler(DBusConnection * c,
     pthread_attr_init(&attr);
     (void) pthread_attr_setstacksize(&attr, REMOTE_CONTROL_CLIENT_STACK_SIZE);
     pthread_t worker;
-    int rc = pthread_create(&worker, &attr, serve_client, (void *) (intptr_t) received_fd);
+    int rc = pthread_create(&worker, &attr, serve_client, (void *) (intptr_t) fd);
     pthread_attr_destroy(&attr);
     if (rc != 0) {
         pthread_mutex_lock(&client_mutex);
@@ -195,12 +162,47 @@ static DBusHandlerResult profile_message_handler(DBusConnection * c,
         active_client_fd = -1;
         active_device_path[0] = '\0';
         pthread_mutex_unlock(&client_mutex);
-        close(received_fd);
-        send_error(c, msg, "org.bluez.Error.Rejected", "Could not start remote-control session");
-        return DBUS_HANDLER_RESULT_HANDLED;
+        close(fd);
+        return refuse(c, msg, "org.bluez.Error.Rejected", "Could not start remote-control session");
     }
     pthread_detach(worker);
-    send_empty_reply(c, msg);
+    return true;
+}
+
+static DBusHandlerResult profile_message_handler(DBusConnection * c,
+                                                   DBusMessage * msg,
+                                                   void * user_data) {
+    (void) user_data;
+    const char * interface = dbus_message_get_interface(msg);
+    const char * member = dbus_message_get_member(msg);
+    if (!interface || strcmp(interface, "org.bluez.Profile1") != 0 || !member)
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    const char * sender = dbus_message_get_sender(msg);
+    if (!sender || !bluez_owner[0] || strcmp(sender, bluez_owner) != 0) {
+        bt_dbus_reply_error(c, msg, "org.bluez.Error.Rejected", "Profile requests must come from bluetoothd");
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+
+    if (strcmp(member, "Release") == 0) {
+        registered = false;
+        atomic_store(&profile_status, BT_REMOTE_CONTROL_WAITING);
+        bt_dbus_reply_empty(c, msg);
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    if (strcmp(member, "RequestDisconnection") == 0) {
+        handle_disconnection_request(c, msg);
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+    if (strcmp(member, "NewConnection") != 0)
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+
+    /* libdbus gives us an owned descriptor for DBUS_TYPE_UNIX_FD. Keep that
+     * descriptor for the worker; duplicating it here would leak the original. */
+    const char * device = NULL;
+    int received_fd = -1;
+    if (read_new_connection(c, msg, &device, &received_fd) && prepare_client_socket(c, msg, received_fd) &&
+        start_client(c, msg, device, received_fd))
+        bt_dbus_reply_empty(c, msg);
     return DBUS_HANDLER_RESULT_HANDLED;
 }
 
@@ -314,12 +316,6 @@ static bool register_profile(bool register_it) {
     atomic_store(&profile_status, register_it ? BT_REMOTE_CONTROL_READY : BT_REMOTE_CONTROL_WAITING);
     DBG_LOG("bt_remote_control: profile %s\n", register_it ? "registered" : "unregistered");
     return true;
-}
-
-static uint64_t monotonic_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000 + (uint64_t) ts.tv_nsec / 1000000;
 }
 
 static void * service_thread_func(void * arg) {

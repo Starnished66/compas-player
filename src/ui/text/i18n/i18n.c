@@ -88,7 +88,8 @@ const char * i18n_tr(const char * english)
     return strip_context(english);
 }
 
-unsigned i18n_plural_index(const char * code, long n)
+/* Plural form index for a language code and count. */
+static unsigned i18n_plural_index(const char * code, long n)
 {
     /* Must match each catalog's Plural-Forms header. Russian and Ukrainian
      * distinguish one, few, and many; the teens always use the many form.

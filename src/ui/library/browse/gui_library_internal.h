@@ -13,6 +13,7 @@
 #include "../../../core/system/runtime/play_mode.h"
 #include "../../application/gui.h"
 #include "../library_thumbnails.h"
+#include "../../../library/browser/paths/library_paths.h"
 
 typedef enum {
     GROUP_SONGS_REFRESH_NONE,
@@ -30,7 +31,6 @@ typedef enum {
     LIBRARY_PROMPT_CARD_UNKNOWN,
 } library_prompt_card_status_t;
 
-#define PLAYLISTS_DIR MUSIC_ROOT_DIR "/Playlists"
 #define MOST_PLAYED_LIMIT 20
 #define RECENTLY_ADDED_LIMIT 50
 
@@ -175,7 +175,6 @@ extern lv_obj_t * recently_added_list;
 extern lv_obj_t * recently_added_screen;
 void refresh_library_lists_in_place(void);
 void refresh_library_screens_after_reload(bool clear_thumbnail_cache);
-void refresh_targeted_nested_views(void);
 void request_now_playing_indicator_lookup(void);
 void now_playing_lookup_set_live(bool live);
 metadata_db_album_sort_t requested_album_sort(void);
@@ -223,7 +222,8 @@ void artist_album_row_press_cb(int index, bool pressed);
 void artist_albums_scroll_begin_cb(lv_event_t * e);
 bool artist_albums_show_all_songs_internal(bool push_screen, const char * artist_name,
                                                     metadata_db_group_kind_t artist_kind);
-void artist_albums_snapshot(metadata_db_group_kind_t * kind, char * name, size_t name_size, int * group_count);
+void artist_albums_snapshot(metadata_db_group_kind_t * kind, char * name, size_t name_size,
+                            int * group_count);
 void artist_collection_long_press_cb(int index);
 extern int artist_open_song_hint;
 bool artist_songs_busy(void);
@@ -235,8 +235,6 @@ extern lv_obj_t * collection_menu_popup;
 void hide_collection_menu(void);
 bool library_collection_menu_visible(void);
 bool play_current_group(play_mode_t mode);
-bool play_group_entries(const group_song_entry_t * entries, int count, const char * title,
-                               bool is_album, play_mode_t mode);
 void populate_artist_albums_view(const char * name, metadata_db_group_kind_t kind);
 
 /* gui_library_browse.c */
@@ -265,7 +263,6 @@ lv_obj_t * build_genre_browse_screen(lv_obj_t ** out_list, lv_obj_t ** out_title
 lv_obj_t * build_genres_screen(void);
 lv_obj_t * build_recently_added_screen(void);
 void cancel_album_load(void);
-int count_genres_from_database(void);
 void gui_library_genre_count_refresh(void);
 void format_song_identity(const song_row_t * row, char * out, size_t size);
 extern lv_obj_t * genre_albums_list;
@@ -281,7 +278,6 @@ bool genre_load_busy(void);
 void genre_load_ready_timer(void);
 extern lv_obj_t * genre_view_options[GENRE_VIEW_COUNT];
 extern lv_obj_t * genre_view_screen;
-int genres_fetch_page(void * ctx, int offset, int count, compact_list_page_row_t out_rows[]);
 landing_verdict_t landing_verdict(lv_obj_t * origin, bool * waiting, uint32_t * since);
 group_song_entry_t * load_album_entries_filtered(const char * name, const char * album_artist,
                                                          int song_count, const char * artist_filter,
@@ -341,7 +337,6 @@ void refresh_group_songs_now_playing_indicator(void);
 void refresh_artist_albums_now_playing_indicator(void);
 void refresh_group_thumbnail_binding(void);
 void set_group_songs_entries_owned(group_song_entry_t * entries, int count);
-uint64_t group_songs_entries_generation_get(void);
 void show_group_songs_editable(const char * name, const group_song_entry_t * entries, int count,
                                        const char * editable_m3u_path, bool music_submenu);
 void show_group_songs_take_ownership(const char * name, group_song_entry_t * entries, int count,
@@ -398,4 +393,8 @@ void albums_rating_start(void);
 void albums_rating_rearm(void);
 void albums_rating_teardown(void);
 
-group_song_entry_t *group_song_entries_take_paths(char **paths, int count);
+/* In gui_library_browse.c. */
+bool show_album_group(const group_row_t * group);
+
+/* In gui_library_genres.c. */
+void cancel_genre_load(void);

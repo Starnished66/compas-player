@@ -16,7 +16,6 @@
 #include <limits.h>
 #include <unistd.h>
 
-
 static lv_obj_t *rating_control;
 static char rating_artist[128], rating_album[128];
 static int pending_rating = -1;
@@ -178,14 +177,6 @@ bool gui_album_header_detach_cover(const lv_image_dsc_t * dsc) {
 }
 
 /* ---- Rows ---------------------------------------------------------------- */
-const char * gui_album_header_row_title(const char * title, char * buf, size_t size) {
-    const char * newline = title ? strchr(title, '\n') : NULL;
-    size_t len = newline ? (size_t) (newline - title) : (title ? strlen(title) : 0);
-    if (len >= size) len = size - 1;
-    if (title) memcpy(buf, title, len);
-    buf[len] = 0;
-    return buf;
-}
 
 void gui_album_header_decorate_row(lv_obj_t * row, int index) {
     bool known = A.state && index >= 0 && index < A.count && A.state[index] == 1;

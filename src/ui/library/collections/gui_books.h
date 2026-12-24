@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include "lvgl/lvgl.h"
 
-bool gui_books_init(void);
+void gui_books_init(void);
 /* Deletes every screen this module owns so gui_reload.c's in-process UI
  * reload can call gui_books_init() again from a clean slate. */
 void gui_books_teardown(void);

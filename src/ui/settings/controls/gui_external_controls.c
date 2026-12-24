@@ -1,4 +1,5 @@
 #include "gui_external_controls.h"
+#include "../../player/transport/player_volume_popup.h"
 #include "gui_remote_settings.h"
 #include "../../plugins/manage/gui_remote_plugins.h"
 #include <stdio.h>

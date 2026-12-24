@@ -49,7 +49,6 @@ static inline bool album_sort_mode_has_reverse(int mode) {
     return album_sort_mode_valid(mode) && mode != METADATA_DB_ALBUM_SORT_RATING;
 }
 
-
 typedef enum {
     METADATA_DB_LOAD_SUCCESS_NORMAL,
     METADATA_DB_LOAD_SUCCESS_FRESH,
@@ -338,8 +337,6 @@ typedef enum {
 bool metadata_db_build_az_table(metadata_db_az_kind_t kind, bool reverse, int out_table[27],
                                 int32_t *generation, bool *available);
 void metadata_db_get_az_table_sorted(metadata_db_az_kind_t kind, bool reverse, int out_table[27]);
-void metadata_db_get_album_az_table_sorted(metadata_db_album_sort_t sort, int out_table[27]);
-void metadata_db_get_az_table(metadata_db_az_kind_t kind, int out_table[27]);
 
 typedef struct {
     char label[128];
@@ -551,7 +548,6 @@ typedef struct {
     bool verify_tls;
 } subsonic_server_row_t;
 void metadata_db_load_subsonic_servers(subsonic_server_row_t ** out_rows, int * out_count);
-
 
 /* The rating order needs indexed title ranks; a legacy catalog has them after
  * its next scan, as with the album sorts. Never waits: false while the

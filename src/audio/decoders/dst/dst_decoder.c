@@ -5,6 +5,7 @@
  * The LGPL 2.1 license text is included in APE_FFMPEG_CORE_LICENSE.txt.
  */
 #include "dst_decoder.h"
+#include "../../../core/math/byte_order.h"
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -48,10 +49,6 @@ static unsigned int get_bits_tail(struct dst_bits *g, int n) {
   return v;
 }
 /* 32 bits MSB first starting at byte p; the caller keeps p + 4 in bounds. */
-static inline uint32_t dst_load_be32(const uint8_t *p) {
-  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-         ((uint32_t)p[2] << 8) | p[3];
-}
 static inline unsigned int get_bits(struct dst_bits *g, int n) {
   if (n < 0 || n > 24) {
     g->error = 1;
@@ -61,7 +58,7 @@ static inline unsigned int get_bits(struct dst_bits *g, int n) {
     return 0;
   if (g->pos + 32 > g->bits)
     return get_bits_tail(g, n);
-  uint32_t word = dst_load_be32(g->data + (g->pos >> 3)) << (g->pos & 7);
+  uint32_t word = load_be32(g->data + (g->pos >> 3)) << (g->pos & 7);
   g->pos += (size_t)n;
   return word >> (32 - n);
 }
@@ -553,12 +550,40 @@ static void dst_decode_stereo(struct dst_decoder *decoder,
   decoder->status[1][3] = v3;
 }
 
+/* Which filter and probability table each channel uses. */
+typedef struct {
+  unsigned int fset[DST_CHANNELS];
+  unsigned int prob[DST_CHANNELS];
+  unsigned int half_prob[DST_CHANNELS];
+} dst_maps_t;
+
+static bool dst_read_tables(dst_decoder_t *decoder, unsigned int channels, dst_maps_t *maps) {
+  if (!get_bits1(&decoder->gb) || !get_bits1(&decoder->gb) ||
+      !get_bits1(&decoder->gb))
+    return false;
+  int same_map = get_bits1(&decoder->gb);
+  if (dst_read_map(&decoder->gb, &decoder->fsets, maps->fset, channels) < 0)
+    return false;
+  if (same_map) {
+    decoder->probs.elements = decoder->fsets.elements;
+    memcpy(maps->prob, maps->fset, sizeof(unsigned int) * channels);
+  } else if (dst_read_map(&decoder->gb, &decoder->probs, maps->prob, channels) < 0)
+    return false;
+
+  for (unsigned int ch = 0; ch < channels; ++ch)
+    maps->half_prob[ch] = get_bits1(&decoder->gb);
+  if (dst_read_table(&decoder->gb, &decoder->fsets, dst_fset_pred, 7, 9, true,
+                     0) < 0 ||
+      dst_read_table(&decoder->gb, &decoder->probs, dst_prob_pred, 6, 7, false,
+                     1) < 0 ||
+      get_bits1(&decoder->gb) || get_bits_left(&decoder->gb) < 12)
+    return false;
+  return true;
+}
+
 int dst_decoder_decode(dst_decoder_t *decoder, const uint8_t *input,
                        size_t input_size,
                        uint8_t output[DST_MAX_FRAME_BYTES]) {
-  unsigned int fset_map[DST_CHANNELS];
-  unsigned int prob_map[DST_CHANNELS];
-  unsigned int half_prob[DST_CHANNELS];
   const unsigned int channels = decoder ? decoder->channels : 0;
   const unsigned int output_size = channels * DST_FRAME_BYTES;
   const unsigned int sample_count = DST_FRAME_BYTES * 8;
@@ -574,25 +599,8 @@ int dst_decoder_decode(dst_decoder_t *decoder, const uint8_t *input,
     return (int)output_size;
   }
 
-  if (!get_bits1(&decoder->gb) || !get_bits1(&decoder->gb) ||
-      !get_bits1(&decoder->gb))
-    return -1;
-  int same_map = get_bits1(&decoder->gb);
-  if (dst_read_map(&decoder->gb, &decoder->fsets, fset_map, channels) < 0)
-    return -1;
-  if (same_map) {
-    decoder->probs.elements = decoder->fsets.elements;
-    memcpy(prob_map, fset_map, sizeof(unsigned int) * channels);
-  } else if (dst_read_map(&decoder->gb, &decoder->probs, prob_map, channels) < 0)
-    return -1;
-
-  for (unsigned int ch = 0; ch < channels; ++ch)
-    half_prob[ch] = get_bits1(&decoder->gb);
-  if (dst_read_table(&decoder->gb, &decoder->fsets, dst_fset_pred, 7, 9, true,
-                     0) < 0 ||
-      dst_read_table(&decoder->gb, &decoder->probs, dst_prob_pred, 6, 7, false,
-                     1) < 0 ||
-      get_bits1(&decoder->gb) || get_bits_left(&decoder->gb) < 12)
+  dst_maps_t maps;
+  if (!dst_read_tables(decoder, channels, &maps))
     return -1;
 
   decoder->gb.allow_padding = true;
@@ -607,14 +615,14 @@ int dst_decoder_decode(dst_decoder_t *decoder, const uint8_t *input,
   unsigned int packed[DST_CHANNELS] = {0};
   unsigned int fast_start = 0, output_pos = 0;
   for (unsigned int ch = 0; ch < channels; ++ch)
-    fast_start = MAX(fast_start, decoder->fsets.length[fset_map[ch]]);
+    fast_start = MAX(fast_start, decoder->fsets.length[maps.fset[ch]]);
 
   /* Opening samples, while some channel's filter history is still filling. */
   for (unsigned int sample = 0; sample < fast_start; ++sample) {
     for (unsigned int ch = 0; ch < channels; ++ch)
       packed[ch] = (packed[ch] << 1) |
-                   (unsigned int)dst_decode_start(decoder, ch, fset_map[ch], prob_map[ch],
-                                                  half_prob[ch], sample);
+                   (unsigned int)dst_decode_start(decoder, ch, maps.fset[ch], maps.prob[ch],
+                                                  maps.half_prob[ch], sample);
     if ((sample & 7) == 7)
       for (unsigned int ch = 0; ch < channels; ++ch) {
         output[output_pos++] = (uint8_t)packed[ch];
@@ -629,24 +637,24 @@ int dst_decoder_decode(dst_decoder_t *decoder, const uint8_t *input,
     for (; sample & 7; ++sample) {
       for (unsigned int ch = 0; ch < 2; ++ch)
         packed[ch] = (packed[ch] << 1) | (unsigned int)dst_decode_channel(
-            decoder, decoder->filter[fset_map[ch]],
-            decoder->probs.coeff[prob_map[ch]],
-            decoder->probs.length[prob_map[ch]], decoder->status[ch]);
+            decoder, decoder->filter[maps.fset[ch]],
+            decoder->probs.coeff[maps.prob[ch]],
+            decoder->probs.length[maps.prob[ch]], decoder->status[ch]);
       if ((sample & 7) == 7) {
         output[output_pos++] = (uint8_t)packed[0];
         output[output_pos++] = (uint8_t)packed[1];
         packed[0] = packed[1] = 0;
       }
     }
-    dst_decode_stereo(decoder, fset_map, prob_map, output + output_pos, sample,
+    dst_decode_stereo(decoder, maps.fset, maps.prob, output + output_pos, sample,
                       sample_count);
   } else {
     for (unsigned int sample = fast_start; sample < sample_count; ++sample) {
       for (unsigned int ch = 0; ch < channels; ++ch)
         packed[ch] = (packed[ch] << 1) |
-                     (unsigned int)dst_decode_channel(decoder, decoder->filter[fset_map[ch]],
-                                                      decoder->probs.coeff[prob_map[ch]],
-                                                      decoder->probs.length[prob_map[ch]],
+                     (unsigned int)dst_decode_channel(decoder, decoder->filter[maps.fset[ch]],
+                                                      decoder->probs.coeff[maps.prob[ch]],
+                                                      decoder->probs.length[maps.prob[ch]],
                                                       decoder->status[ch]);
       if ((sample & 7) == 7)
         for (unsigned int ch = 0; ch < channels; ++ch) {

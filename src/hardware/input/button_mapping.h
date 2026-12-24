@@ -83,11 +83,8 @@ void button_mapping_init(button_mapping_context_t *context);
 /* Reset all bindings and pending state to defaults. */
 void button_mapping_reset(button_mapping_context_t *context);
 
-/* Get or replace one button's complete binding. Invalid inputs return false.
+/* Replaces one button's complete binding. Invalid inputs return false.
  * Replacing one binding cancels only that button's deferred single tap. */
-bool button_mapping_get(const button_mapping_context_t *context,
-                        button_mapping_button_t button,
-                        button_mapping_binding_t *out_binding);
 bool button_mapping_set(button_mapping_context_t *context,
                         button_mapping_button_t button,
                         const button_mapping_binding_t *binding);

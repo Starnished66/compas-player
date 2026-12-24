@@ -17,7 +17,7 @@ void library_az_index_init(library_az_index_pointer_indev_getter_t pointer_indev
 void library_az_index_register(lv_obj_t * screen, lv_obj_t * list,
                                metadata_db_az_kind_t db_kind);
 /* An in-memory list's strip. `table` fills the 27-entry jump table (first row
- * of each letter, as metadata_db_get_az_table does) from the list's current
+ * of each letter, as metadata_db_get_az_table_sorted does) from the list's current
  * contents without DB calls or blocking; it runs at each touch-down, so no refresh is needed when items
  * change. `allowed` (optional) says whether the strip may show now. The
  * binding lives until library_az_index_unregister(screen), which the owner
@@ -37,8 +37,6 @@ void library_az_index_unregister(lv_obj_t * screen);
  * existing screen deletion/re-registration order; drag state/timer are not
  * reset here. */
 void library_az_index_reset_bindings(void);
-/* The letter bubble of an A-Z strip: hidden, centred in `parent`; `*label` is its text. */
-lv_obj_t * library_az_index_bubble_create(lv_obj_t * parent, lv_obj_t ** label);
 lv_obj_t * library_az_index_strip_for_screen(lv_obj_t * screen);
 /* Keep the owning list's scrollbar policy in sync with index visibility. */
 void library_az_index_set_strip_visible(lv_obj_t * strip, bool visible);

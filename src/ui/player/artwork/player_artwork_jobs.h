@@ -125,5 +125,4 @@ void player_artwork_jobs_begin_reload(void);
 void player_artwork_jobs_end_reload(void);
 void player_artwork_jobs_cancel_worker(void);
 void player_artwork_jobs_invalidate_negatives(void);
-bool player_artwork_jobs_cache_write_stale(unsigned int generation);
 #endif

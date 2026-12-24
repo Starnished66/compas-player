@@ -157,15 +157,8 @@ static void quick_drawer_sync_cached_eq(void) {
         lv_obj_move_foreground(obj);
     }
 }
-void quick_drawer_prepare_motion_cache(void) {
-    if (quick_drawer_motion_cache_prepared || !quick_drawer || !quick_drawer_expansion_box ||
-        quick_drawer_expansion_full <= 0 || quick_drawer_shift_count <= 0) return;
-    /* Scrollable rows stay live; the drawer's open/close bitmap is unchanged. */
-    if (lv_obj_has_flag(quick_drawer_expansion_box, LV_OBJ_FLAG_SCROLLABLE)) return;
-    int32_t saved_y = quick_drawer_expansion_y;
-    bool card_hidden = quick_drawer_card && lv_obj_has_flag(quick_drawer_card, LV_OBJ_FLAG_HIDDEN);
-    if (quick_drawer_expansion_frame && !quick_drawer_expansion_art_dirty)
-        goto install_images;
+/* Draws the drawer fully open once, so the moving rows and controls can be copied from that picture. */
+static bool quick_drawer_capture_expansion(int32_t saved_y, bool card_hidden) {
     quick_drawer_discard_expansion_art();
     quick_drawer_apply_expansion(quick_drawer_expansion_full);
     lv_obj_update_layout(quick_drawer);
@@ -188,14 +181,14 @@ void quick_drawer_prepare_motion_cache(void) {
     lv_obj_update_layout(quick_drawer);
     /* Native drawer has no extended drawing margin. A layout with different
      * bounds safely uses live rendering rather than an invalid crop. */
-    if (!frame) return;
+    if (!frame) return false;
     if (frame->header.w != (uint32_t)lv_obj_get_width(quick_drawer) ||
         frame->header.h != (uint32_t)lv_obj_get_height(quick_drawer) || rows_top < 0 ||
         rows_top + quick_drawer_expansion_full > (int32_t)frame->header.h ||
         first < rows_top + quick_drawer_expansion_full || last <= first ||
         last > (int32_t)frame->header.h) {
         lv_draw_buf_destroy(frame);
-        return;
+        return false;
     }
     quick_drawer_expansion_frame = frame;
     quick_drawer_rows_view.header = frame->header;
@@ -209,7 +202,43 @@ void quick_drawer_prepare_motion_cache(void) {
     quick_drawer_controls_view.data = frame->data + first * frame->header.stride;
     quick_drawer_controls_view.data_size = (last - first) * frame->header.stride;
     quick_drawer_controls_base_y = first - quick_drawer_expansion_full;
-install_images:
+    return true;
+}
+
+static void quick_drawer_capture_base(bool card_hidden) {
+    /* Static frame for direct row copies. Keep the existing open/close
+     * underlay untouched: it belongs to the screen behind the drawer. */
+    lv_obj_add_flag(quick_drawer_rows_image, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(quick_drawer_controls_image, LV_OBJ_FLAG_HIDDEN);
+    if (quick_drawer_card) lv_obj_add_flag(quick_drawer_card, LV_OBJ_FLAG_HIDDEN);
+    bool eq_hidden = quick_drawer_eq_button && lv_obj_has_flag(quick_drawer_eq_button, LV_OBJ_FLAG_HIDDEN);
+    bool brightness_hidden = lv_obj_has_flag(quick_drawer_brightness_track, LV_OBJ_FLAG_HIDDEN);
+    bool volume_hidden = lv_obj_has_flag(quick_drawer_volume_container, LV_OBJ_FLAG_HIDDEN);
+    if (quick_drawer_many_tiles) {
+        if (quick_drawer_eq_button) lv_obj_add_flag(quick_drawer_eq_button, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(quick_drawer_brightness_track, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(quick_drawer_volume_container, LV_OBJ_FLAG_HIDDEN);
+    }
+    quick_drawer_expansion_base = lv_snapshot_take(quick_drawer, LV_COLOR_FORMAT_RGB565);
+    if (quick_drawer_many_tiles) {
+        if (quick_drawer_eq_button) lv_obj_set_flag(quick_drawer_eq_button, LV_OBJ_FLAG_HIDDEN, eq_hidden);
+        lv_obj_set_flag(quick_drawer_brightness_track, LV_OBJ_FLAG_HIDDEN, brightness_hidden);
+        lv_obj_set_flag(quick_drawer_volume_container, LV_OBJ_FLAG_HIDDEN, volume_hidden);
+    }
+    lv_obj_remove_flag(quick_drawer_rows_image, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(quick_drawer_controls_image, LV_OBJ_FLAG_HIDDEN);
+    if (quick_drawer_card && !card_hidden) lv_obj_remove_flag(quick_drawer_card, LV_OBJ_FLAG_HIDDEN);
+}
+
+void quick_drawer_prepare_motion_cache(void) {
+    if (quick_drawer_motion_cache_prepared || !quick_drawer || !quick_drawer_expansion_box ||
+        quick_drawer_expansion_full <= 0 || quick_drawer_shift_count <= 0) return;
+    /* Scrollable rows stay live; the drawer's open/close bitmap is unchanged. */
+    if (lv_obj_has_flag(quick_drawer_expansion_box, LV_OBJ_FLAG_SCROLLABLE)) return;
+    int32_t saved_y = quick_drawer_expansion_y;
+    bool card_hidden = quick_drawer_card && lv_obj_has_flag(quick_drawer_card, LV_OBJ_FLAG_HIDDEN);
+    if ((!quick_drawer_expansion_frame || quick_drawer_expansion_art_dirty) &&
+        !quick_drawer_capture_expansion(saved_y, card_hidden)) return;
     quick_drawer_expansion_art_dirty = false;
     quick_drawer_rows_image = lv_image_create(quick_drawer_expansion_box);
     quick_drawer_controls_image = lv_image_create(quick_drawer);
@@ -241,30 +270,7 @@ install_images:
         quick_drawer_cache_object(quick_drawer_shift_objs[i].obj);
     }
     quick_drawer_motion_cache_prepared = true;
-    if (transition_compositor_available() && !quick_drawer_expansion_base) {
-        /* Static frame for direct row copies. Keep the existing open/close
-         * underlay untouched: it belongs to the screen behind the drawer. */
-        lv_obj_add_flag(quick_drawer_rows_image, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(quick_drawer_controls_image, LV_OBJ_FLAG_HIDDEN);
-        if (quick_drawer_card) lv_obj_add_flag(quick_drawer_card, LV_OBJ_FLAG_HIDDEN);
-        bool eq_hidden = quick_drawer_eq_button && lv_obj_has_flag(quick_drawer_eq_button, LV_OBJ_FLAG_HIDDEN);
-        bool brightness_hidden = lv_obj_has_flag(quick_drawer_brightness_track, LV_OBJ_FLAG_HIDDEN);
-        bool volume_hidden = lv_obj_has_flag(quick_drawer_volume_container, LV_OBJ_FLAG_HIDDEN);
-        if (quick_drawer_many_tiles) {
-            if (quick_drawer_eq_button) lv_obj_add_flag(quick_drawer_eq_button, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(quick_drawer_brightness_track, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(quick_drawer_volume_container, LV_OBJ_FLAG_HIDDEN);
-        }
-        quick_drawer_expansion_base = lv_snapshot_take(quick_drawer, LV_COLOR_FORMAT_RGB565);
-        if (quick_drawer_many_tiles) {
-            if (quick_drawer_eq_button) lv_obj_set_flag(quick_drawer_eq_button, LV_OBJ_FLAG_HIDDEN, eq_hidden);
-            lv_obj_set_flag(quick_drawer_brightness_track, LV_OBJ_FLAG_HIDDEN, brightness_hidden);
-            lv_obj_set_flag(quick_drawer_volume_container, LV_OBJ_FLAG_HIDDEN, volume_hidden);
-        }
-        lv_obj_remove_flag(quick_drawer_rows_image, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(quick_drawer_controls_image, LV_OBJ_FLAG_HIDDEN);
-        if (quick_drawer_card && !card_hidden) lv_obj_remove_flag(quick_drawer_card, LV_OBJ_FLAG_HIDDEN);
-    }
+    if (transition_compositor_available() && !quick_drawer_expansion_base) quick_drawer_capture_base(card_hidden);
     if (quick_drawer_controls_image)
         lv_obj_set_flag(quick_drawer_controls_image, LV_OBJ_FLAG_HIDDEN,
                         quick_drawer_many_tiles && saved_y == 0);
@@ -803,10 +809,7 @@ void quick_drawer_motion_teardown_cancel(void) {
     quick_drawer_discard_expansion_art();
 }
 void quick_drawer_motion_teardown_image(void) {
-    if (quick_drawer_motion_image) {
-        lv_obj_delete(quick_drawer_motion_image);
-        quick_drawer_motion_image = NULL;
-    }
+    ui_delete(&quick_drawer_motion_image);
     quick_drawer_free_motion_buf();
     quick_drawer_bitmap_motion = false;
 }

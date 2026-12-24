@@ -1,6 +1,9 @@
 #include "usb_dac_bridge.h"
+#include "usb_dac_bridge_log.h"
 
 #include "../../audio/engine/audio.h"
+#include "../../core/system/logging/db_log.h"
+#include "../../core/time/monotonic.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -12,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -20,168 +24,6 @@
   #include <poll.h>
   #include <sys/ioctl.h>
   #include "../../audio/output/audio_output.h"
-#endif
-
-/* Persistent diagnostic log written to .logs/usb_dac_bridge.log on the SD card
- * and mirrored to stderr, gated by the shared developer options toggle
- * (Settings -> System -> Developer Options -> "Enable database logging").
- * Flushed and fsync()'d after every line -- not just fflush(), which only
- * reaches the kernel page cache -- so evidence actually reaches the SD card
- * before an unrecoverable hang or hard reboot, and rotated to .log.1 past
- * BRIDGE_LOG_MAX_BYTES. */
-#include "../../core/system/logging/db_log.h"
-#include <stdarg.h>
-#include <sys/stat.h>
-#include <sys/prctl.h>
-
-#ifdef HOST_BUILD
-#define BRIDGE_LOG_DIR "./music/.logs"
-#else
-#define BRIDGE_LOG_DIR "/data/mnt/sd_0/.logs"
-#endif
-#define BRIDGE_LOG_PATH BRIDGE_LOG_DIR "/usb_dac_bridge.log"
-#define BRIDGE_LOG_ROTATED_PATH BRIDGE_LOG_DIR "/usb_dac_bridge.log.1"
-#define BRIDGE_LOG_MAX_BYTES (2L * 1024 * 1024)
-
-static pthread_mutex_t bridge_log_mutex = PTHREAD_MUTEX_INITIALIZER;
-static FILE * bridge_log_file = NULL;
-
-#ifndef HOST_BUILD
-/* Must be called with bridge_log_mutex held and bridge_log_file non-NULL. */
-static void bridge_log_rotate_if_needed_locked(void) {
-    db_log_rotate_file_if_needed_locked(&bridge_log_file, BRIDGE_LOG_PATH, BRIDGE_LOG_ROTATED_PATH, BRIDGE_LOG_MAX_BYTES);
-}
-#endif
-
-void usb_dac_bridge_set_debug_log_enabled(bool enabled) {
-    if (!enabled) {
-        pthread_mutex_lock(&bridge_log_mutex);
-        if (bridge_log_file) {
-            fflush(bridge_log_file);
-            fclose(bridge_log_file);
-            bridge_log_file = NULL;
-        }
-        pthread_mutex_unlock(&bridge_log_mutex);
-    }
-}
-
-#ifndef HOST_BUILD /* the bridge threads that log are target-only */
-static uint64_t monotonic_ns(void);
-
-/* Lines go through a small queue to a logger thread: the SD writes and the
- * fsync() below can block for hundreds of ms when the card is busy, and the
- * reader and writer threads that log must keep up with the audio (#244:
- * logging from the writer under SD load overflowed the ring). A full queue
- * drops lines and counts them. */
-#define BRIDGE_LOG_QUEUE_LINES 32
-#define BRIDGE_LOG_LINE_BYTES 256
-static pthread_mutex_t bridge_log_queue_mutex = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t bridge_log_queue_cond = PTHREAD_COND_INITIALIZER;
-static bool bridge_log_thread_started; /* under bridge_log_queue_mutex */
-static char bridge_log_queue[BRIDGE_LOG_QUEUE_LINES][BRIDGE_LOG_LINE_BYTES];
-static unsigned int bridge_log_queue_head, bridge_log_queue_count, bridge_log_queue_dropped;
-
-/* Appends one line to the log file. Logger thread only. */
-static void bridge_log_write(const char * line, unsigned int dropped) {
-    pthread_mutex_lock(&bridge_log_mutex);
-    if (!db_log_enabled()) {
-        if (bridge_log_file) {
-            fflush(bridge_log_file);
-            fclose(bridge_log_file);
-            bridge_log_file = NULL;
-        }
-        pthread_mutex_unlock(&bridge_log_mutex);
-        return;
-    }
-    if (!bridge_log_file) {
-        if (mkdir(BRIDGE_LOG_DIR, 0755) != 0 && errno != EEXIST) {
-            pthread_mutex_unlock(&bridge_log_mutex);
-            return;
-        }
-        bridge_log_file = fopen(BRIDGE_LOG_PATH, "a");
-        if (!bridge_log_file) {
-            pthread_mutex_unlock(&bridge_log_mutex);
-            return;
-        }
-    }
-    if (dropped) fprintf(bridge_log_file, "[usb_dac_bridge] %u log lines dropped (queue full)\n", dropped);
-    fputs(line, bridge_log_file);
-    fflush(bridge_log_file);
-    /* fflush() only reaches the page cache. This log exists to survive a hard
-     * power-cycle (the only recovery from a stuck USB mode switch with no
-     * ADB access), so the latest lines are forced out to the card, at most
-     * once a second: up to ~1 s of lines can be lost on a power cut. */
-    static uint64_t last_fsync_ms = 0;
-    uint64_t now_ms = monotonic_ns() / 1000000ULL;
-    if (now_ms - last_fsync_ms >= 1000) {
-        fsync(fileno(bridge_log_file));
-        last_fsync_ms = now_ms;
-    }
-    bridge_log_rotate_if_needed_locked();
-    pthread_mutex_unlock(&bridge_log_mutex);
-}
-
-static void * bridge_log_thread_func(void * arg) {
-    (void) arg;
-    (void) prctl(PR_SET_NAME, "usb_dac_log");
-    char line[BRIDGE_LOG_LINE_BYTES];
-    for (;;) {
-        pthread_mutex_lock(&bridge_log_queue_mutex);
-        while (bridge_log_queue_count == 0) pthread_cond_wait(&bridge_log_queue_cond, &bridge_log_queue_mutex);
-        memcpy(line, bridge_log_queue[bridge_log_queue_head], sizeof(line));
-        bridge_log_queue_head = (bridge_log_queue_head + 1) % BRIDGE_LOG_QUEUE_LINES;
-        bridge_log_queue_count--;
-        unsigned int dropped = bridge_log_queue_dropped;
-        bridge_log_queue_dropped = 0;
-        pthread_mutex_unlock(&bridge_log_queue_mutex);
-        bridge_log_write(line, dropped);
-    }
-    return NULL;
-}
-
-/* Called with bridge_log_queue_mutex held; a failed start is retried by the
- * next line. */
-static void bridge_log_thread_start_locked(void) {
-    pthread_t thread;
-    if (bridge_log_thread_started || pthread_create(&thread, NULL, bridge_log_thread_func, NULL) != 0) return;
-    pthread_detach(thread);
-    bridge_log_thread_started = true;
-}
-
-static void bridge_log(const char * fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-
-    if (!db_log_enabled()) return;
-
-    pthread_mutex_lock(&bridge_log_queue_mutex);
-    bridge_log_thread_start_locked();
-    if (bridge_log_queue_count == BRIDGE_LOG_QUEUE_LINES) {
-        bridge_log_queue_dropped++;
-    } else {
-        unsigned int slot = (bridge_log_queue_head + bridge_log_queue_count) % BRIDGE_LOG_QUEUE_LINES;
-        char * line = bridge_log_queue[slot];
-        int n = snprintf(line, BRIDGE_LOG_LINE_BYTES, "[usb_dac_bridge] t=%llu ",
-                         (unsigned long long) (monotonic_ns() / 1000000ULL));
-        if (n < 0) n = 0;
-        if (n < BRIDGE_LOG_LINE_BYTES) {
-            va_start(ap, fmt);
-            vsnprintf(line + n, BRIDGE_LOG_LINE_BYTES - (size_t) n, fmt, ap);
-            va_end(ap);
-        }
-        size_t len = strlen(line);
-        if (len == BRIDGE_LOG_LINE_BYTES - 1 && line[len - 1] != '\n') line[len - 1] = '\n'; /* truncated */
-        bridge_log_queue_count++;
-        pthread_cond_signal(&bridge_log_queue_cond);
-    }
-    pthread_mutex_unlock(&bridge_log_queue_mutex);
-}
-#define BRIDGE_LOG(...) bridge_log(__VA_ARGS__)
-#endif
-#if defined(HOST_BUILD) && defined(USB_DAC_BRIDGE_TEST)
-#define BRIDGE_LOG(...) ((void) 0)
 #endif
 
 #define UAC_SA_DEVICE_PATH "/dev/uac_sa"
@@ -207,14 +49,6 @@ static void bridge_log(const char * fmt, ...) {
 #define RECOVERY_TIMEOUT_NS (5ULL * 1000000000ULL)
 /* Host format changes (a new rate) are picked up by re-reading the ioctl. */
 #define FORMAT_REQUERY_NS (100ULL * 1000000ULL)
-
-#ifdef USB_DAC_BRIDGE_HAS_WORKERS
-static uint64_t monotonic_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t) ts.tv_sec * 1000000000ULL + (uint64_t) ts.tv_nsec;
-}
-#endif
 
 static pthread_mutex_t bridge_mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool bridge_running = false;
@@ -627,16 +461,97 @@ static size_t reader_read_bytes(void) {
     return frame_bytes ? bridge_read_bytes(rate, frame_bytes) : BRIDGE_READ_BYTES;
 }
 
-static void * bridge_reader_thread_func(void * arg) {
-    (void) prctl(PR_SET_NAME, "usb_dac_rd");
-    (void) arg;
+/* What the reader thread keeps between reads. */
+typedef struct {
+    int uac_fd;
+    uint8_t * buf;
+    size_t carry; /* bytes of a partial frame, at the start of buf */
+    uint64_t total_bytes_read;
+    uint64_t last_data_ns;
+    uint64_t last_reopen_ns;
+    int eperm_retries;
+    int exit_errno;
+    const char * exit_reason;
+} bridge_reader_t;
 
+#define EPERM_RETRY_LIMIT 1500 /* ~5min at POLL_INTERVAL_MS between retries */
+
+static int wait_for_uac_device(void) {
     int uac_fd = -1;
     for (int waited_ms = 0; waited_ms < OPEN_RETRY_TIMEOUT_MS && !stop_requested; waited_ms += POLL_INTERVAL_MS) {
         uac_fd = open_uac_device();
         if (uac_fd >= 0) break;
         usleep(POLL_INTERVAL_MS * 1000);
     }
+    return uac_fd;
+}
+
+/* Hands the whole frames just read to the ring and keeps the rest. */
+static void reader_store(bridge_reader_t * r, size_t n) {
+    if (r->eperm_retries > 0) {
+        BRIDGE_LOG("usb_dac_bridge: read() succeeded after %d EPERM retries\n", r->eperm_retries);
+        r->eperm_retries = 0;
+    }
+    r->last_data_ns = monotonic_ns();
+    r->total_bytes_read += n;
+    set_streaming(true);
+    pthread_mutex_lock(&bridge_mutex);
+    size_t frame_bytes = (size_t) BRIDGE_CHANNELS * (g_host_bits / 8);
+    pthread_mutex_unlock(&bridge_mutex);
+    size_t total = r->carry + n;
+    size_t whole = total - total % frame_bytes;
+    /* Drops oldest if full; never blocks the reader. */
+    ring_buffer_write_drop_oldest(&g_rb, r->buf, whole);
+    r->carry = total - whole;
+    memmove(r->buf, r->buf + whole, r->carry);
+}
+
+/* The read was refused. False once there is no point in waiting any longer. */
+static bool reader_host_may_start(bridge_reader_t * r) {
+    /* The host has not armed the streaming interface yet. */
+    set_streaming(false);
+    if (++r->eperm_retries == 1)
+        BRIDGE_LOG("usb_dac_bridge: read() EPERM, waiting for host to arm streaming interface...\n");
+    else if (r->eperm_retries % 25 == 0) /* ~5s periodic update */
+        BRIDGE_LOG("usb_dac_bridge: still waiting on host stream (EPERM retries=%d)\n", r->eperm_retries);
+    /* Waiting for a host that has not started yet may take minutes;
+     * a stream that already ran and then stopped gets the usual
+     * silence deadline, after which the GUI restarts the bridge. */
+    bool stream_ran = r->total_bytes_read > 0;
+    if (r->eperm_retries >= EPERM_RETRY_LIMIT ||
+        (stream_ran && monotonic_ns() - r->last_data_ns >= RECOVERY_TIMEOUT_NS)) {
+        r->exit_reason = stream_ran ? "host stream stopped (EPERM) for ~5s" : "EPERM retry limit reached";
+        r->exit_errno = EPERM;
+        return false;
+    }
+    return true;
+}
+
+static bool reader_reopen(bridge_reader_t * r) {
+    close(r->uac_fd);
+    r->uac_fd = reopen_uac_device();
+    r->last_reopen_ns = monotonic_ns();
+    /* After a full second of empty reads the driver queue is empty,
+     * and USB audio packets carry whole frames, so a carried partial
+     * frame has no remainder left to arrive: it is dropped and the
+     * next byte read starts a frame. This driver has only been
+     * seen returning whole frames, so a carry here would itself be
+     * news worth logging. */
+    if (r->carry != 0) BRIDGE_LOG("usb_dac_bridge: dropping %zu carried bytes at reopen\n", r->carry);
+    r->carry = 0;
+    if (r->uac_fd < 0) {
+        r->exit_reason = "reopen failed";
+        r->exit_errno = errno;
+        return false;
+    }
+    return true;
+}
+
+static void * bridge_reader_thread_func(void * arg) {
+    (void) prctl(PR_SET_NAME, "usb_dac_rd");
+    (void) arg;
+
+    int uac_fd = wait_for_uac_device();
     if (uac_fd < 0) {
         if (!stop_requested) BRIDGE_LOG("usb_dac_bridge: %s never appeared, giving up\n", UAC_SA_DEVICE_PATH);
         reader_finish(-1, NULL);
@@ -651,120 +566,68 @@ static void * bridge_reader_thread_func(void * arg) {
     const size_t max_frame_bytes = (size_t) BRIDGE_CHANNELS * sizeof(int32_t);
     size_t buf_bytes = BRIDGE_READ_BYTES;
     uint8_t * buf = malloc(buf_bytes + max_frame_bytes);
-    size_t carry = 0;
     if (!buf) {
         BRIDGE_LOG("usb_dac_bridge: failed to allocate read buffer\n");
         reader_finish(uac_fd, NULL);
         return NULL;
     }
 
-    uint64_t total_bytes_read = 0;
     uint64_t now_ns = monotonic_ns();
-    uint64_t last_data_ns = now_ns;
     uint64_t last_query_ns = now_ns;
-    uint64_t last_reopen_ns = now_ns;
-    int eperm_retries = 0;
-    #define EPERM_RETRY_LIMIT 1500 /* ~5min at POLL_INTERVAL_MS between retries */
-    int exit_errno = 0;
-    const char * exit_reason = NULL;
+    bridge_reader_t r = { .uac_fd = uac_fd, .buf = buf, .last_data_ns = now_ns, .last_reopen_ns = now_ns };
 
     while (!stop_requested) {
         now_ns = monotonic_ns();
         if (now_ns - last_query_ns >= FORMAT_REQUERY_NS) {
-            if (query_host_format(uac_fd)) carry = 0;
+            if (query_host_format(r.uac_fd)) r.carry = 0;
             last_query_ns = now_ns;
         }
         size_t read_bytes = reader_read_bytes();
 
-        struct pollfd pfd = { .fd = uac_fd, .events = POLLIN };
+        struct pollfd pfd = { .fd = r.uac_fd, .events = POLLIN };
         int pr = poll(&pfd, 1, POLL_INTERVAL_MS);
         if (pr < 0 && errno == EINTR) continue;
 
         ssize_t n = 0;
         int read_errno = 0;
         if (pr > 0 && (pfd.revents & POLLIN)) {
-            n = read(uac_fd, buf + carry, read_bytes);
+            n = read(r.uac_fd, r.buf + r.carry, read_bytes);
             read_errno = errno;
         }
 
         if (n > 0) {
-            if (eperm_retries > 0) {
-                BRIDGE_LOG("usb_dac_bridge: read() succeeded after %d EPERM retries\n", eperm_retries);
-                eperm_retries = 0;
-            }
-            last_data_ns = monotonic_ns();
-            total_bytes_read += (uint64_t) n;
-            set_streaming(true);
-            pthread_mutex_lock(&bridge_mutex);
-            size_t frame_bytes = (size_t) BRIDGE_CHANNELS * (g_host_bits / 8);
-            pthread_mutex_unlock(&bridge_mutex);
-            size_t total = carry + (size_t) n;
-            size_t whole = total - total % frame_bytes;
-            /* Drops oldest if full; never blocks the reader. */
-            ring_buffer_write_drop_oldest(&g_rb, buf, whole);
-            carry = total - whole;
-            memmove(buf, buf + whole, carry);
+            reader_store(&r, (size_t) n);
             continue;
         }
 
         if (n < 0 && read_errno == EPERM) {
-            /* The host has not armed the streaming interface yet. */
-            set_streaming(false);
-            if (++eperm_retries == 1)
-                BRIDGE_LOG("usb_dac_bridge: read() EPERM, waiting for host to arm streaming interface...\n");
-            else if (eperm_retries % 25 == 0) /* ~5s periodic update */
-                BRIDGE_LOG("usb_dac_bridge: still waiting on host stream (EPERM retries=%d)\n", eperm_retries);
-            /* Waiting for a host that has not started yet may take minutes;
-             * a stream that already ran and then stopped gets the usual
-             * silence deadline, after which the GUI restarts the bridge. */
-            bool stream_ran = total_bytes_read > 0;
-            if (eperm_retries >= EPERM_RETRY_LIMIT ||
-                (stream_ran && monotonic_ns() - last_data_ns >= RECOVERY_TIMEOUT_NS)) {
-                exit_reason = stream_ran ? "host stream stopped (EPERM) for ~5s" : "EPERM retry limit reached";
-                exit_errno = EPERM;
-                break;
-            }
+            if (!reader_host_may_start(&r)) break;
             usleep(POLL_INTERVAL_MS * 1000);
             continue;
         }
         if (n < 0 && read_errno != EINTR && read_errno != EAGAIN) {
-            exit_reason = "read() failed";
-            exit_errno = read_errno;
+            r.exit_reason = "read() failed";
+            r.exit_errno = read_errno;
             break; /* gadget likely torn down underneath us */
         }
         if (pr < 0 || (pr > 0 && (pfd.revents & (POLLERR | POLLNVAL)))) {
-            exit_reason = "poll() reported an error";
-            exit_errno = pr < 0 ? errno : EIO;
+            r.exit_reason = "poll() reported an error";
+            r.exit_errno = pr < 0 ? errno : EIO;
             break;
         }
 
         /* Nothing queued (read() returned 0, EAGAIN, or poll() timed out). */
         now_ns = monotonic_ns();
-        uint64_t silent_ns = now_ns - last_data_ns;
+        uint64_t silent_ns = now_ns - r.last_data_ns;
         if (silent_ns >= STREAM_IDLE_NS) set_streaming(false);
         /* Only a stream that ran gets the restart; an idle host keeps the
          * reader waiting here instead of a restart every few seconds. */
-        if (total_bytes_read > 0 && silent_ns >= RECOVERY_TIMEOUT_NS) {
-            exit_reason = "no data for ~5s";
+        if (r.total_bytes_read > 0 && silent_ns >= RECOVERY_TIMEOUT_NS) {
+            r.exit_reason = "no data for ~5s";
             break;
         }
-        if (silent_ns >= REOPEN_AFTER_SILENCE_NS && now_ns - last_reopen_ns >= REOPEN_AFTER_SILENCE_NS) {
-            close(uac_fd);
-            uac_fd = reopen_uac_device();
-            last_reopen_ns = monotonic_ns();
-            /* After a full second of empty reads the driver queue is empty,
-             * and USB audio packets carry whole frames, so a carried partial
-             * frame has no remainder left to arrive: it is dropped and the
-             * next byte read starts a frame. This driver has only been
-             * seen returning whole frames, so a carry here would itself be
-             * news worth logging. */
-            if (carry != 0) BRIDGE_LOG("usb_dac_bridge: dropping %zu carried bytes at reopen\n", carry);
-            carry = 0;
-            if (uac_fd < 0) {
-                exit_reason = "reopen failed";
-                exit_errno = errno;
-                break;
-            }
+        if (silent_ns >= REOPEN_AFTER_SILENCE_NS && now_ns - r.last_reopen_ns >= REOPEN_AFTER_SILENCE_NS) {
+            if (!reader_reopen(&r)) break;
             continue;
         }
         if (pr > 0) usleep(EMPTY_READ_SLEEP_US); /* poll() said readable but nothing came */
@@ -772,12 +635,12 @@ static void * bridge_reader_thread_func(void * arg) {
 
     if (!stop_requested) {
         BRIDGE_LOG("usb_dac_bridge: reader exiting (%s, errno=%d %s) after %llu bytes total\n",
-                   exit_reason ? exit_reason : "unknown", exit_errno, strerror(exit_errno),
-                   (unsigned long long) total_bytes_read);
+                   r.exit_reason ? r.exit_reason : "unknown", r.exit_errno, strerror(r.exit_errno),
+                   (unsigned long long) r.total_bytes_read);
     } else {
-        BRIDGE_LOG("usb_dac_bridge: reader stopped, %llu bytes read total\n", (unsigned long long) total_bytes_read);
+        BRIDGE_LOG("usb_dac_bridge: reader stopped, %llu bytes read total\n", (unsigned long long) r.total_bytes_read);
     }
-    reader_finish(uac_fd, buf);
+    reader_finish(r.uac_fd, r.buf);
     return NULL;
 }
 

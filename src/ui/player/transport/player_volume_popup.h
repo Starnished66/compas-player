@@ -6,9 +6,7 @@
 #include <stdint.h>
 
 extern lv_obj_t * volume_popup;
-extern lv_obj_t * volume_popup_backdrop;
 
-void poll_volume_popup_timeout(void);
 void configure_native_slider_rail(lv_obj_t * slider);
 bool gui_player_volume_control_hit_test(lv_point_t point);
 /* UI-thread lifecycle. Layout-only rebuilds retain the popup; full teardown

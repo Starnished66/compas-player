@@ -12,8 +12,6 @@
 /* bt_pairing_agent.c */
 /* Wakes the dispatch thread: call after changing anything it acts on. */
 void bt_agent_wake(void);
-void bt_agent_send_empty_reply(DBusConnection * c, DBusMessage * msg);
-void bt_agent_send_error_reply(DBusConnection * c, DBusMessage * msg, const char * error_name, const char * error_msg);
 void bt_agent_send_basic_reply(DBusConnection * c, DBusMessage * msg, int type, const void * value);
 bool bt_agent_device_is_paired(DBusConnection * c, const char * device);
 void bt_agent_device_display_name(DBusConnection * c, const char * device, char * out, size_t size);

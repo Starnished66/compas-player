@@ -166,11 +166,6 @@ uint32_t read_be32(const uint8_t * b, bool synchsafe) {
 }
 
 /* DSDIFF chunk sizes are big-endian, unlike DSF/ASF. */
-uint64_t read_u64be(const uint8_t * b) {
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v = (v << 8) | b[i];
-    return v;
-}
 
 static bool parse_sequence_number(const char * text, size_t len, int * out_value) {
     size_t i = 0;
@@ -446,7 +441,6 @@ static void parse_flac_picture_block(const uint8_t * data, size_t size, track_me
 
     store_picture_preferring_front(out, data + pos, pic_data_len, front);
 }
-
 
 /* METADATA_BLOCK_PICTURE=<base64> comment (Opus/Ogg Vorbis): decoded here
  * rather than in apply_vorbis_comment_field(), which stays a pure text-field

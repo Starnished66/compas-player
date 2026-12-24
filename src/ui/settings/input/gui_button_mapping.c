@@ -401,5 +401,5 @@ void gui_button_mapping_teardown_screens(void) {
     seek_step_list = NULL;
     seek_step_row = NULL;
     seek_step_summary = NULL;
-    if (button_mapping_screen) { lv_obj_delete(button_mapping_screen); button_mapping_screen = NULL; }
+    ui_delete(&button_mapping_screen);
 }

@@ -47,6 +47,8 @@ void thumbnail_poll_resume(void) {
     if (album_thumbnail_poll_timer) lv_timer_resume(album_thumbnail_poll_timer);
 }
 
+static void album_thumbnail_poll_cb(lv_timer_t * timer);
+
 /* The poll timer starts paused: the first queued or staged work resumes it. */
 void album_thumbnail_lazy_init(void) {
     if (album_thumbnail_poll_timer) return;
@@ -128,6 +130,69 @@ static bool thumbnail_request_song(const album_thumbnail_request_t * req, song_r
     return true;
 }
 
+static uint16_t * decode_album_request(const album_thumbnail_request_t * req) {
+    song_row_t song;
+    if (!thumbnail_request_song(req, &song)) return NULL;
+    uint16_t * pixels = NULL;
+    /* The generated thumbnail is on the card and nothing failed before: load it without
+     * first working out the source's mtime (a search for cover files and two stats,
+     * which only matter when something fails). */
+    if (!album_thumbnail_load_sized_quick(&song, ARTWORK_PRIO_THUMBNAIL, album_thumbnail_cancel_cb,
+                                          (void *) (intptr_t) req->cache_epoch, &pixels)) {
+        albumart_info_t info;
+        albumart_info_from_song_row(&song, &info);
+        album_thumbnail_result.source_mtime = album_source_mtime(&song, &info);
+        album_thumbnail_result.have_source_mtime = true;
+        album_thumbnail_load_or_decode_with_mtime(&song, ARTWORK_PRIO_THUMBNAIL,
+                album_thumbnail_cancel_cb, (void *) (intptr_t) req->cache_epoch,
+                album_thumbnail_result.source_mtime, false, NULL, false, &pixels);
+    }
+    if (pixels) {
+        album_thumbnail_result.have_source_mtime = false;
+        artwork_failure_cache_note_success(req->song_id);
+    }
+    return pixels;
+}
+
+/* Decodes what was asked for, and notes in the result what the pixels are of. */
+static uint16_t * decode_thumbnail_request(const album_thumbnail_request_t * req) {
+    album_thumbnail_result.have_source_mtime = false;
+    album_thumbnail_result.artist_has_alias = false;
+    album_thumbnail_result.artist_negative_confirmed = false;
+    album_thumbnail_result.artist_key = 0;
+    album_thumbnail_result.alias_album_key = 0;
+    album_thumbnail_result.alias_song_id = 0;
+    album_thumbnail_result.key = req->key;
+    album_thumbnail_result.key_kind = req->key_kind;
+    uint16_t * pixels = NULL;
+    if (req->key_kind == THUMBNAIL_KEY_ALBUM) {
+        pixels = decode_album_request(req);
+    } else if (req->key_kind == THUMBNAIL_KEY_ARTIST_PHOTO) {
+        artist_thumbnail_resolution_t resolution;
+        (void) artist_thumbnail_load_photo(req->song_id, req->artist_group_kind, req->artist_name,
+                    ARTWORK_PRIO_THUMBNAIL, req->key, album_thumbnail_cancel_cb,
+                    (void *) (intptr_t) req->cache_epoch, &resolution);
+        pixels = resolution.pixels;
+        /* PHOTO uses this bit for confirmed absence, without an album failure record. */
+        album_thumbnail_result.have_source_mtime = resolution.negative_confirmed;
+    } else {
+        artist_thumbnail_resolution_t resolution;
+        (void) artist_thumbnail_load_or_decode(req->song_id, req->artist_group_kind, req->artist_name,
+                    ARTWORK_PRIO_THUMBNAIL, true, req->key, album_thumbnail_cancel_cb,
+                    (void *) (intptr_t) req->cache_epoch, &resolution);
+        pixels = resolution.pixels;
+        album_thumbnail_result.key = resolution.pixel_key;
+        album_thumbnail_result.key_kind = resolution.pixel_key_kind;
+        album_thumbnail_result.artist_has_alias = resolution.has_alias;
+        album_thumbnail_result.artist_negative_confirmed = resolution.negative_confirmed;
+        album_thumbnail_result.artist_key = req->key;
+        album_thumbnail_result.artist_group_kind = req->artist_group_kind;
+        album_thumbnail_result.alias_album_key = resolution.alias_album_key;
+        album_thumbnail_result.alias_song_id = resolution.alias_song_id;
+    }
+    return pixels;
+}
+
 static void * album_thumbnail_thread_func(void * arg) {
     worker_lower_priority(WORKER_NICE_BACKGROUND);
     install_thread_crash_altstack(); /* see its own comment (main.c) */
@@ -148,62 +213,8 @@ static void * album_thumbnail_thread_func(void * arg) {
         DB_LOG("ART_ARTIST", "decode_begin song=%lld row=%d cache_epoch=%d key=%016llx rss_kb=%ld",
                (long long) req->song_id, req->logical_index, req->cache_epoch,
                (unsigned long long) req->key, db_log_rss_kb());
-    uint16_t * pixels = NULL;
-    album_thumbnail_result.have_source_mtime = false;
-    album_thumbnail_result.artist_has_alias = false;
-    album_thumbnail_result.artist_negative_confirmed = false;
-    album_thumbnail_result.artist_key = 0;
-    album_thumbnail_result.alias_album_key = 0;
-    album_thumbnail_result.alias_song_id = 0;
-    uint64_t pixel_key = req->key;
-    thumbnail_key_kind_t pixel_key_kind = req->key_kind;
-    if (req->key_kind == THUMBNAIL_KEY_ALBUM) {
-        song_row_t song;
-        if (thumbnail_request_song(req, &song)) {
-            /* The generated thumbnail is on the card and nothing failed before: load it without
-             * first working out the source's mtime (a search for cover files and two stats,
-             * which only matter when something fails). */
-            if (!album_thumbnail_load_sized_quick(&song, ARTWORK_PRIO_THUMBNAIL, album_thumbnail_cancel_cb,
-                                                  (void *) (intptr_t) req->cache_epoch, &pixels)) {
-                albumart_info_t info;
-                albumart_info_from_song_row(&song, &info);
-                album_thumbnail_result.source_mtime = album_source_mtime(&song, &info);
-                album_thumbnail_result.have_source_mtime = true;
-                album_thumbnail_load_or_decode_with_mtime(&song, ARTWORK_PRIO_THUMBNAIL,
-                        album_thumbnail_cancel_cb, (void *) (intptr_t) req->cache_epoch,
-                        album_thumbnail_result.source_mtime, false, NULL, false, &pixels);
-            }
-            if (pixels) {
-                album_thumbnail_result.have_source_mtime = false;
-                artwork_failure_cache_note_success(req->song_id);
-            }
-        }
-    } else if (req->key_kind == THUMBNAIL_KEY_ARTIST_PHOTO) {
-        artist_thumbnail_resolution_t resolution;
-        (void) artist_thumbnail_load_photo(req->song_id, req->artist_group_kind, req->artist_name,
-                    ARTWORK_PRIO_THUMBNAIL, req->key, album_thumbnail_cancel_cb,
-                    (void *) (intptr_t) req->cache_epoch, &resolution);
-        pixels = resolution.pixels;
-        /* PHOTO uses this bit for confirmed absence, without an album failure record. */
-        album_thumbnail_result.have_source_mtime = resolution.negative_confirmed;
-    } else {
-        artist_thumbnail_resolution_t resolution;
-        (void) artist_thumbnail_load_or_decode(req->song_id, req->artist_group_kind, req->artist_name,
-                    ARTWORK_PRIO_THUMBNAIL, true, req->key, album_thumbnail_cancel_cb,
-                    (void *) (intptr_t) req->cache_epoch, &resolution);
-        pixels = resolution.pixels;
-        pixel_key = resolution.pixel_key;
-        pixel_key_kind = resolution.pixel_key_kind;
-        album_thumbnail_result.artist_has_alias = resolution.has_alias;
-        album_thumbnail_result.artist_negative_confirmed = resolution.negative_confirmed;
-        album_thumbnail_result.artist_key = req->key;
-        album_thumbnail_result.artist_group_kind = req->artist_group_kind;
-        album_thumbnail_result.alias_album_key = resolution.alias_album_key;
-        album_thumbnail_result.alias_song_id = resolution.alias_song_id;
-    }
+    uint16_t * pixels = decode_thumbnail_request(req);
     album_thumbnail_result.song_id = req->song_id;
-    album_thumbnail_result.key = pixel_key;
-    album_thumbnail_result.key_kind = pixel_key_kind;
     album_thumbnail_result.kind = req->key_kind == THUMBNAIL_KEY_ARTIST ? ALBUM_BOOT_RESULT_ARTIST : ALBUM_BOOT_RESULT_ALBUM;
     album_thumbnail_result.cache_epoch = req->cache_epoch;
     int result_logical_index = req->logical_index;
@@ -334,7 +345,56 @@ void queue_thumbnail(lv_obj_t * list, int logical_index, thumbnail_key_kind_t ke
     start_next_album_thumbnail();
 }
 
-void album_thumbnail_poll_cb(lv_timer_t * timer) {
+/* Stores the landed result. False if there was nothing to store. */
+static bool commit_thumbnail_result(bool * alias_dropped) {
+    bool committed = false;
+    if (album_thumbnail_result.kind == ALBUM_BOOT_RESULT_ARTIST) {
+        if ((album_thumbnail_result.artist_has_alias || album_thumbnail_result.artist_negative_confirmed) &&
+            artist_thumbnail_alias_cache_commit(album_thumbnail_result.artist_key,
+                album_thumbnail_result.artist_group_kind,
+                album_thumbnail_result.artist_has_alias, album_thumbnail_result.alias_album_key,
+                album_thumbnail_result.alias_song_id)) {
+            artist_thumbnail_alias_settled(album_thumbnail_result.artist_key,
+                album_thumbnail_result.artist_group_kind, album_thumbnail_result.artist_has_alias);
+            committed = true;
+        } else if (album_thumbnail_result.artist_has_alias || album_thumbnail_result.artist_negative_confirmed) {
+            /* Nothing stored and the request is already dequeued: repainting the artist row
+             * would only queue and decode it again, so leave it for the next refresh. */
+            *alias_dropped = true;
+        }
+        if (album_thumbnail_result.pixels) {
+            if (album_thumbnail_result.key_kind == THUMBNAIL_KEY_ARTIST)
+                artist_thumbnail_alias_cache_remove(album_thumbnail_result.artist_key,
+                                                    album_thumbnail_result.artist_group_kind);
+            album_thumbnail_cache_commit(album_thumbnail_result.key_kind, album_thumbnail_result.key,
+                album_thumbnail_result.song_id, album_thumbnail_result.pixels, false, 0);
+            album_thumbnail_result.pixels = NULL;
+            committed = true;
+        }
+    } else {
+        album_thumbnail_cache_commit(album_thumbnail_result.key_kind, album_thumbnail_result.key,
+            album_thumbnail_result.song_id, album_thumbnail_result.pixels,
+            album_thumbnail_result.have_source_mtime, album_thumbnail_result.source_mtime);
+        album_thumbnail_result.pixels = NULL;
+        committed = true;
+    }
+    return committed;
+}
+
+static bool result_is_on_screen(bool result_had_art, bool alias_dropped) {
+    bool same_view = album_thumbnail_active_view_generation == atomic_load(&album_thumbnail_view_generation);
+    return ((!alias_dropped && same_view && album_thumbnail_active_list &&
+          album_thumbnail_list_is_visible(album_thumbnail_active_list)) ||
+         (!alias_dropped && album_thumbnail_result.kind == ALBUM_BOOT_RESULT_ARTIST &&
+          thumbnail_active_list_shows(THUMBNAIL_KEY_ARTIST, album_thumbnail_result.artist_key)) ||
+         /* An artist result may carry an album's pixels too (key_kind ALBUM). */
+         (result_had_art &&
+          thumbnail_active_list_shows(album_thumbnail_result.key_kind, album_thumbnail_result.key)) ||
+         (album_thumbnail_result.kind == ALBUM_BOOT_RESULT_ALBUM &&
+          thumbnail_active_list_shows(THUMBNAIL_KEY_ALBUM, album_thumbnail_result.key)));
+}
+
+static void album_thumbnail_poll_cb(lv_timer_t * timer) {
     /* Same reasoning as compact_list_poll_fetch_cb()'s own comment
      * (compact_list.c): this timer's row-image/cache-eviction work
      * landing in the same tick as a live gesture's frame-present call is
@@ -363,49 +423,8 @@ void album_thumbnail_poll_cb(lv_timer_t * timer) {
     bool result_committed = false;
     bool result_had_art = album_thumbnail_result.pixels != NULL;
     bool alias_dropped = false; /* the artist row's alias could not be stored */
-    if (cache_epoch_matches) {
-        if (album_thumbnail_result.kind == ALBUM_BOOT_RESULT_ARTIST) {
-            if ((album_thumbnail_result.artist_has_alias || album_thumbnail_result.artist_negative_confirmed) &&
-                artist_thumbnail_alias_cache_commit(album_thumbnail_result.artist_key,
-                    album_thumbnail_result.artist_group_kind,
-                    album_thumbnail_result.artist_has_alias, album_thumbnail_result.alias_album_key,
-                    album_thumbnail_result.alias_song_id)) {
-                artist_thumbnail_alias_settled(album_thumbnail_result.artist_key,
-                    album_thumbnail_result.artist_group_kind, album_thumbnail_result.artist_has_alias);
-                result_committed = true;
-            } else if (album_thumbnail_result.artist_has_alias || album_thumbnail_result.artist_negative_confirmed) {
-                /* Nothing stored and the request is already dequeued: repainting the artist row
-                 * would only queue and decode it again, so leave it for the next refresh. */
-                alias_dropped = true;
-            }
-            if (album_thumbnail_result.pixels) {
-                if (album_thumbnail_result.key_kind == THUMBNAIL_KEY_ARTIST)
-                    artist_thumbnail_alias_cache_remove(album_thumbnail_result.artist_key,
-                                                        album_thumbnail_result.artist_group_kind);
-                album_thumbnail_cache_commit(album_thumbnail_result.key_kind, album_thumbnail_result.key,
-                    album_thumbnail_result.song_id, album_thumbnail_result.pixels, false, 0);
-                album_thumbnail_result.pixels = NULL;
-                result_committed = true;
-            }
-        } else {
-            album_thumbnail_cache_commit(album_thumbnail_result.key_kind, album_thumbnail_result.key,
-                album_thumbnail_result.song_id, album_thumbnail_result.pixels,
-                album_thumbnail_result.have_source_mtime, album_thumbnail_result.source_mtime);
-            album_thumbnail_result.pixels = NULL;
-            result_committed = true;
-        }
-    }
-    bool same_view = album_thumbnail_active_view_generation == atomic_load(&album_thumbnail_view_generation);
-    bool repaint_result = cache_epoch_matches &&
-        ((!alias_dropped && same_view && album_thumbnail_active_list &&
-          album_thumbnail_list_is_visible(album_thumbnail_active_list)) ||
-         (!alias_dropped && album_thumbnail_result.kind == ALBUM_BOOT_RESULT_ARTIST &&
-          thumbnail_active_list_shows(THUMBNAIL_KEY_ARTIST, album_thumbnail_result.artist_key)) ||
-         /* An artist result may carry an album's pixels too (key_kind ALBUM). */
-         (result_had_art &&
-          thumbnail_active_list_shows(album_thumbnail_result.key_kind, album_thumbnail_result.key)) ||
-         (album_thumbnail_result.kind == ALBUM_BOOT_RESULT_ALBUM &&
-          thumbnail_active_list_shows(THUMBNAIL_KEY_ALBUM, album_thumbnail_result.key)));
+    if (cache_epoch_matches) result_committed = commit_thumbnail_result(&alias_dropped);
+    bool repaint_result = cache_epoch_matches && result_is_on_screen(result_had_art, alias_dropped);
     album_lazy_completed++;
     if (result_had_art) album_lazy_with_art++;
     if (!cache_epoch_matches) album_lazy_stale++;

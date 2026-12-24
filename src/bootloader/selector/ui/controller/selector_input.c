@@ -651,6 +651,85 @@ static void refresh_touch_after_drop(selector_input_device_t * device) {
     device->ignore_touch_until_up = device->btn_touch || active_contacts(device) > 0;
 }
 
+static void reconcile_held_keys(selector_input_device_t * device) {
+    /* Reconcile held keys with kernel state. Anything still down is
+     * suppressed until its real release; a lost release can never
+     * become an activation. */
+    unsigned long keys[(KEY_MAX + sizeof(unsigned long) * 8) /
+                       (sizeof(unsigned long) * 8)];
+    static const unsigned int codes[KEY_KIND_COUNT] = {
+        KEY_POWER, KEY_VOLUMEUP, KEY_VOLUMEDOWN, KEY_PLAYPAUSE
+    };
+    if (read_touch_bitmap(device->fd, keys, sizeof(keys))) {
+        for (int k = 0; k < KEY_KIND_COUNT; k++) {
+            bool down = key_bit(keys, codes[k]);
+            if (k == KEY_KIND_PLAY)
+                down = down || key_bit(keys, KEY_PLAY) || key_bit(keys, KEY_PLAYCD) || key_bit(keys, KEY_PAUSECD);
+            device->key_down[k] = false;
+            device->key_ignore_until_release[k] = down;
+        }
+    } else {
+        for (int k = 0; k < KEY_KIND_COUNT; k++) {
+            device->key_down[k] = false;
+            device->key_ignore_until_release[k] = true;
+        }
+    }
+}
+
+static void process_touch_axis(selector_input_device_t * device, uint16_t code, int32_t value) {
+    bool slot_known = device->current_slot >= device->slot_min &&
+                      device->current_slot - device->slot_min < SELECTOR_INPUT_MAX_SLOTS;
+    size_t slot = slot_known ? (size_t) (device->current_slot - device->slot_min) : 0;
+    switch (code) {
+        case ABS_MT_SLOT:
+            if (device->slot_capable || device->synthetic) {
+                device->slot_capable = true;
+                device->mt_available = true;
+                device->current_slot = value;
+            }
+            break;
+        case ABS_MT_TRACKING_ID:
+            if (value >= 0) device->type_a_contact_payload = true;
+            if (slot_known) {
+                device->slot_tracking_id[slot] = value;
+                device->slot_active[slot] = value >= 0;
+                if (value < 0) { device->slot_have_x[slot] = false; device->slot_have_y[slot] = false; }
+            }
+            device->touch_changed = true;
+            break;
+        case ABS_MT_POSITION_X:
+            device->type_a_contact_payload = true;
+            if (!device->mt_available) {
+                device->raw_x = value;
+            } else if (slot_known) {
+                device->slot_x[slot] = value;
+                device->slot_have_x[slot] = true;
+            }
+            device->touch_changed = true;
+            break;
+        case ABS_MT_POSITION_Y:
+            device->type_a_contact_payload = true;
+            if (!device->mt_available) {
+                device->raw_y = value;
+            } else if (slot_known) {
+                device->slot_y[slot] = value;
+                device->slot_have_y[slot] = true;
+            }
+            device->touch_changed = true;
+            break;
+        case ABS_X:
+            device->raw_x = value;
+            device->touch_changed = true;
+            break;
+        case ABS_Y:
+            device->raw_y = value;
+            device->touch_changed = true;
+            break;
+        default:
+            break;
+    }
+}
+
 static void process_record(selector_input_t * input, selector_input_device_t * device,
                            uint16_t type, uint16_t code, int32_t value, uint64_t when_ms) {
     if (type == EV_SYN && code == SYN_DROPPED) {
@@ -661,28 +740,7 @@ static void process_record(selector_input_t * input, selector_input_device_t * d
     if (device->drop_until_report) {
         if (type == EV_SYN && code == SYN_REPORT) {
             device->drop_until_report = false;
-            /* Reconcile held keys with kernel state. Anything still down is
-             * suppressed until its real release; a lost release can never
-             * become an activation. */
-            unsigned long keys[(KEY_MAX + sizeof(unsigned long) * 8) /
-                               (sizeof(unsigned long) * 8)];
-            static const unsigned int codes[KEY_KIND_COUNT] = {
-                KEY_POWER, KEY_VOLUMEUP, KEY_VOLUMEDOWN, KEY_PLAYPAUSE
-            };
-            if (read_touch_bitmap(device->fd, keys, sizeof(keys))) {
-                for (int k = 0; k < KEY_KIND_COUNT; k++) {
-                    bool down = key_bit(keys, codes[k]);
-                    if (k == KEY_KIND_PLAY)
-                        down = down || key_bit(keys, KEY_PLAY) || key_bit(keys, KEY_PLAYCD) || key_bit(keys, KEY_PAUSECD);
-                    device->key_down[k] = false;
-                    device->key_ignore_until_release[k] = down;
-                }
-            } else {
-                for (int k = 0; k < KEY_KIND_COUNT; k++) {
-                    device->key_down[k] = false;
-                    device->key_ignore_until_release[k] = true;
-                }
-            }
+            reconcile_held_keys(device);
             refresh_touch_after_drop(device);
         }
         return;
@@ -713,60 +771,7 @@ static void process_record(selector_input_t * input, selector_input_device_t * d
         device->btn_touch = value != 0;
         device->touch_changed = true;
     } else if (type == EV_ABS) {
-        switch (code) {
-            case ABS_MT_SLOT:
-                if (device->slot_capable || device->synthetic) {
-                    device->slot_capable = true;
-                    device->mt_available = true;
-                    device->current_slot = value;
-                }
-                break;
-            case ABS_MT_TRACKING_ID:
-                if (value >= 0) device->type_a_contact_payload = true;
-                if (device->current_slot >= device->slot_min &&
-                    device->current_slot - device->slot_min < SELECTOR_INPUT_MAX_SLOTS) {
-                    size_t slot = (size_t) (device->current_slot - device->slot_min);
-                    device->slot_tracking_id[slot] = value;
-                    device->slot_active[slot] = value >= 0;
-                    if (value < 0) { device->slot_have_x[slot] = false; device->slot_have_y[slot] = false; }
-                }
-                device->touch_changed = true;
-                break;
-            case ABS_MT_POSITION_X:
-                device->type_a_contact_payload = true;
-                if (!device->mt_available) {
-                    device->raw_x = value;
-                } else if (device->current_slot >= device->slot_min &&
-                    device->current_slot - device->slot_min < SELECTOR_INPUT_MAX_SLOTS) {
-                    size_t slot = (size_t) (device->current_slot - device->slot_min);
-                    device->slot_x[slot] = value;
-                    device->slot_have_x[slot] = true;
-                }
-                device->touch_changed = true;
-                break;
-            case ABS_MT_POSITION_Y:
-                device->type_a_contact_payload = true;
-                if (!device->mt_available) {
-                    device->raw_y = value;
-                } else if (device->current_slot >= device->slot_min &&
-                    device->current_slot - device->slot_min < SELECTOR_INPUT_MAX_SLOTS) {
-                    size_t slot = (size_t) (device->current_slot - device->slot_min);
-                    device->slot_y[slot] = value;
-                    device->slot_have_y[slot] = true;
-                }
-                device->touch_changed = true;
-                break;
-            case ABS_X:
-                device->raw_x = value;
-                device->touch_changed = true;
-                break;
-            case ABS_Y:
-                device->raw_y = value;
-                device->touch_changed = true;
-                break;
-            default:
-                break;
-        }
+        process_touch_axis(device, code, value);
     }
 }
 
@@ -799,11 +804,54 @@ static selector_input_device_t * get_test_device(selector_input_t * input,
     return device;
 }
 
-int selector_input_poll(selector_input_t * input, int timeout_ms,
+/* Reads what a device has, up to the batch limits. True if it may have more. */
+static bool read_device(selector_input_t * input, selector_input_device_t * device, short revents,
+                        size_t * records) {
+    bool more = false;
+    size_t device_records = 0;
+    while (device_records < SELECTOR_INPUT_READ_RECORDS &&
+           *records < SELECTOR_INPUT_MAX_BATCH) {
+        uint8_t bytes[SELECTOR_INPUT_READ_RECORDS * SELECTOR_EVDEV_RECORD_SIZE];
+        size_t prefix = device->partial_size;
+        size_t capacity_records = SELECTOR_INPUT_READ_RECORDS - device_records;
+        size_t batch_remaining = SELECTOR_INPUT_MAX_BATCH - *records;
+        if (capacity_records > batch_remaining) capacity_records = batch_remaining;
+        size_t capacity = capacity_records * SELECTOR_EVDEV_RECORD_SIZE;
+        if (capacity <= prefix) capacity = prefix + SELECTOR_EVDEV_RECORD_SIZE;
+        if (prefix) memcpy(bytes, device->partial_record, prefix);
+        ssize_t count = read(device->fd, bytes + prefix, capacity - prefix);
+        if (count < 0 && errno == EINTR) { more = true; break; }
+        if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (count <= 0) {
+            if (count == 0 && !(revents & (POLLHUP | POLLERR)))
+                close_lost_device(input, device, monotonic_now_ms());
+            break;
+        }
+        size_t total = prefix + (size_t) count;
+        size_t complete = total / SELECTOR_EVDEV_RECORD_SIZE;
+        size_t trailing = total % SELECTOR_EVDEV_RECORD_SIZE;
+        device->partial_size = trailing;
+        if (trailing) memcpy(device->partial_record,
+                             bytes + complete * SELECTOR_EVDEV_RECORD_SIZE, trailing);
+        for (size_t n = 0; n < complete; n++) {
+            selector_evdev_record_t record;
+            memcpy(&record, bytes + n * SELECTOR_EVDEV_RECORD_SIZE, sizeof(record));
+            process_record(input, device, record.type, record.code, record.value, monotonic_now_ms());
+            device_records++;
+            (*records)++;
+            if (*records >= SELECTOR_INPUT_MAX_BATCH) {
+                more = true;
+                break;
+            }
+        }
+        if (*records >= SELECTOR_INPUT_MAX_BATCH) break;
+        if (complete == 0 && trailing == 0) break;
+    }
+    return more || device_records >= SELECTOR_INPUT_READ_RECORDS;
+}
+
+static int poll_devices(selector_input_t * input, int timeout_ms,
                         selector_input_event_cb callback, void * userdata) {
-    if (!input || !callback) return -1;
-    input->active_callback = callback;
-    input->active_userdata = userdata;
     drain_queue(input, callback, userdata);
     uint64_t now = monotonic_now_ms();
     for (size_t i = 0; i < input->device_count; i++) {
@@ -814,11 +862,7 @@ int selector_input_poll(selector_input_t * input, int timeout_ms,
         }
     }
     drain_queue(input, callback, userdata);
-    if (input->test_mode) {
-        input->active_callback = NULL;
-        input->active_userdata = NULL;
-        return 0;
-    }
+    if (input->test_mode) return 0;
 
     struct pollfd fds[SELECTOR_INPUT_MAX_DEVICES];
     size_t indexes[SELECTOR_INPUT_MAX_DEVICES];
@@ -828,18 +872,9 @@ int selector_input_poll(selector_input_t * input, int timeout_ms,
         fds[nfds] = (struct pollfd){ .fd = input->devices[i].fd, .events = POLLIN };
         indexes[nfds++] = i;
     }
-    if (nfds == 0) {
-        input->active_callback = NULL;
-        input->active_userdata = NULL;
-        return -1;
-    }
+    if (nfds == 0) return -1;
     int ready = poll(fds, nfds, timeout_ms < 0 ? 0 : timeout_ms);
-    if (ready < 0) {
-        input->active_callback = NULL;
-        input->active_userdata = NULL;
-        if (errno == EINTR) return 1;
-        return 0;
-    }
+    if (ready < 0) return errno == EINTR ? 1 : 0;
 
     size_t records = 0;
     bool more = false;
@@ -853,46 +888,7 @@ int selector_input_poll(selector_input_t * input, int timeout_ms,
             continue;
         }
         if (revents & POLLIN) {
-            size_t device_records = 0;
-            while (device_records < SELECTOR_INPUT_READ_RECORDS &&
-                   records < SELECTOR_INPUT_MAX_BATCH) {
-                uint8_t bytes[SELECTOR_INPUT_READ_RECORDS * SELECTOR_EVDEV_RECORD_SIZE];
-                size_t prefix = device->partial_size;
-                size_t capacity_records = SELECTOR_INPUT_READ_RECORDS - device_records;
-                size_t batch_remaining = SELECTOR_INPUT_MAX_BATCH - records;
-                if (capacity_records > batch_remaining) capacity_records = batch_remaining;
-                size_t capacity = capacity_records * SELECTOR_EVDEV_RECORD_SIZE;
-                if (capacity <= prefix) capacity = prefix + SELECTOR_EVDEV_RECORD_SIZE;
-                if (prefix) memcpy(bytes, device->partial_record, prefix);
-                ssize_t count = read(device->fd, bytes + prefix, capacity - prefix);
-                if (count < 0 && errno == EINTR) { more = true; break; }
-                if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-                if (count <= 0) {
-                    if (count == 0 && !(revents & (POLLHUP | POLLERR)))
-                        close_lost_device(input, device, monotonic_now_ms());
-                    break;
-                }
-                size_t total = prefix + (size_t) count;
-                size_t complete = total / SELECTOR_EVDEV_RECORD_SIZE;
-                size_t trailing = total % SELECTOR_EVDEV_RECORD_SIZE;
-                device->partial_size = trailing;
-                if (trailing) memcpy(device->partial_record,
-                                     bytes + complete * SELECTOR_EVDEV_RECORD_SIZE, trailing);
-                for (size_t n = 0; n < complete; n++) {
-                    selector_evdev_record_t record;
-                    memcpy(&record, bytes + n * SELECTOR_EVDEV_RECORD_SIZE, sizeof(record));
-                    process_record(input, device, record.type, record.code, record.value, monotonic_now_ms());
-                    device_records++;
-                    records++;
-                    if (records >= SELECTOR_INPUT_MAX_BATCH) {
-                        more = true;
-                        break;
-                    }
-                }
-                if (records >= SELECTOR_INPUT_MAX_BATCH) break;
-                if (complete == 0 && trailing == 0) break;
-            }
-            if (device_records >= SELECTOR_INPUT_READ_RECORDS) more = true;
+            more |= read_device(input, device, revents, &records);
         }
         if (device->live && (revents & (POLLERR | POLLHUP)))
             close_lost_device(input, device, monotonic_now_ms());
@@ -901,10 +897,19 @@ int selector_input_poll(selector_input_t * input, int timeout_ms,
     drain_queue(input, callback, userdata);
     size_t live = 0;
     for (size_t i = 0; i < input->device_count; i++) if (input->devices[i].live) live++;
-    input->active_callback = NULL;
-    input->active_userdata = NULL;
     if (live == 0) return -1;
     return more ? 1 : 0;
+}
+
+int selector_input_poll(selector_input_t * input, int timeout_ms,
+                        selector_input_event_cb callback, void * userdata) {
+    if (!input || !callback) return -1;
+    input->active_callback = callback;
+    input->active_userdata = userdata;
+    int result = poll_devices(input, timeout_ms, callback, userdata);
+    input->active_callback = NULL;
+    input->active_userdata = NULL;
+    return result;
 }
 
 bool selector_input_inject_record(selector_input_t * input,

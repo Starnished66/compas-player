@@ -10,12 +10,6 @@
  * track state. A changed key clears the published URL. */
 uint64_t bt_cover_art_begin_track(const char * track_key);
 
-/* Encodes a row-major RGB565 image to a 200x200 baseline JPEG and publishes
- * its file URL if token still identifies the current track. Intended for the
- * cover worker thread, never the GUI thread. */
-bool bt_cover_art_publish_rgb565(uint64_t token, const uint16_t * pixels,
-                                 int width, int height, uint64_t image_key);
-
 /* Copies a bounded 200x200 RGB565 preview and queues its publication on a
  * persistent worker. A queued request may be replaced by a newer request. */
 bool bt_cover_art_publish_rgb565_async(uint64_t token, const uint16_t * pixels,

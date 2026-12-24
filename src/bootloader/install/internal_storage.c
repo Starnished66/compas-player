@@ -91,9 +91,13 @@ static const char * check_entry(const char * f[], size_t n, unsigned dev_major, 
     return NULL;
 }
 
-bool internal_storage_mountinfo_ok(FILE * mountinfo, const char * mount_point,
-                                   unsigned dev_major, unsigned dev_minor,
-                                   char * reason, size_t reason_size) {
+/* Checks the newest mountinfo entry whose mount point is exactly mount_point:
+ * its device must be dev_major:dev_minor, its filesystem ubifs, its source a
+ * UBI volume ("/dev/ubi..." or "ubi..."), and both its per-mount and
+ * superblock options read-write. On failure writes a short reason. */
+static bool internal_storage_mountinfo_ok(FILE * mountinfo, const char * mount_point,
+                                          unsigned dev_major, unsigned dev_minor,
+                                          char * reason, size_t reason_size) {
     if (!mountinfo || !mount_point) {
         set_reason(reason, reason_size, "no mountinfo entry");
         return false;

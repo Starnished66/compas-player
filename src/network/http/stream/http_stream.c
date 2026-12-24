@@ -700,15 +700,7 @@ static bool open_seek_response(http_stream_t *s, uint64_t dest, response_t *cand
     return true;
 }
 
-bool http_stream_seek(http_stream_t * s, int64_t offset, int origin) {
-    if (!s || !s->seekable)
-        return false;
-    pthread_mutex_lock(&s->mutex);
-    uint64_t pos = s->at_virtual_end ? s->length : s->position;
-    bool active = !s->stop_requested;
-    pthread_mutex_unlock(&s->mutex);
-    if (!active)
-        return false;
+static bool seek_destination(const http_stream_t * s, int64_t offset, int origin, uint64_t pos, uint64_t * dest) {
     uint64_t base;
     if (origin == SEEK_SET)
         base = 0;
@@ -718,30 +710,29 @@ bool http_stream_seek(http_stream_t * s, int64_t offset, int origin) {
         base = s->length;
     else
         return false;
-    uint64_t dest;
     if (offset >= 0) {
         uint64_t forward = (uint64_t)offset;
         if (base > s->length || forward > s->length - base)
             return false;
-        dest = base + forward;
+        *dest = base + forward;
     } else {
         /* Avoid negating INT64_MIN directly. */
         uint64_t backward = (uint64_t)(-(offset + 1)) + 1;
         if (backward > base)
             return false;
-        dest = base - backward;
+        *dest = base - backward;
     }
-    /* The cheap cases below move only within bytes the connection already
-     * delivered; anything else opens a validated replacement response. */
-    pthread_mutex_lock(&s->mutex);
+    return true;
+}
+
+/* Moves within the bytes already received. False if they do not reach that far. Mutex held. */
+static bool seek_in_ring(http_stream_t * s, uint64_t dest) {
     if (dest == s->length) {
         s->at_virtual_end = true;
-        pthread_mutex_unlock(&s->mutex);
         return true;
     }
     if (dest == s->position) {
         s->at_virtual_end = false;
-        pthread_mutex_unlock(&s->mutex);
         return true;
     }
     if (dest > s->position && dest - s->position <= s->ring_fill) {
@@ -754,7 +745,6 @@ bool http_stream_seek(http_stream_t * s, int64_t offset, int origin) {
         s->position = dest;
         s->at_virtual_end = false;
         pthread_cond_broadcast(&s->cond);
-        pthread_mutex_unlock(&s->mutex);
         return true;
     }
     if (dest < s->position && s->position - dest <= s->ring_history) {
@@ -765,20 +755,13 @@ bool http_stream_seek(http_stream_t * s, int64_t offset, int origin) {
         s->position = dest;
         s->at_virtual_end = false;
         pthread_cond_broadcast(&s->cond);
-        pthread_mutex_unlock(&s->mutex);
         return true;
     }
-    pthread_mutex_unlock(&s->mutex);
-    response_t candidate;
-    bool have_body = dest < s->length;
-    if (have_body && !open_seek_response(s, dest, &candidate)) return false;
-    pthread_t candidate_thread;
-    pump_gate_t * candidate_gate = NULL;
-    if (have_body && !create_gated_pump(s, &candidate_thread, &candidate_gate)) {
-        http_conn_close(candidate.conn);
-        free(candidate.conn);
-        return false;
-    }
+    return false;
+}
+
+/* Continues at dest from a new response, or at the end of the file without one. */
+static void replace_connection(http_stream_t * s, uint64_t dest, response_t * candidate, pthread_t thread) {
     /* Stop and join the old pump only after the replacement response has
    * passed validation. shutdown is done while the mutex protects fd life. */
     pthread_mutex_lock(&s->mutex);
@@ -800,18 +783,18 @@ bool http_stream_seek(http_stream_t * s, int64_t offset, int origin) {
     s->at_virtual_end = false;
     s->position = dest;
     s->stop_requested = false;
-    s->ended = !have_body;
-    if (have_body) {
-        s->conn = candidate.conn;
-        candidate.conn = NULL;
-        s->reader = candidate.reader;
+    s->ended = !candidate;
+    if (candidate) {
+        s->conn = candidate->conn;
+        candidate->conn = NULL;
+        s->reader = candidate->reader;
         s->reader.conn = s->conn;
-        s->chunked = candidate.chunked;
-        s->has_content_length = !candidate.chunked;
-        s->remaining = candidate.has_length
-                           ? candidate.content_length
-                           : candidate.range_end - candidate.range_start + 1;
-        s->thread = candidate_thread;
+        s->chunked = candidate->chunked;
+        s->has_content_length = !candidate->chunked;
+        s->remaining = candidate->has_length
+                           ? candidate->content_length
+                           : candidate->range_end - candidate->range_start + 1;
+        s->thread = thread;
         s->thread_started = true;
     } else {
         s->thread_started = false;
@@ -819,6 +802,37 @@ bool http_stream_seek(http_stream_t * s, int64_t offset, int origin) {
         s->reader.conn = NULL;
     }
     pthread_mutex_unlock(&s->mutex);
+}
+
+bool http_stream_seek(http_stream_t * s, int64_t offset, int origin) {
+    if (!s || !s->seekable)
+        return false;
+    pthread_mutex_lock(&s->mutex);
+    uint64_t pos = s->at_virtual_end ? s->length : s->position;
+    bool active = !s->stop_requested;
+    pthread_mutex_unlock(&s->mutex);
+    if (!active)
+        return false;
+    uint64_t dest;
+    if (!seek_destination(s, offset, origin, pos, &dest)) return false;
+    /* The cheap cases below move only within bytes the connection already
+     * delivered; anything else opens a validated replacement response. */
+    pthread_mutex_lock(&s->mutex);
+    bool moved = seek_in_ring(s, dest);
+    pthread_mutex_unlock(&s->mutex);
+    if (moved)
+        return true;
+    response_t candidate;
+    bool have_body = dest < s->length;
+    if (have_body && !open_seek_response(s, dest, &candidate)) return false;
+    pthread_t candidate_thread = 0;
+    pump_gate_t * candidate_gate = NULL;
+    if (have_body && !create_gated_pump(s, &candidate_thread, &candidate_gate)) {
+        http_conn_close(candidate.conn);
+        free(candidate.conn);
+        return false;
+    }
+    replace_connection(s, dest, have_body ? &candidate : NULL, candidate_thread);
     if (have_body)
         release_gated_pump(candidate_gate);
     return true;

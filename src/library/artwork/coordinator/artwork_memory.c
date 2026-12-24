@@ -1,6 +1,6 @@
 #include "artwork_memory.h"
 #include "../decode/cover_decode.h"  /* MAX_PNG_STREAMING_NATIVE_SIDE, jpeg_scale_for_target() */
-#include "artwork_clock.h"
+#include "../../../core/time/monotonic.h"
 #include "../../../core/system/runtime/swap_pressure.h"
 
 #include <pthread.h>
@@ -13,12 +13,7 @@
 
 #define MEMINFO_CACHE_TTL_MS 50ULL
 
-static size_t mock_mem_available_bytes = 0;
 static bool swap_pressure_state;
-
-void system_set_mock_mem_available(size_t bytes) {
-    mock_mem_available_bytes = bytes;
-}
 
 /* compas-sdtool runs on computers with more memory and no /proc/meminfo
  * (macOS, Windows), and builds with a larger value. */
@@ -27,15 +22,11 @@ void system_set_mock_mem_available(size_t bytes) {
 #endif
 
 size_t system_get_mem_available_bytes(void) {
-    if (mock_mem_available_bytes > 0) {
-        return mock_mem_available_bytes;
-    }
-
     static pthread_mutex_t mem_lock = PTHREAD_MUTEX_INITIALIZER;
     static uint64_t last_check_ms = 0;
     static size_t cached_mem_bytes = 0;
 
-    uint64_t now = artwork_monotonic_ms();
+    uint64_t now = monotonic_ms();
 
     pthread_mutex_lock(&mem_lock);
     if (now - last_check_ms < MEMINFO_CACHE_TTL_MS && last_check_ms != 0) {
@@ -105,7 +96,6 @@ size_t system_get_mem_available_bytes(void) {
 }
 
 bool system_swap_under_pressure(void) {
-    if (mock_mem_available_bytes > 0) return false;
     (void) system_get_mem_available_bytes();  /* refreshes the cached swap state */
     return swap_pressure_state;
 }

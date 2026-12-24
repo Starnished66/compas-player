@@ -5,6 +5,7 @@
 #include "../../shell/gui_shell.h"
 
 #include "lvgl/src/widgets/switch/lv_switch_private.h"
+#include "../../../library/browser/paths/library_paths.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,15 +20,6 @@ void style_list_row_alternate(lv_obj_t * row, int index, bool enabled) {
     if (enabled && (index & 1)) lv_obj_add_style(row, &style_theme_row_alternate, 0);
 }
 
-#ifdef HOST_BUILD
-  #define MUSIC_ROOT_DIR "./music"
-#else
-  /* SD card mount point -- each file that needs it defines its own copy
-   * rather than sharing a header, same convention gui.c/audio.c/
-   * plugin_manager.c already use. Needed here for pill_row_apply_icon()'s
-   * own relative-icon-path resolution -- see its own comment. */
-  #define MUSIC_ROOT_DIR "/data/mnt/sd_0"
-#endif
 
 /* The pre-scaled copy of a PNG ("x.png" -> "x.WxH.bin", made by the firmware's
  * prescale_icons.py) when one sits beside it and holds an image of exactly

@@ -334,6 +334,98 @@ static bool catalog_embedded_art_error(metadata_artwork_result_t artwork, const 
     return true;
 }
 
+static void send_sidecar_art(int cfd, const char * revision, int64_t representative_id,
+                             const metadata_db_catalog_cover_t * source, const char * sidecar_path,
+                             uint64_t requested_fingerprint) {
+    int fd = open(sidecar_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        catalog_send_error(cfd, "503 Service Unavailable", "source_unavailable");
+        return;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+        catalog_art_fail_fd(cfd, fd, "503 Service Unavailable", "source_unavailable");
+        return;
+    }
+    uint64_t actual_fingerprint = catalog_source_fingerprint(sidecar_path, (int64_t) st.st_mtime,
+                                                             (int64_t) st.st_size);
+    const char * error_status = NULL, * error_code = NULL;
+    if (actual_fingerprint != requested_fingerprint) {
+        catalog_art_fail_fd(cfd, fd, "409 Conflict", "revision_or_cover_stale");
+        return;
+    }
+    if ((uint64_t) st.st_size > CATALOG_ART_MAX_BYTES) {
+        catalog_art_fail_fd(cfd, fd, "413 Content Too Large", "artwork_too_large");
+        return;
+    }
+    if (st.st_size == 0) {
+        catalog_art_fail_fd(cfd, fd, "404 Not Found", "artwork_missing");
+        return;
+    }
+    if (!catalog_cover_source_unchanged(revision, representative_id, source->representative.path,
+                                        &error_status, &error_code)) {
+        catalog_art_fail_fd(cfd, fd, error_status, error_code);
+        return;
+    }
+    uint8_t magic[16] = {0};
+    ssize_t magic_size = pread(fd, magic, sizeof(magic), 0);
+    if (magic_size < 0) magic_size = 0;
+    const char * content_type = sniff_image_content_type(magic, (uint32_t) magic_size);
+    if (lseek(fd, 0, SEEK_SET) < 0) {
+        catalog_art_fail_fd(cfd, fd, "503 Service Unavailable", "source_unavailable");
+        return;
+    }
+    catalog_stream_sidecar(cfd, fd, (size_t) st.st_size, content_type);
+    close(fd);
+}
+
+static void send_embedded_art(int cfd, const char * revision, int64_t representative_id,
+                              const metadata_db_catalog_cover_t * source, uint64_t requested_fingerprint) {
+    struct stat before;
+    if (stat(source->representative.path, &before) != 0 || !S_ISREG(before.st_mode)) {
+        catalog_send_error(cfd, "503 Service Unavailable", "source_unavailable");
+        return;
+    }
+    uint64_t actual_fingerprint = catalog_source_fingerprint(source->representative.path,
+        (int64_t) before.st_mtime, (int64_t) before.st_size);
+    if (actual_fingerprint != requested_fingerprint) {
+        catalog_send_error(cfd, "409 Conflict", "revision_or_cover_stale");
+        return;
+    }
+
+    artwork_acquire_result_t acquired = artwork_coordinator_acquire(ARTWORK_PRIO_WARMER,
+        1024u * 1024u, 500, NULL, NULL);
+    if (acquired != ARTWORK_ACQUIRE_OK) {
+        catalog_send_error(cfd, "503 Service Unavailable", "artwork_busy");
+        return;
+    }
+    track_metadata_t meta;
+    memset(&meta, 0, sizeof(meta));
+    metadata_artwork_result_t artwork = metadata_read_artwork_isolated(source->representative.path,
+        &meta, 5000, ARTWORK_PRIO_WARMER);
+    artwork_coordinator_release(ARTWORK_PRIO_WARMER);
+    const char * error_status = NULL, * error_code = NULL;
+    if (catalog_embedded_art_error(artwork, &meta, &error_status, &error_code)) {
+        catalog_art_fail_meta(cfd, &meta, error_status, error_code);
+        return;
+    }
+    struct stat after;
+    if (stat(source->representative.path, &after) != 0 || !S_ISREG(after.st_mode) ||
+        after.st_mtime != before.st_mtime || after.st_size != before.st_size) {
+        catalog_art_fail_meta(cfd, &meta, "409 Conflict", "revision_or_cover_stale");
+        return;
+    }
+    if (!catalog_cover_source_unchanged(revision, representative_id, source->representative.path,
+                                        &error_status, &error_code)) {
+        catalog_art_fail_meta(cfd, &meta, error_status, error_code);
+        return;
+    }
+    send_response_binary(cfd, "200 OK", sniff_image_content_type(meta.picture_data, meta.picture_size),
+                         meta.picture_data, meta.picture_size);
+    free(meta.picture_data);
+    free(meta.lyrics);
+}
+
 void handle_catalog_art_request(int cfd, const char * path) {
     char revision[METADATA_DB_CATALOG_REVISION_SIZE] = {0};
     char raw_key[96] = {0}, cover_key[96] = {0};
@@ -378,90 +470,9 @@ void handle_catalog_art_request(int cfd, const char * path) {
     }
 
     if (kind == 's') {
-        int fd = open(resolution.sidecar_path, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) {
-            catalog_send_error(cfd, "503 Service Unavailable", "source_unavailable");
-            return;
-        }
-        struct stat st;
-        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
-            catalog_art_fail_fd(cfd, fd, "503 Service Unavailable", "source_unavailable");
-            return;
-        }
-        uint64_t actual_fingerprint = catalog_source_fingerprint(resolution.sidecar_path, (int64_t) st.st_mtime,
-                                                                 (int64_t) st.st_size);
-        const char * error_status = NULL, * error_code = NULL;
-        if (actual_fingerprint != requested_fingerprint) {
-            catalog_art_fail_fd(cfd, fd, "409 Conflict", "revision_or_cover_stale");
-            return;
-        }
-        if ((uint64_t) st.st_size > CATALOG_ART_MAX_BYTES) {
-            catalog_art_fail_fd(cfd, fd, "413 Content Too Large", "artwork_too_large");
-            return;
-        }
-        if (st.st_size == 0) {
-            catalog_art_fail_fd(cfd, fd, "404 Not Found", "artwork_missing");
-            return;
-        }
-        if (!catalog_cover_source_unchanged(revision, representative_id, source.representative.path,
-                                            &error_status, &error_code)) {
-            catalog_art_fail_fd(cfd, fd, error_status, error_code);
-            return;
-        }
-        uint8_t magic[16] = {0};
-        ssize_t magic_size = pread(fd, magic, sizeof(magic), 0);
-        if (magic_size < 0) magic_size = 0;
-        const char * content_type = sniff_image_content_type(magic, (uint32_t) magic_size);
-        if (lseek(fd, 0, SEEK_SET) < 0) {
-            catalog_art_fail_fd(cfd, fd, "503 Service Unavailable", "source_unavailable");
-            return;
-        }
-        catalog_stream_sidecar(cfd, fd, (size_t) st.st_size, content_type);
-        close(fd);
+        send_sidecar_art(cfd, revision, representative_id, &source, resolution.sidecar_path, requested_fingerprint);
         return;
     }
 
-    struct stat before;
-    if (stat(source.representative.path, &before) != 0 || !S_ISREG(before.st_mode)) {
-        catalog_send_error(cfd, "503 Service Unavailable", "source_unavailable");
-        return;
-    }
-    uint64_t actual_fingerprint = catalog_source_fingerprint(source.representative.path,
-        (int64_t) before.st_mtime, (int64_t) before.st_size);
-    if (actual_fingerprint != requested_fingerprint) {
-        catalog_send_error(cfd, "409 Conflict", "revision_or_cover_stale");
-        return;
-    }
-
-    artwork_acquire_result_t acquired = artwork_coordinator_acquire(ARTWORK_PRIO_WARMER,
-        1024u * 1024u, 500, NULL, NULL);
-    if (acquired != ARTWORK_ACQUIRE_OK) {
-        catalog_send_error(cfd, "503 Service Unavailable", "artwork_busy");
-        return;
-    }
-    track_metadata_t meta;
-    memset(&meta, 0, sizeof(meta));
-    metadata_artwork_result_t artwork = metadata_read_artwork_isolated(source.representative.path,
-        &meta, 5000, ARTWORK_PRIO_WARMER);
-    artwork_coordinator_release(ARTWORK_PRIO_WARMER);
-    const char * error_status = NULL, * error_code = NULL;
-    if (catalog_embedded_art_error(artwork, &meta, &error_status, &error_code)) {
-        catalog_art_fail_meta(cfd, &meta, error_status, error_code);
-        return;
-    }
-    struct stat after;
-    if (stat(source.representative.path, &after) != 0 || !S_ISREG(after.st_mode) ||
-        after.st_mtime != before.st_mtime || after.st_size != before.st_size) {
-        catalog_art_fail_meta(cfd, &meta, "409 Conflict", "revision_or_cover_stale");
-        return;
-    }
-    if (!catalog_cover_source_unchanged(revision, representative_id, source.representative.path,
-                                        &error_status, &error_code)) {
-        catalog_art_fail_meta(cfd, &meta, error_status, error_code);
-        return;
-    }
-    send_response_binary(cfd, "200 OK", sniff_image_content_type(meta.picture_data, meta.picture_size),
-                         meta.picture_data, meta.picture_size);
-    free(meta.picture_data);
-    free(meta.lyrics);
+    send_embedded_art(cfd, revision, representative_id, &source, requested_fingerprint);
 }

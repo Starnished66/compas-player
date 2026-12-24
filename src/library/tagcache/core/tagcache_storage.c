@@ -167,18 +167,6 @@ bool write_at(int fd, const void *data, size_t size, off_t offset) {
     return true;
 }
 
-bool write_fully(int fd, const void * buf, size_t n) {
-    const unsigned char * p = buf;
-    size_t off = 0;
-    while (off < n) {
-        ssize_t w = write(fd, p + off, n - off);
-        if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) return false;
-        off += (size_t) w;
-    }
-    return true;
-}
-
 bool close_synced(int fd) {
     bool ok = fsync(fd) == 0;
     if (close(fd) != 0) ok = false;
@@ -252,7 +240,7 @@ bool write_generation_refs(int32_t gen, const int32_t source[TAGCACHE_REFS_COUNT
     int fd = open(tmp, O_CREAT | O_TRUNC | O_WRONLY, 0644);
     bool ok = false;
     if (fd >= 0) {
-        bool wrote = write_fully(fd, &refs, sizeof(refs));
+        bool wrote = fd_write_all(fd, &refs, sizeof(refs));
         bool synced = close_synced(fd);
         fd = -1;
         ok = wrote && synced;
@@ -300,7 +288,7 @@ bool write_gen_pointer(int32_t gen) {
     }
     char buf[32];
     int n = snprintf(buf, sizeof(buf), "%d\n", gen);
-    bool ok = n > 0 && write_fully(fd, buf, (size_t) n);
+    bool ok = n > 0 && fd_write_all(fd, buf, (size_t) n);
     bool synced = close_synced(fd);
     if (!synced || !ok) {
         DB_LOG("DB", "write_gen_pointer write_failed gen=%d errno=%d(%s) path=%s", gen, errno, strerror(errno), tmp);

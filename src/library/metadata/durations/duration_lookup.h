@@ -32,8 +32,6 @@ const char * duration_lookup_path(const duration_lookup_t * job, size_t index);
 void duration_lookup_cancel(duration_lookup_t * job);
 /* Joins and frees only when done; otherwise a no-op the caller retries. */
 void duration_lookup_destroy(duration_lookup_t * job);
-/* Final shutdown only: cancel, join and free. */
-void duration_lookup_cancel_and_destroy(duration_lookup_t * job);
 
 /* Probe result <-> cache value. */
 bool duration_info_from_probe(const audio_current_format_info_t * probe, duration_info_t * out);

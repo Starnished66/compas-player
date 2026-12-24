@@ -1,6 +1,6 @@
 #include "gui_shell_internal.h"
+#include "../player/transport/player_volume_popup.h"
 
-#define QUICK_DRAWER_TRIGGER_ZONE BOARD_SCALE_PX(140)
 static void gui_shell_resume_fast_timers(void);
 
 
@@ -30,7 +30,7 @@ static int32_t quick_drawer_last_velocity = 0;
  * keyboard indev (see main.c's lv_sdl_keyboard_create()), and there's no
  * guarantee which one comes back first. Explicitly finding the
  * pointer-type one is correct on both. Shared by every raw-touch-polling
- * timer in this file (poll_quick_drawer_drag(), poll_az_index_drag()) --
+ * timer in this file --
  * see poll_quick_drawer_drag()'s own doc comment for why polling raw indev
  * state is necessary here at all instead of LVGL's own touch events. */
 lv_indev_t * find_pointer_indev(void) {
@@ -280,10 +280,9 @@ static void prefetch_press_targets(lv_point_t point) {
     if (point_in_swipe_dead_zone(point)) return;
     int32_t height = lv_display_get_vertical_resolution(lv_display_get_default());
     bool home = current_settings.swipe_up_home_enabled &&
-                screen != gui_shell_get_home_screen() && screen != gui_lyrics_get_screen() &&
+                screen != gui_shell_get_home_screen() &&
                 point.y >= height - HOME_INDICATOR_BAND_HEIGHT - HOME_SWIPE_HIT_EXTRA_PX;
     gui_navigation_prefetch_targets(screen != gui_player_get_screen() &&
-                                   screen != gui_lyrics_get_screen() &&
                                    screen != gui_track_info_get_screen(),
                                    gui_navigation_get_depth() > 1, home, drawer);
 }

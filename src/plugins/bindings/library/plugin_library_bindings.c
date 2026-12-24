@@ -1,4 +1,5 @@
 #include "plugin_library_bindings.h"
+#include "../../../core/text/string_list.h"
 
 #include "lauxlib.h"
 #include "../../lua/plugin_lua_runtime.h"
@@ -24,7 +25,7 @@ typedef struct {
 
 static void string_array_cleanup(void * mem) {
     string_array_ctx * ctx = mem;
-    gui_plugin_free_string_array(ctx->items, ctx->count);
+    string_list_free(ctx->items, ctx->count);
 }
 
 static int string_array_push_lua(lua_State * L) {

@@ -1,4 +1,5 @@
 #include "dsd_decoder.h"
+#include "../../../core/math/byte_order.h"
 #include "dsd_filter.h"
 #include "../../readers/sacd/sacd_reader.h"
 #include "../wavpack/wavpack_decoder.h"
@@ -171,24 +172,24 @@ static dsd_decoder_t * open_dsf(FILE * f, int64_t file_size) {
      * The caller only peeked at the magic and rewound, so it's still unread here. */
     uint8_t dsd_chunk[28];
     if (fread(dsd_chunk, 1, sizeof(dsd_chunk), f) != sizeof(dsd_chunk)) return NULL;
-    if (memcmp(dsd_chunk, "DSD ", 4) != 0 || audio_read_u64le(dsd_chunk + 4) != 28) return NULL;
+    if (memcmp(dsd_chunk, "DSD ", 4) != 0 || load_le64(dsd_chunk + 4) != 28) return NULL;
 
     /* "fmt " chunk: magic(4) + chunkSize u64LE(8, =52) + 40 bytes of fields */
     uint8_t fmt_header[12];
     if (fread(fmt_header, 1, sizeof(fmt_header), f) != sizeof(fmt_header)) return NULL;
-    uint64_t fmt_size = audio_read_u64le(fmt_header + 4);
+    uint64_t fmt_size = load_le64(fmt_header + 4);
     if (memcmp(fmt_header, "fmt ", 4) != 0 || fmt_size < 52 || fmt_size > 4096) return NULL;
 
     uint8_t fmt[40];
     if (fread(fmt, 1, sizeof(fmt), f) != sizeof(fmt)) return NULL;
     if (fmt_size > 52 && fseeko(f, (off_t) (fmt_size - 52), SEEK_CUR) != 0) return NULL;
 
-    uint32_t format_id = audio_read_u32le(fmt + 4);
-    unsigned int channels = audio_read_u32le(fmt + 12);
-    unsigned int sample_rate = audio_read_u32le(fmt + 16);
-    uint32_t bits_per_sample = audio_read_u32le(fmt + 20);
-    uint64_t sample_count = audio_read_u64le(fmt + 24);
-    uint32_t block_size = audio_read_u32le(fmt + 32);
+    uint32_t format_id = load_le32(fmt + 4);
+    unsigned int channels = load_le32(fmt + 12);
+    unsigned int sample_rate = load_le32(fmt + 16);
+    uint32_t bits_per_sample = load_le32(fmt + 20);
+    uint64_t sample_count = load_le64(fmt + 24);
+    uint32_t block_size = load_le32(fmt + 32);
     /* Format ID 0 is raw DSD; bits per sample 1 is LSB first, 8 MSB first. */
     if (format_id != 0 || (bits_per_sample != 1 && bits_per_sample != 8) ||
         block_size == 0 || block_size > DSF_MAX_BLOCK_SIZE || channels == 0 || channels > DSD_MAX_CHANNELS)
@@ -197,7 +198,7 @@ static dsd_decoder_t * open_dsf(FILE * f, int64_t file_size) {
     /* "data" chunk: magic(4) + chunkSize u64LE(8, includes this header) + block-interleaved data */
     uint8_t data_header[12];
     if (fread(data_header, 1, sizeof(data_header), f) != sizeof(data_header)) return NULL;
-    uint64_t data_chunk_size = audio_read_u64le(data_header + 4);
+    uint64_t data_chunk_size = load_le64(data_header + 4);
     if (memcmp(data_header, "data", 4) != 0 || data_chunk_size < 12) return NULL;
     /* Never trust the sample count past the data actually declared. Data
      * is whole multi-channel blocks; a short last block holds rows for every
@@ -236,7 +237,7 @@ static bool dff_read_chunk_header(FILE * f, char id_out[5], uint64_t * size_out)
     if (fread(header, 1, sizeof(header), f) != sizeof(header)) return false;
     memcpy(id_out, header, 4);
     id_out[4] = '\0';
-    *size_out = audio_read_u64be(header + 4);
+    *size_out = load_be64(header + 4);
     return true;
 }
 
@@ -250,7 +251,7 @@ static bool dff_read_channels(FILE *f, uint64_t sub_size, unsigned *count,
                               float mix[2][DSD_MAX_CHANNELS]) {
     uint8_t buf[4];
     if (fread(buf, 1, 2, f) != 2) return false;
-    unsigned channels = audio_read_u16be(buf);
+    unsigned channels = load_be16(buf);
     *count = channels;
     if (!channels || channels > DSD_MAX_CHANNELS || sub_size < 2u + 4u * channels) return false;
     unsigned roles = 0;
@@ -281,29 +282,45 @@ static void setup_downmix(dsd_decoder_t *dec, float mix[2][DSD_MAX_CHANNELS]) {
             dec->downmix[out][ch] = mix[out][ch] / 2.41421356f;
 }
 
-static dsd_decoder_t * open_dff(FILE * f, int64_t file_size) {
-    /* "FRM8" master chunk: magic(4) + size u64BE(8) + formType(4, "DSD ").
-     * The caller only peeked at the magic and rewound, so it's still unread here. */
-    char frm8_id[5];
-    uint64_t frm8_size;
-    if (!dff_read_chunk_header(f, frm8_id, &frm8_size)) return NULL;
-    if (strcmp(frm8_id, "FRM8") != 0 || frm8_size < 4 || frm8_size > (uint64_t) INT64_MAX - 12) return NULL;
-    off_t frm8_end = 12 + (off_t) frm8_size;
-    uint64_t available = bytes_present_from(file_size, 0);
-    if ((uint64_t)frm8_end > available) frm8_end = (off_t)available;
+/* What the chunks of a DFF file say. */
+typedef struct {
+    unsigned int channels;
+    unsigned int sample_rate;
+    bool compressed, unknown_compression;
+    float mix[2][DSD_MAX_CHANNELS];
+    off_t data_start_offset;
+    uint64_t data_size, index_start, index_size;
+    bool have_data, dst_data;
+} dff_info_t;
 
-    uint8_t form_type[4];
-    if (fread(form_type, 1, sizeof(form_type), f) != sizeof(form_type)) return NULL;
-    if (memcmp(form_type, "DSD ", 4) != 0) return NULL;
+/* False if the file is damaged beyond use. */
+static bool dff_read_sound_properties(FILE * f, off_t chunk_end, dff_info_t * info) {
+    while (ftello(f) + 12 <= chunk_end) {
+        char sub_id[5];
+        uint64_t sub_size;
+        if (!dff_read_chunk_header(f, sub_id, &sub_size)) break;
+        off_t sub_data_start = ftello(f);
+        if (!dff_chunk_fits(sub_data_start, sub_size, chunk_end)) return false;
 
-    unsigned int channels = 0;
-    unsigned int sample_rate = 0;
-    bool compressed = false, unknown_compression = false;
-    float mix[2][DSD_MAX_CHANNELS] = {{0}};
-    off_t data_start_offset = 0;
-    uint64_t data_size = 0, index_start = 0, index_size = 0;
-    bool have_data = false, dst_data = false;
+        uint8_t buf[4];
+        /* DFF chunk IDs are always 4 bytes: "FS" padded with two spaces */
+        if (strcmp(sub_id, "FS  ") == 0 && sub_size >= 4) {
+            if (fread(buf, 1, 4, f) == 4) info->sample_rate = load_be32(buf);
+        } else if (strcmp(sub_id, "CHNL") == 0 && sub_size >= 2) {
+            if (!dff_read_channels(f, sub_size, &info->channels, info->mix)) return false;
+        } else if (strcmp(sub_id, "CMPR") == 0 && sub_size >= 4) {
+            if (fread(buf, 1, 4, f) != 4) return false;
+            info->compressed = memcmp(buf, "DST ", 4) == 0;
+            info->unknown_compression = !info->compressed && memcmp(buf, "DSD ", 4) != 0;
+        }
+        if ((sub_size & 1) > (uint64_t)(chunk_end - sub_data_start) - sub_size) return false;
+        off_t next = sub_data_start + (off_t) sub_size + (off_t) (sub_size & 1);
+        if (next > chunk_end || fseeko(f, next, SEEK_SET) != 0) return false;
+    }
+    return true;
+}
 
+static bool dff_read_chunks(FILE * f, off_t frm8_end, dff_info_t * info) {
     while (ftello(f) + 12 <= frm8_end) {
         char id[5];
         uint64_t size;
@@ -320,68 +337,61 @@ static dsd_decoder_t * open_dff(FILE * f, int64_t file_size) {
         if (strcmp(id, "PROP") == 0) {
             uint8_t prop_type[4];
             if (size < 4 || fread(prop_type, 1, sizeof(prop_type), f) != sizeof(prop_type)) break;
-            if (memcmp(prop_type, "SND ", 4) == 0) {
-                while (ftello(f) + 12 <= chunk_end) {
-                    char sub_id[5];
-                    uint64_t sub_size;
-                    if (!dff_read_chunk_header(f, sub_id, &sub_size)) break;
-                    off_t sub_data_start = ftello(f);
-                    if (!dff_chunk_fits(sub_data_start, sub_size, chunk_end)) return NULL;
-
-                    uint8_t buf[4];
-                    /* DFF chunk IDs are always 4 bytes: "FS" padded with two spaces */
-                    if (strcmp(sub_id, "FS  ") == 0 && sub_size >= 4) {
-                        if (fread(buf, 1, 4, f) == 4) sample_rate = audio_read_u32be(buf);
-                    } else if (strcmp(sub_id, "CHNL") == 0 && sub_size >= 2) {
-                        if (!dff_read_channels(f, sub_size, &channels, mix)) return NULL;
-                    } else if (strcmp(sub_id, "CMPR") == 0 && sub_size >= 4) {
-                        if (fread(buf, 1, 4, f) != 4) return NULL;
-                        compressed = memcmp(buf, "DST ", 4) == 0;
-                        unknown_compression = !compressed && memcmp(buf, "DSD ", 4) != 0;
-                    }
-                    if ((sub_size & 1) > (uint64_t)(chunk_end - sub_data_start) - sub_size) return NULL;
-                    off_t next = sub_data_start + (off_t) sub_size + (off_t) (sub_size & 1);
-                    if (next > chunk_end || fseeko(f, next, SEEK_SET) != 0) return NULL;
-                }
-            }
-        } else if (strcmp(id, "DSD ") == 0) {
-            data_start_offset = chunk_data_start;
-            data_size = size;
-            have_data = true;
-        } else if (strcmp(id, "DST ") == 0) {
-            dst_data = true;
-            data_start_offset = chunk_data_start;
-            data_size = size;
-            have_data = true;
+            if (memcmp(prop_type, "SND ", 4) == 0 && !dff_read_sound_properties(f, chunk_end, info)) return false;
+        } else if (strcmp(id, "DSD ") == 0 || strcmp(id, "DST ") == 0) {
+            if (strcmp(id, "DST ") == 0) info->dst_data = true;
+            info->data_start_offset = chunk_data_start;
+            info->data_size = size;
+            info->have_data = true;
         }
         if (strcmp(id, "DSTI") == 0) {
-            if (index_start) return NULL;
-            index_start = (uint64_t)chunk_data_start;
-            index_size = size;
+            if (info->index_start) return false;
+            info->index_start = (uint64_t)chunk_data_start;
+            info->index_size = size;
         }
-        if (have_data && channels && sample_rate && !compressed) break;
+        if (info->have_data && info->channels && info->sample_rate && !info->compressed) break;
         if ((size & 1) > (uint64_t)(frm8_end - chunk_end)) break;
         off_t next = chunk_end + (off_t) (size & 1);
         if (next > frm8_end || fseeko(f, next, SEEK_SET) != 0) break;
     }
+    return true;
+}
 
-    if (compressed != dst_data || unknown_compression || !have_data || channels == 0 || channels > DSD_MAX_CHANNELS || sample_rate == 0) return NULL;
+static dsd_decoder_t * open_dff(FILE * f, int64_t file_size) {
+    /* "FRM8" master chunk: magic(4) + size u64BE(8) + formType(4, "DSD ").
+     * The caller only peeked at the magic and rewound, so it's still unread here. */
+    char frm8_id[5];
+    uint64_t frm8_size;
+    if (!dff_read_chunk_header(f, frm8_id, &frm8_size)) return NULL;
+    if (strcmp(frm8_id, "FRM8") != 0 || frm8_size < 4 || frm8_size > (uint64_t) INT64_MAX - 12) return NULL;
+    off_t frm8_end = 12 + (off_t) frm8_size;
+    uint64_t available = bytes_present_from(file_size, 0);
+    if ((uint64_t)frm8_end > available) frm8_end = (off_t)available;
+
+    uint8_t form_type[4];
+    if (fread(form_type, 1, sizeof(form_type), f) != sizeof(form_type)) return NULL;
+    if (memcmp(form_type, "DSD ", 4) != 0) return NULL;
+
+    dff_info_t info = { 0 };
+    if (!dff_read_chunks(f, frm8_end, &info)) return NULL;
+
+    if (info.compressed != info.dst_data || info.unknown_compression || !info.have_data || info.channels == 0 || info.channels > DSD_MAX_CHANNELS || info.sample_rate == 0) return NULL;
 
     dsd_decoder_t * dec = calloc(1, sizeof(*dec));
     if (!dec) return NULL;
     dec->f = f;
     dec->container = DSD_CONTAINER_DFF;
-    dec->channels = channels;
-    dec->dsd_sample_rate = sample_rate;
-    dec->data_start_offset = data_start_offset;
+    dec->channels = info.channels;
+    dec->dsd_sample_rate = info.sample_rate;
+    dec->data_start_offset = info.data_start_offset;
 
-    uint64_t present = bytes_present_from(file_size, data_start_offset);
-    if (data_size > present) data_size = present;
-    uint64_t total_samples_per_channel = (data_size / channels) * 8;
-    setup_downmix(dec, mix);
-    if (compressed && sample_rate == 2822400)
-        dec->sacd = sacd_reader_open_dff(f, (uint64_t) file_size, (uint64_t)data_start_offset, data_size, channels, index_start, index_size, &total_samples_per_channel);
-    if ((compressed && !dec->sacd) || !finish_setup(dec, total_samples_per_channel) ||
+    uint64_t present = bytes_present_from(file_size, info.data_start_offset);
+    if (info.data_size > present) info.data_size = present;
+    uint64_t total_samples_per_channel = (info.data_size / info.channels) * 8;
+    setup_downmix(dec, info.mix);
+    if (info.compressed && info.sample_rate == 2822400)
+        dec->sacd = sacd_reader_open_dff(f, (uint64_t) file_size, (uint64_t)info.data_start_offset, info.data_size, info.channels, info.index_start, info.index_size, &total_samples_per_channel);
+    if ((info.compressed && !dec->sacd) || !finish_setup(dec, total_samples_per_channel) ||
         (!dec->sacd && fseeko(f, dec->data_start_offset, SEEK_SET) != 0)) {
         free_decoder(dec);
         return NULL;

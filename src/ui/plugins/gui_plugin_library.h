@@ -2,6 +2,7 @@
 #define GUI_PLUGIN_LIBRARY_H
 
 #include "../../library/metadata/db/metadata_db.h"
+#include "../../core/text/string_list.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -9,7 +10,7 @@
 
 /* Plugin library lookups are implemented in gui_plugin_library.c using
  * metadata_db queries. Returned arrays and strings belong to the caller;
- * release them with gui_plugin_free_string_array(). Missing matches return
+ * release them with string_list_free(). Missing matches return
  * NULL/0. get_album_tracks() also rejects ambiguous album names within an
  * artist's albums. Album tracks expand embedded CUE sheets into virtual
  * references. Results follow database ordering, except
@@ -22,7 +23,6 @@ char ** gui_plugin_get_next_album_tracks(const char * artist, const char * curre
 /* Worker callers supply a UI snapshot of the requested sort. */
 char ** gui_plugin_get_next_album_tracks_sorted(const char * artist, const char * current_album,
                                                 metadata_db_album_sort_t sort, int * out_count);
-void gui_plugin_free_string_array(char ** array, int count);
 
 /* Paged plugin queries read metadata_db directly without loading UI library
  * arrays. Limits outside 1..GUI_PLUGIN_LIBRARY_MAX_PAGE use the maximum.

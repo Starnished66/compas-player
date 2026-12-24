@@ -105,3 +105,17 @@ bool bt_dbus_wait_dispatch(DBusConnection * c, int wake_fd, int timeout_ms) {
     dispatch_all(c);
     return dbus_connection_get_is_connected(c);
 }
+
+void bt_dbus_reply_empty(DBusConnection * c, DBusMessage * msg) {
+    DBusMessage * reply = dbus_message_new_method_return(msg);
+    if (!reply) return;
+    dbus_connection_send(c, reply, NULL);
+    dbus_message_unref(reply);
+}
+
+void bt_dbus_reply_error(DBusConnection * c, DBusMessage * msg, const char * error_name, const char * error_msg) {
+    DBusMessage * reply = dbus_message_new_error(msg, error_name, error_msg);
+    if (!reply) return;
+    dbus_connection_send(c, reply, NULL);
+    dbus_message_unref(reply);
+}

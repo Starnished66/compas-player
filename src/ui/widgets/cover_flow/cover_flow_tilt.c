@@ -173,7 +173,3 @@ void cover_flow_tilt_warp_columns(const cover_flow_tilt_t * tilt, int step, bool
     }
 }
 
-void cover_flow_tilt_warp(const cover_flow_tilt_t * tilt, int step, bool near_left,
-                          const uint16_t * src, uint16_t * dst, uint16_t bg) {
-    cover_flow_tilt_warp_columns(tilt, step, near_left, src, dst, bg, 0, tilt->steps[step].width);
-}

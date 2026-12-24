@@ -1,5 +1,5 @@
 #include "artwork_failure_cache.h"
-#include "artwork_clock.h"
+#include "../../../core/time/monotonic.h"
 
 #include <pthread.h>
 #include <string.h>
@@ -31,7 +31,7 @@ static pthread_mutex_t failure_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 bool artwork_failure_cache_is_blocked(int64_t song_id, time_t source_mtime, artwork_fail_reason_t * out_reason) {
     if (song_id <= 0) return true;
 
-    uint64_t now = artwork_monotonic_ms();
+    uint64_t now = monotonic_ms();
     pthread_mutex_lock(&failure_cache_lock);
     size_t idx = (size_t) song_id % FAILURE_CACHE_SIZE;
     if (failure_cache[idx].song_id == song_id && failure_cache[idx].reason != ARTWORK_FAIL_NONE) {
@@ -72,7 +72,7 @@ bool artwork_failure_cache_has_entry(int64_t song_id) {
 void artwork_failure_cache_record(int64_t song_id, time_t source_mtime, artwork_fail_reason_t reason) {
     if (song_id <= 0 || reason == ARTWORK_FAIL_NONE) return;
 
-    uint64_t now = artwork_monotonic_ms();
+    uint64_t now = monotonic_ms();
     pthread_mutex_lock(&failure_cache_lock);
     size_t idx = (size_t) song_id % FAILURE_CACHE_SIZE;
     artwork_failure_entry_t * e = &failure_cache[idx];

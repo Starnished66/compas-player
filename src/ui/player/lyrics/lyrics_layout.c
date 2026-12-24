@@ -28,7 +28,7 @@ static int32_t lyrics_line_glyph_overshoot(const char * text, const lv_font_t * 
     return worst;
 }
 
-void lyrics_layout_destroy(lyrics_layout_t * layout) {
+static void lyrics_layout_destroy(lyrics_layout_t * layout) {
     if (!layout) return;
     free(layout->offsets);
     free(layout->line_space);

@@ -120,7 +120,7 @@ static bool write_commit_tag(int tag, int32_t gen, int master) {
     snprintf(tmp_path, sizeof(tmp_path), "%s.new", path);
     if (ok && !reuse) ok = (fd = open(tmp_path, O_CREAT | O_TRUNC | O_WRONLY, 0644)) >= 0;
     struct tagcache_header hdr = {TAGCACHE_MAGIC, 0, 0};
-    if (ok && !reuse) ok = write_fully(fd, &hdr, sizeof(hdr));
+    if (ok && !reuse) ok = fd_write_all(fd, &hdr, sizeof(hdr));
     char previous[TAGCACHE_PATH_MAX] = "";
     int32_t pos = sizeof(hdr), seek = 0;
     for (int64_t i = 0; ok && i < count; i++) {
@@ -137,7 +137,7 @@ static bool write_commit_tag(int tag, int32_t gen, int master) {
             }
             struct tagfile_entry te = {len, commit_slot_map[key.slot]};
             seek = pos;
-            if (!reuse) ok = write_fully(fd, &te, sizeof(te)) && write_fully(fd, value, (size_t) len);
+            if (!reuse) ok = fd_write_all(fd, &te, sizeof(te)) && fd_write_all(fd, value, (size_t) len);
             pos += sizeof(te) + len;
             hdr.entry_count++;
             snprintf(previous, sizeof(previous), "%s", value);
@@ -194,7 +194,7 @@ static bool build_commit_slot_map(void) {
 
 /* Writes the header and every surviving row of the new master. */
 static bool write_master_rows(int master, const struct master_header *mh) {
-    bool ok = write_fully(master, mh, sizeof(*mh));
+    bool ok = fd_write_all(master, mh, sizeof(*mh));
     for (int32_t slot = 0; ok && slot < ent_count; slot++) {
         struct index_entry idx;
         if (!scan_preserve_unseen && commit_slot_map && commit_slot_map[slot] < 0) continue;

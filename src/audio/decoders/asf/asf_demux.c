@@ -235,6 +235,20 @@ static bool unspread_object(asf_demux_t * d) {
     return true;
 }
 
+/* Gets the buffer ready for an object that comes in fragments. */
+static void begin_object(asf_demux_t * d, uint32_t size, uint32_t out_buf_size) {
+    d->partial_active = false;
+    if (size > out_buf_size && !object_sliceable(d, size, out_buf_size)) return; /* can never be returned */
+    if (size > d->partial_capacity) {
+        free(d->partial);
+        d->partial = malloc(size);
+        d->partial_capacity = d->partial ? size : 0;
+    }
+    d->partial_filled = 0;
+    d->partial_object_size = size;
+    d->partial_active = d->partial != NULL;
+}
+
 /* Reads one payload segment from the packet currently being parsed. If it
  * belongs to a stream other than our chosen audio stream, its bytes are
  * skipped. If it completes a media object (the common case: one payload,
@@ -302,27 +316,11 @@ static bool read_next_segment(asf_demux_t * d, uint8_t * out_buf, uint32_t out_b
         return true;
     }
 
-    if (frag_offset == 0) {
-        if (media_object_size > out_buf_size && !object_sliceable(d, media_object_size, out_buf_size)) {
-            /* Can never be returned to the caller; don't buffer it. */
-            fseek(d->f, (long) frag_size, SEEK_CUR);
-            d->partial_active = false;
-            return true;
-        }
-        if (media_object_size > d->partial_capacity) {
-            free(d->partial);
-            d->partial = malloc(media_object_size);
-            d->partial_capacity = d->partial ? media_object_size : 0;
-        }
-        d->partial_filled = 0;
-        d->partial_object_size = media_object_size;
-        d->partial_active = d->partial != NULL;
-    }
-
+    if (frag_offset == 0) begin_object(d, media_object_size, out_buf_size);
     if (!d->partial_active || frag_offset != d->partial_filled ||
         frag_size > d->partial_capacity - frag_offset) {
-        /* Out-of-order/unexpected fragment -- discard defensively rather
-         * than risk writing past the buffer or reassembling garbage. */
+        /* The object can never be returned, or this is an out-of-order fragment: discard it
+         * rather than risk writing past the buffer or reassembling garbage. */
         fseek(d->f, (long) frag_size, SEEK_CUR);
         d->partial_active = false;
         return true;
@@ -346,6 +344,56 @@ static bool read_next_segment(asf_demux_t * d, uint8_t * out_buf, uint32_t out_b
     }
 
     return true;
+}
+
+static void read_file_properties(asf_demux_t * d, long start) {
+    fseek(d->f, start + 32, SEEK_SET);
+    d->data_packets_total = read_u64le(d->f);
+    fseek(d->f, start + 40, SEEK_SET);
+    d->duration_100ns = read_u64le(d->f);
+    fseek(d->f, start + 56, SEEK_SET);
+    d->preroll_100ns = read_u64le(d->f) * 10000ull; /* preroll is in ms */
+    /* play duration includes the preroll; report only the audio */
+    d->duration_100ns = d->duration_100ns > d->preroll_100ns ? d->duration_100ns - d->preroll_100ns : 0;
+    fseek(d->f, start + 68, SEEK_SET);
+    d->default_packet_size = read_u32le(d->f);
+}
+
+/* Takes the stream if it is audio. */
+static void read_stream_properties(asf_demux_t * d, long start) {
+    FILE * f = d->f;
+    uint8_t stream_type_guid[16] = { 0 }, correction_guid[16] = { 0 };
+    fseek(f, start, SEEK_SET);
+    fread(stream_type_guid, 1, 16, f);
+    fread(correction_guid, 1, 16, f);
+    fseek(f, 8, SEEK_CUR); /* time_offset */
+    uint32_t type_specific_len = read_u32le(f);
+    read_u32le(f); /* error_correction_data_length */
+    uint16_t flags = read_u16le(f);
+    fseek(f, 4, SEEK_CUR); /* reserved */
+    long type_specific_pos = ftell(f);
+    if (!guid_eq(stream_type_guid, GUID_AUDIO_STREAM)) return;
+
+    d->audio_stream_number = flags & 0x7F;
+    d->codec_id = read_u16le(f);
+    d->channels = read_u16le(f);
+    d->sample_rate = read_u32le(f);
+    d->byte_rate = read_u32le(f);
+    d->block_align = read_u16le(f);
+    read_u16le(f); /* bits_per_sample (unused) */
+    uint16_t codec_specific_size = read_u16le(f);
+    if (codec_specific_size > sizeof(d->codec_data)) codec_specific_size = sizeof(d->codec_data);
+    fread(d->codec_data, 1, codec_specific_size, f);
+    d->codec_data_size = codec_specific_size;
+    if (guid_eq(correction_guid, GUID_AUDIO_SPREAD) && type_specific_len < 65536) {
+        fseek(f, type_specific_pos + (long) type_specific_len, SEEK_SET);
+        uint32_t span = read_u8(f), row = read_u16le(f), chunk = read_u16le(f);
+        if (span > 1 && chunk && row > chunk && row % chunk == 0) {
+            d->spread_span = span;
+            d->spread_row = row;
+            d->spread_chunk = chunk;
+        }
+    }
 }
 
 asf_demux_t * asf_demux_open(const char * path) {
@@ -378,59 +426,16 @@ asf_demux_t * asf_demux_open(const char * path) {
         if (next <= pos) break;
 
         if (guid_eq(sub.guid, GUID_FILE_PROPERTIES)) {
-            fseek(f, sub.data_start + 32, SEEK_SET);
-            d->data_packets_total = read_u64le(f);
-            fseek(f, sub.data_start + 40, SEEK_SET);
-            d->duration_100ns = read_u64le(f);
-            fseek(f, sub.data_start + 56, SEEK_SET);
-            d->preroll_100ns = read_u64le(f) * 10000ull; /* preroll is in ms */
-            /* play duration includes the preroll; report only the audio */
-            d->duration_100ns = d->duration_100ns > d->preroll_100ns ? d->duration_100ns - d->preroll_100ns : 0;
-            fseek(f, sub.data_start + 68, SEEK_SET);
-            d->default_packet_size = read_u32le(f);
+            read_file_properties(d, sub.data_start);
         } else if (guid_eq(sub.guid, GUID_STREAM_PROPERTIES) && d->audio_stream_number < 0) {
-            uint8_t stream_type_guid[16] = { 0 }, correction_guid[16] = { 0 };
-            fseek(f, sub.data_start, SEEK_SET);
-            fread(stream_type_guid, 1, 16, f);
-            fread(correction_guid, 1, 16, f);
-            fseek(f, 8, SEEK_CUR); /* time_offset */
-            uint32_t type_specific_len = read_u32le(f);
-            read_u32le(f); /* error_correction_data_length */
-            uint16_t flags = read_u16le(f);
-            fseek(f, 4, SEEK_CUR); /* reserved */
-            long type_specific_pos = ftell(f);
-
-            if (guid_eq(stream_type_guid, GUID_AUDIO_STREAM)) {
-                d->audio_stream_number = flags & 0x7F;
-                d->codec_id = read_u16le(f);
-                d->channels = read_u16le(f);
-                d->sample_rate = read_u32le(f);
-                d->byte_rate = read_u32le(f);
-                d->block_align = read_u16le(f);
-                read_u16le(f); /* bits_per_sample (unused) */
-                uint16_t codec_specific_size = read_u16le(f);
-                if (codec_specific_size > sizeof(d->codec_data)) codec_specific_size = sizeof(d->codec_data);
-                fread(d->codec_data, 1, codec_specific_size, f);
-                d->codec_data_size = codec_specific_size;
-                if (guid_eq(correction_guid, GUID_AUDIO_SPREAD) && type_specific_len < 65536) {
-                    fseek(f, type_specific_pos + (long) type_specific_len, SEEK_SET);
-                    uint32_t span = read_u8(f), row = read_u16le(f), chunk = read_u16le(f);
-                    if (span > 1 && chunk && row > chunk && row % chunk == 0) {
-                        d->spread_span = span;
-                        d->spread_row = row;
-                        d->spread_chunk = chunk;
-                    }
-                }
-            }
+            read_stream_properties(d, sub.data_start);
         }
 
         pos = next;
     }
 
     if (d->audio_stream_number < 0 || d->default_packet_size == 0) {
-        free(d->partial);
-        free(d);
-        fclose(f);
+        asf_demux_close(d);
         return NULL;
     }
 
@@ -439,9 +444,7 @@ asf_demux_t * asf_demux_open(const char * path) {
     fseek(f, header_end, SEEK_SET);
     asf_object_header_t data_obj;
     if (!read_object_header(f, &data_obj) || !guid_eq(data_obj.guid, GUID_DATA)) {
-        free(d->partial);
-        free(d);
-        fclose(f);
+        asf_demux_close(d);
         return NULL;
     }
     d->next_packet_pos = data_obj.data_start + 16 /* file id */ + 8 /* total data packets */ + 2 /* reserved */;
@@ -462,7 +465,6 @@ const uint8_t * asf_demux_get_codec_data(const asf_demux_t * d, uint32_t * out_s
 }
 
 uint64_t asf_demux_get_duration_100ns(const asf_demux_t * d) { return d->duration_100ns; }
-uint64_t asf_demux_get_preroll_100ns(const asf_demux_t * d) { return d->preroll_100ns; }
 uint64_t asf_demux_get_packet_count(const asf_demux_t * d) { return d->data_packets_total; }
 
 void asf_demux_seek_to_packet(asf_demux_t * d, uint64_t packet_index) {

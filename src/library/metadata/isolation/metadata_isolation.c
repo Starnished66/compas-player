@@ -1,5 +1,7 @@
 #define _FILE_OFFSET_BITS 64
 #include "../parsing/metadata.h"
+#include "../../../core/storage/fd_write.h"
+#include "../../../core/process/environ.h"
 #include "../parsing/metadata_parser_internal.h"
 #include "../../artwork/coordinator/artwork_memory.h"
 #include "../../../core/process/subprocess.h"
@@ -135,18 +137,6 @@ static bool read_with_deadline(int fd, void * dst, size_t size,
     return true;
 }
 
-static bool write_all(int fd, const void * src, size_t size) {
-    size_t total = 0;
-    while (total < size) {
-        ssize_t n;
-        do n = write(fd, (const char *) src + total, size - total);
-        while (n < 0 && errno == EINTR);
-        if (n <= 0) return false;
-        total += (size_t) n;
-    }
-    return true;
-}
-
 /* A helper process is disposable; under unexpected memory pressure the
  * kernel should discard it instead of the interactive player. */
 static void metadata_helper_make_disposable(void) {
@@ -171,8 +161,6 @@ static bool read_all(int fd, void * dst, size_t size) {
     return true;
 }
 
-extern char ** environ;
-
 int metadata_scan_worker_run(int request_fd, int response_fd) {
     if (request_fd < 0 || response_fd < 0) return 1;
     (void) setpriority(PRIO_PROCESS, 0, 19);
@@ -188,7 +176,7 @@ int metadata_scan_worker_run(int request_fd, int response_fd) {
 
         track_metadata_t result;
         metadata_read_scan_tags(path, &result);
-        if (!write_all(response_fd, &result, sizeof(result))) return 1;
+        if (!fd_write_all(response_fd, &result, sizeof(result))) return 1;
     }
 }
 
@@ -273,8 +261,8 @@ static void scan_worker_stop_locked(void) {
 }
 
 static bool scan_worker_send_locked(const char * path, uint32_t len) {
-    return write_all(scan_worker_request_fd, &len, sizeof(len)) &&
-           write_all(scan_worker_request_fd, path, len);
+    return fd_write_all(scan_worker_request_fd, &len, sizeof(len)) &&
+           fd_write_all(scan_worker_request_fd, path, len);
 }
 
 bool metadata_read_isolated(const char * path, track_metadata_t * out, int timeout_ms) {
@@ -388,30 +376,21 @@ int metadata_artwork_helper_run(const char * path, int output_fd, artwork_priori
     result.picture_data = NULL;
     result.lyrics = NULL;
 
-    bool ok = write_all(output_fd, &result, sizeof(result));
+    bool ok = fd_write_all(output_fd, &result, sizeof(result));
     if (ok && picture_size > 0)
-        ok = picture && write_all(output_fd, picture, picture_size);
+        ok = picture && fd_write_all(output_fd, picture, picture_size);
     free(picture);
     free(lyrics);
     close(output_fd);
     return ok ? 0 : 1;
 }
 
-static metadata_artwork_result_t metadata_read_artwork_isolated_impl(const char * path,
-                                                                     track_metadata_t * out,
-                                                                     int timeout_ms,
-                                                                     artwork_priority_t prio) {
-    memset(out, 0, sizeof(*out));
-    if (!path || !path[0] || timeout_ms <= 0) return METADATA_ARTWORK_TEMPORARY_FAILURE;
-
-    reap_abandoned_metadata_children(&artwork_child_pool);
-    if (!abandoned_metadata_child_capacity_available(&artwork_child_pool))
-        return METADATA_ARTWORK_TEMPORARY_FAILURE;
-
+/* Starts the helper for one file. Returns the end of the pipe its answer comes from, or -1. */
+static int start_artwork_helper(const char * path, artwork_priority_t prio, pid_t * pid) {
     /* O_CLOEXEC so neither end leaks into any other child spawned meanwhile;
      * the write end is explicitly re-inherited by the helper below. */
     int pipefd[2];
-    if (pipe2(pipefd, O_CLOEXEC) != 0) return METADATA_ARTWORK_TEMPORARY_FAILURE;
+    if (pipe2(pipefd, O_CLOEXEC) != 0) return -1;
     char output_fd_arg[24];
     snprintf(output_fd_arg, sizeof(output_fd_arg), "%d", pipefd[1]);
     char prio_arg[8];
@@ -433,26 +412,42 @@ static metadata_artwork_result_t metadata_read_artwork_isolated_impl(const char 
         NULL,
     };
     posix_spawn_file_actions_t fa;
-    pid_t pid = -1;
     int spawn_rc = posix_spawn_file_actions_init(&fa);
     if (spawn_rc == 0) {
         spawn_rc = posix_spawn_file_actions_adddup2(&fa, pipefd[1], pipefd[1]);
         if (spawn_rc == 0) spawn_rc = subprocess_close_inherited_fds_action(&fa);
-        if (spawn_rc == 0) spawn_rc = posix_spawn(&pid, "/proc/self/exe", &fa, NULL, argv, environ);
+        if (spawn_rc == 0) spawn_rc = posix_spawn(pid, "/proc/self/exe", &fa, NULL, argv, environ);
         posix_spawn_file_actions_destroy(&fa);
     }
     if (spawn_rc != 0) {
         close(pipefd[0]);
         close(pipefd[1]);
-        return METADATA_ARTWORK_TEMPORARY_FAILURE;
+        return -1;
     }
 
     close(pipefd[1]);
+    return pipefd[0];
+}
+
+static metadata_artwork_result_t metadata_read_artwork_isolated_impl(const char * path,
+                                                                     track_metadata_t * out,
+                                                                     int timeout_ms,
+                                                                     artwork_priority_t prio) {
+    memset(out, 0, sizeof(*out));
+    if (!path || !path[0] || timeout_ms <= 0) return METADATA_ARTWORK_TEMPORARY_FAILURE;
+
+    reap_abandoned_metadata_children(&artwork_child_pool);
+    if (!abandoned_metadata_child_capacity_available(&artwork_child_pool))
+        return METADATA_ARTWORK_TEMPORARY_FAILURE;
+
+    pid_t pid = -1;
+    int read_fd = start_artwork_helper(path, prio, &pid);
+    if (read_fd < 0) return METADATA_ARTWORK_TEMPORARY_FAILURE;
     struct timespec start;
     clock_gettime(CLOCK_MONOTONIC, &start);
 
     track_metadata_t result;
-    bool ok = read_with_deadline(pipefd[0], &result, sizeof(result), &start, timeout_ms);
+    bool ok = read_with_deadline(read_fd, &result, sizeof(result), &start, timeout_ms);
     metadata_artwork_result_t outcome = METADATA_ARTWORK_TEMPORARY_FAILURE;
     uint8_t * picture = NULL;
     if (ok && result.picture_size > EMBEDDED_COVER_MAX_BYTES) {
@@ -469,9 +464,9 @@ static metadata_artwork_result_t metadata_read_artwork_isolated_impl(const char 
          * comment). */
         picture = artwork_check_memory_admission(prio, result.picture_size)
             ? malloc(result.picture_size) : NULL;
-        ok = picture && read_with_deadline(pipefd[0], picture, result.picture_size, &start, timeout_ms);
+        ok = picture && read_with_deadline(read_fd, picture, result.picture_size, &start, timeout_ms);
     }
-    close(pipefd[0]);
+    close(read_fd);
 
     if (ok) {
         result.picture_data = picture;
@@ -490,11 +485,8 @@ static metadata_artwork_result_t metadata_read_artwork_isolated_impl(const char 
             if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
                 free(out->picture_data);
                 memset(out, 0, sizeof(*out));
-                return outcome == METADATA_ARTWORK_INVALID
-                    ? METADATA_ARTWORK_INVALID
-                    : outcome == METADATA_ARTWORK_TOO_LARGE
-                    ? METADATA_ARTWORK_TOO_LARGE
-                    : METADATA_ARTWORK_TEMPORARY_FAILURE;
+                bool settled = outcome == METADATA_ARTWORK_INVALID || outcome == METADATA_ARTWORK_TOO_LARGE;
+                return settled ? outcome : METADATA_ARTWORK_TEMPORARY_FAILURE;
             }
             return outcome;
         }

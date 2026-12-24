@@ -1,4 +1,6 @@
 #include "wifi_status.h"
+#include "../../core/time/monotonic.h"
+#include "wifi_internal.h"
 #include "../../core/process/subprocess.h"
 
 #include <errno.h>
@@ -13,24 +15,12 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define WIFI_INTERFACE "wlan0"
-#define WIFI_QUERY_TIMEOUT_MS 1500
-
 #define WPA_CTRL_SOCKET "/var/run/wpa_supplicant/" WIFI_INTERFACE
-
-/* Asks wpa_supplicant over its control socket, the same datagram exchange wpa_cli performs, without
- * spawning a process every status poll. Returns false on any problem (no socket, no reply, FAIL,
- * oversized reply) and the caller then runs wpa_cli exactly as before. */
-static int64_t wpa_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
 
 /* Waits for `events` on fd until the shared deadline; false on timeout or error. */
 static bool wpa_wait(int fd, short events, int64_t deadline) {
     for (;;) {
-        int64_t remaining = deadline - wpa_now_ms();
+        int64_t remaining = deadline - (int64_t) monotonic_ms();
         if (remaining <= 0) return false;
         struct pollfd pfd = { .fd = fd, .events = events };
         int pr = poll(&pfd, 1, (int) remaining);
@@ -69,13 +59,16 @@ void wifi_wpa_ctrl_close(int fd) {
     close(fd);
 }
 
+/* Asks wpa_supplicant over its control socket, the same datagram exchange wpa_cli performs, without
+ * spawning a process every status poll. Returns false on any problem (no socket, no reply, FAIL,
+ * oversized reply) and the caller then runs wpa_cli exactly as before. */
 bool wifi_wpa_ctrl_request(int fd, const char * command, char * out_buf, size_t out_buf_size, int timeout_ms) {
     /* One deadline for send and receive together. */
-    int64_t deadline = wpa_now_ms() + timeout_ms;
+    int64_t deadline = (int64_t) monotonic_ms() + timeout_ms;
     size_t len = strlen(command);
     bool sent = false;
     for (;;) {
-        if (wpa_now_ms() >= deadline) break; /* checked before every attempt, retries after EINTR included */
+        if ((int64_t) monotonic_ms() >= deadline) break; /* checked before every attempt, retries after EINTR included */
         ssize_t n = send(fd, command, len, MSG_DONTWAIT);
         if (n == (ssize_t) len) { sent = true; break; }
         if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) break;

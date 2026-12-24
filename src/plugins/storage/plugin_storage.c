@@ -1,4 +1,5 @@
 #include "plugin_storage.h"
+#include "../../core/math/byte_order.h"
 #include "../manager/plugin_internal.h"
 #include "../../core/persistence/storage_paths.h"
 
@@ -15,7 +16,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
 
 #define PLUGIN_STORAGE_VALUE_MAX (256U * 1024U)
 #define PLUGIN_STORAGE_KEYS_MAX 500
@@ -190,10 +190,6 @@ bool plugin_storage_path_is_reserved(const char * path) {
     return path_is_under(path_r, root_r);
 }
 
-static uint32_t le32(const unsigned char * p) {
-    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
-}
-
 static void put_le32(unsigned char * p, uint32_t v) {
     p[0] = (unsigned char) v;
     p[1] = (unsigned char) (v >> 8);
@@ -266,7 +262,7 @@ static bool pack_record(const char * key, const char * value, size_t value_len, 
 static bool unpack_record(const unsigned char * buf, size_t len, char * key_out, size_t key_out_size,
                           char ** value_out, size_t * value_len) {
     if (len < 8 || memcmp(buf, PLUGIN_STORAGE_MAGIC, 4) != 0) return false;
-    uint32_t key_len = le32(buf + 4);
+    uint32_t key_len = load_le32(buf + 4);
     if (key_len == 0 || key_len > PLUGIN_STORAGE_KEY_MAX || 8 + key_len > len) return false;
     if (key_len + 1 > key_out_size) return false;
     memcpy(key_out, buf + 8, key_len);

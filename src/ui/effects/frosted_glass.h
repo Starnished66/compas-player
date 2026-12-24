@@ -9,10 +9,8 @@
 extern "C" {
 #endif
 
-/* Shared pixel-math primitives used as building blocks for both the player screen's
- * frosted glass reflection panel and the lyrics screen's fullscreen backdrop blur effects. */
-
-void box_blur_1d(const uint8_t * src, uint8_t * dst, int length, int stride, int radius);
+/* Shared pixel math of the player's frosted glass panel and the lock screen's
+ * blurred backdrop. */
 
 /* Synchronous one-shot screen blur for live popup backdrops: snapshots `source_screen`, downsamples to
  * work_width x work_height, runs separable RGB box blur (blur_radius, blur_passes), bilinear-upscales to
@@ -36,20 +34,9 @@ uint8_t * frosted_glass_blur_rgb565(const uint16_t * source,
                                     int darken_num, int darken_den,
                                     bool mirror_y);
 
-/* Cancelable variant for background work that may become obsolete while
- * downsampling, blurring, or upscaling. Returns NULL when cancelled or on
- * failure; uninterrupted output is byte-identical to the legacy function. */
 typedef bool (*frosted_glass_cancel_fn)(void * user_data);
-uint8_t * frosted_glass_blur_rgb565_cancelable(const uint16_t * source,
-                                               int source_width, int source_height,
-                                               int out_width, int out_height,
-                                               int blur_radius, int blur_passes,
-                                               int darken_num, int darken_den,
-                                               bool mirror_y,
-                                               frosted_glass_cancel_fn cancel_cb,
-                                               void * user_data);
-
-/* As above, then blends every output pixel toward tint_rgb by
+/* As above for background work that may become obsolete (NULL when cancelled
+ * or on failure), and blends every output pixel toward tint_rgb by
  * tint_weight/256 before dithering (zero weight: no tint). With a nonzero
  * overlay_weight a second RGB565 plane follows the base plane, with the
  * overlay also blended in before dithering; otherwise only the base plane

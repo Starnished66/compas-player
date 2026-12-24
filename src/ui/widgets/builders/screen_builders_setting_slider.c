@@ -113,12 +113,6 @@ static lv_obj_t * build_row_card(lv_obj_t * parent) {
     return card;
 }
 
-lv_obj_t * build_setting_label_card(lv_obj_t * parent, const char * label, lv_obj_t ** out_row) {
-    lv_obj_t * card = build_row_card(parent);
-    *out_row = build_label_row(card, label, NULL);
-    return card;
-}
-
 lv_obj_t * build_setting_hint(lv_obj_t * parent, const char * text) {
     lv_obj_t * note = styled_label(parent, text, GUI_FONT_ROLE_SUBTEXT, &style_theme_text_muted);
     lv_obj_set_width(note, ui_list_row_width() - 2 * GUI_TEXT_INSET);

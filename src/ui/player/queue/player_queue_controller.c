@@ -19,7 +19,7 @@
 /* Where the current playlist came from. Deliberately NOT derived
  * from `playlist` itself: that's just a flat array of paths with no
  * memory of which screen/group built it. Each interactive play-launch
- * site (all_songs_row_click_cb, group_song_row_click_cb,
+ * site (all_songs_row_click_cb, group_play_at,
  * files_search_row_click_cb, on_file_browser_selected) calls the
  * matching set_player_source_*() helper right before on_file_selected();
  * the Subsonic-download and DLNA-cast play sites call
@@ -29,24 +29,24 @@
 
 player_source_kind_t player_source_kind = PLAYER_SOURCE_NONE;
 
-int player_source_all_songs_index = -1; /* row index into all_songs_list -- the DB's own title-sorted order */
-int player_source_recently_added_index = -1; /* row index into recently_added_list -- the DB's own first_seen-DESC order */
+static int player_source_all_songs_index = -1; /* row index into all_songs_list -- the DB's own title-sorted order */
+static int player_source_recently_added_index = -1; /* row index into recently_added_list -- the DB's own first_seen-DESC order */
 
 /* Own copy of the group's song entries at the moment playback started --
  * group_songs_entries/count/title_label themselves just describe
- * whichever group gui_library_get_group_songs_screen() CURRENTLY shows, which can change
+ * whichever group the group screen CURRENTLY shows, which can change
  * (browsing to a different artist/album, or a library rescan) before the
  * playback continues. group_song_entry_t (gui.c further down) is
  * declared after this point in the file -- forward-declared here since
  * this struct only needs a pointer to it, not its layout. */
 /* group_song_entry_t defined in gui_library.h */
-char * player_source_group_title = NULL;
-group_song_entry_t * player_source_group_entries = NULL;
-int player_source_group_count = 0;
-int player_source_group_pos = -1; /* row index within the group */
+static char * player_source_group_title = NULL;
+static group_song_entry_t * player_source_group_entries = NULL;
+static int player_source_group_count = 0;
+static int player_source_group_pos = -1; /* row index within the group */
 
-char player_source_file_browser_dir[PATH_MAX];
-int player_source_file_browser_row = -1;
+static char player_source_file_browser_dir[PATH_MAX];
+static int player_source_file_browser_row = -1;
 
 /* Queue ordering lives in player_queue_model; these semantic wrappers retain
  * the GUI-facing transition entry points and supply the current explicit mode. */
@@ -109,17 +109,12 @@ static bool queue_batch_fits_budget(const char * const *paths, int count,
     return total <= memory_limit;
 }
 
-bool gui_player_queue_try_add_many_bounded(const char * const *paths, int count,
-                                           size_t staging_bytes, size_t memory_limit) {
-    if (!queue_batch_fits_budget(paths, count, staging_bytes, memory_limit)) return false;
-    return gui_player_queue_try_add_many(paths, count);
-}
-
 static void player_source_set_resume(int kind, const char * name) {
     current_settings.last_source_kind = kind;
     snprintf(current_settings.last_source_name, sizeof(current_settings.last_source_name), "%s", name);
 }
 
+/* Adds all of the paths or none; false when they do not fit. */
 static bool queue_try_add_many(const char * const *paths, int count, bool announce) {
     if (audio_consume_track_advanced()) gui_player_handle_auto_advance();
     int old_count = player_queue_model_count();
@@ -170,7 +165,9 @@ static bool queue_try_add_many(const char * const *paths, int count, bool announ
     return true;
 }
 
-bool gui_player_queue_try_add_many(const char * const *paths, int count) {
+bool gui_player_queue_try_add_many_bounded(const char * const *paths, int count,
+                                           size_t staging_bytes, size_t memory_limit) {
+    if (!queue_batch_fits_budget(paths, count, staging_bytes, memory_limit)) return false;
     return queue_try_add_many(paths, count, true);
 }
 
@@ -179,8 +176,10 @@ bool gui_player_queue_try_add_many_quiet(const char * const *paths, int count) {
 }
 
 void gui_player_queue_add_many(const char * const * paths, int count) {
-    (void) gui_player_queue_try_add_many(paths, count);
+    (void) queue_try_add_many(paths, count, true);
 }
+
+static void on_file_selected_at(char ** new_playlist, int count, int selected_index, double start_seconds);
 
 void on_file_selected(char ** new_playlist, int count, int selected_index) {
     on_file_selected_at(new_playlist, count, selected_index, 0.0);
@@ -191,7 +190,7 @@ void on_file_selected(char ** new_playlist, int count, int selected_index) {
  * was queued against the OLD playlist[] -- those array positions no longer
  * mean anything once the array itself has been replaced. Matches every other
  * music app: starting something new clears "Up Next". */
-void on_file_selected_at(char ** new_playlist, int count, int selected_index, double start_seconds) {
+static void on_file_selected_at(char ** new_playlist, int count, int selected_index, double start_seconds) {
     if (!gui_player_local_playback_allowed()) {
         for (int i = 0; i < count; i++) free(new_playlist[i]);
         free(new_playlist);

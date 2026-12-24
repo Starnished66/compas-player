@@ -3,6 +3,7 @@
  * off on a clean exit. */
 
 #include "../../hardware/power/charge_boot.h"
+#include "../../core/process/environ.h"
 #include "../../core/persistence/settings_file_flag.h"
 #include "../../core/system/lifecycle/sd_release.h"
 #include "../scan/scanner.h"
@@ -31,8 +32,6 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-
-extern char ** environ;
 
 #define COLOR_BG fb_rgb(0x12, 0x12, 0x12)
 

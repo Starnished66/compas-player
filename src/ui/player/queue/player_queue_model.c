@@ -313,12 +313,6 @@ bool player_queue_model_display_snapshot(int mode, player_queue_display_snapshot
     return true;
 }
 
-void player_queue_model_display_snapshot_free(player_queue_display_snapshot_t *snapshot) {
-    if (!snapshot) return;
-    free(snapshot->display_order);
-    *snapshot = (player_queue_display_snapshot_t){0};
-}
-
 bool player_queue_model_try_add_many(const char *const *new_paths, int count,
                                      int mode, int *added_out) {
     (void)mode;

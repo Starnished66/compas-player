@@ -25,7 +25,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PLAYLISTS_DIR MUSIC_ROOT_DIR "/Playlists"
 
 typedef enum {
     PLAYLIST_NAME_TARGET_NONE,
@@ -575,18 +574,18 @@ void gui_playlists_poll(void) {
 void gui_playlists_teardown_popups(void) {
     gui_popup_teardown(&playlist_delete_popup);
     if (playlist_context_menu_backdrop) gui_popup_backdrop_hide(playlist_context_menu_backdrop);
-    if (playlist_context_menu_popup) { lv_obj_delete(playlist_context_menu_popup); playlist_context_menu_popup = NULL; }
-    if (playlist_context_menu_backdrop) { lv_obj_delete(playlist_context_menu_backdrop); playlist_context_menu_backdrop = NULL; }
+    ui_delete(&playlist_context_menu_popup);
+    ui_delete(&playlist_context_menu_backdrop);
 }
 
 void gui_playlists_teardown_saved_screen(void) {
-    if (playlists_screen) { lv_obj_delete(playlists_screen); playlists_screen = NULL; }
+    ui_delete(&playlists_screen);
     playlists_refresh_icon = NULL;
     playlists_list = NULL;
 }
 
 void gui_playlists_teardown_add_screen(void) {
-    if (add_to_playlist_screen) { lv_obj_delete(add_to_playlist_screen); add_to_playlist_screen = NULL; }
+    ui_delete(&add_to_playlist_screen);
     add_to_playlist_list = NULL;
 }
 

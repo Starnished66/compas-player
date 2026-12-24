@@ -14,12 +14,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define MANIFEST_LIMIT (16u << 10)
-
-static void set_error(char * error, size_t size, const char * text) {
-    if (error && size) snprintf(error, size, "%s", text);
-}
-
 const char * app_board_id(void) {
 #if defined(BOARD_R3PROII)
     return "r3proii";
@@ -46,7 +40,7 @@ static bool plain_name(const char * s, size_t max) {
            strcmp(s, "..") != 0;
 }
 
-static bool extension_valid(const char * s) {
+bool app_extension_valid(const char * s) {
     if (!s || !*s || strlen(s) > 7) return false;
     for (; *s; s++) {
         if (!store_ascii_lower(*s) && !store_ascii_digit(*s)) return false;
@@ -66,7 +60,7 @@ static bool parse_opens(const cJSON * root, app_manifest_t * m) {
     if (!cJSON_IsArray(opens) || n > APP_MAX_OPENS) return false;
     for (int i = 0; i < n; i++) {
         const cJSON * e = cJSON_GetArrayItem(opens, i);
-        if (!cJSON_IsString(e) || !extension_valid(e->valuestring)) return false;
+        if (!cJSON_IsString(e) || !app_extension_valid(e->valuestring)) return false;
         snprintf(m->opens[i], sizeof(m->opens[i]), "%s", e->valuestring);
     }
     m->opens_count = n;
@@ -97,7 +91,7 @@ static bool parse_boards(const cJSON * root, app_manifest_t * m) {
 }
 
 bool app_manifest_parse(const char * json, size_t length, app_manifest_t * out, char * error, size_t error_size) {
-    set_error(error, error_size, "invalid manifest");
+    store_error_text(error, error_size, "invalid manifest");
     if (!json || !out || length > MANIFEST_LIMIT) return false;
     cJSON * root = cJSON_ParseWithLength(json, length);
     bool ok = false;
@@ -113,23 +107,23 @@ bool app_manifest_parse(const char * json, size_t length, app_manifest_t * out, 
     uint32_t protocol;
 
     if (!cJSON_IsObject(root)) {
-        set_error(error, error_size, "not a JSON object");
+        store_error_text(error, error_size, "not a JSON object");
     } else if (!store_json_uint(root, "protocol", 0, UINT32_MAX, &protocol) || protocol != APP_PROTOCOL) {
-        set_error(error, error_size, "unsupported protocol");
+        store_error_text(error, error_size, "unsupported protocol");
     } else if (!app_id_valid(id)) {
-        set_error(error, error_size, "bad id");
+        store_error_text(error, error_size, "bad id");
     } else if (!store_safe_text(name, 64, false) || !store_safe_text(version, 31, false)) {
-        set_error(error, error_size, "bad name or version");
+        store_error_text(error, error_size, "bad name or version");
     } else if (!plain_name(exec, 63)) {
-        set_error(error, error_size, "bad exec");
+        store_error_text(error, error_size, "bad exec");
     } else if (store_json_field(root, "icon") && (!plain_name(icon, 63) || !has_png_suffix(icon))) {
-        set_error(error, error_size, "bad icon");
+        store_error_text(error, error_size, "bad icon");
     } else if (memory && !cJSON_IsBool(memory)) {
-        set_error(error, error_size, "bad free_player_memory");
+        store_error_text(error, error_size, "bad free_player_memory");
     } else if (!parse_opens(root, &m)) {
-        set_error(error, error_size, "bad opens");
+        store_error_text(error, error_size, "bad opens");
     } else if (!parse_boards(root, &m)) {
-        set_error(error, error_size, "bad boards");
+        store_error_text(error, error_size, "bad boards");
     } else {
         snprintf(m.id, sizeof(m.id), "%s", id);
         snprintf(m.name, sizeof(m.name), "%s", name);
@@ -138,7 +132,7 @@ bool app_manifest_parse(const char * json, size_t length, app_manifest_t * out, 
         snprintf(m.icon, sizeof(m.icon), "%s", icon ? icon : "");
         m.free_player_memory = cJSON_IsTrue(memory);
         *out = m;
-        set_error(error, error_size, "");
+        store_error_text(error, error_size, "");
         ok = true;
     }
     cJSON_Delete(root);
@@ -186,7 +180,7 @@ const char * app_launch_file_check(const char * sd_root, const app_manifest_t * 
     return NULL;
 }
 
-static bool read_small_file(const char * path, char ** data, size_t * length) {
+bool app_manifest_read(const char * path, char ** data, size_t * length) {
     FILE * f = fopen(path, "rb");
     if (!f) return false;
     char * buffer = malloc(MANIFEST_LIMIT + 1);
@@ -250,13 +244,13 @@ bool app_manifest_load_dir(const char * dir, const char * expected_id, app_manif
                            size_t error_size) {
     char path[512];
     if (snprintf(path, sizeof(path), "%s/app.json", dir) >= (int) sizeof(path)) {
-        set_error(error, error_size, "path too long");
+        store_error_text(error, error_size, "path too long");
         return false;
     }
     char * json;
     size_t length;
-    if (!read_small_file(path, &json, &length)) {
-        set_error(error, error_size, "no readable app.json");
+    if (!app_manifest_read(path, &json, &length)) {
+        store_error_text(error, error_size, "no readable app.json");
         return false;
     }
     app_manifest_t m;
@@ -264,15 +258,15 @@ bool app_manifest_load_dir(const char * dir, const char * expected_id, app_manif
     free(json);
     if (!ok) return false;
     if (strcmp(m.id, expected_id) != 0) {
-        set_error(error, error_size, "id does not match folder");
+        store_error_text(error, error_size, "id does not match folder");
         return false;
     }
     if (!plain_file_in(dir, m.exec, path, sizeof(path)) || access(path, X_OK) != 0) {
-        set_error(error, error_size, "exec missing or not executable");
+        store_error_text(error, error_size, "exec missing or not executable");
         return false;
     }
     if (!static_elf(path)) {
-        set_error(error, error_size, "exec is not a static ELF program");
+        store_error_text(error, error_size, "exec is not a static ELF program");
         return false;
     }
     if (m.icon[0] && !plain_file_in(dir, m.icon, path, sizeof(path))) m.icon[0] = '\0';

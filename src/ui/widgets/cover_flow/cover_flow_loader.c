@@ -2,11 +2,11 @@
 #include "../../library/browse/gui_album_cover.h"
 #include "../../../core/process/worker_thread.h"
 #include "../../../core/ui/display/ui_wake.h"
+#include "../../../core/system/runtime/crash_altstack.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-extern void install_thread_crash_altstack(void) __attribute__((weak));
 
 #define LOADER_STACK (512 * 1024)
 

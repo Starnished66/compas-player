@@ -52,7 +52,6 @@ void copy_bounded(char * dst, size_t dst_size, const char * src, size_t src_len)
 void set_tag_text(char * dst, size_t dst_size, bool * has, const char * v, size_t n);
 void set_sequence(track_metadata_t * out, bool disc, int number);
 uint32_t read_be32(const uint8_t * b, bool synchsafe);
-uint64_t read_u64be(const uint8_t * b);
 void apply_sequence_text(track_metadata_t * out, bool disc, const char * value, size_t value_len);
 void apply_original_year(track_metadata_t * out, const char * value, size_t value_len);
 void apply_release_year(track_metadata_t * out, const char * value, size_t value_len, bool canonical_date);

@@ -9,13 +9,13 @@
 #include "../../../library/metadata/db/metadata_db.h"
 #include "../../../core/process/worker_thread.h"
 #include "../../../core/ui/display/ui_wake.h"
+#include "../../../core/system/runtime/crash_altstack.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
 
-extern void install_thread_crash_altstack(void) __attribute__((weak));
 
 #define COVER_JOB_STACK (512 * 1024)
 #define COVER_SOURCE_MAX_BYTES (4U * 1024U * 1024U)

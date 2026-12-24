@@ -388,15 +388,56 @@ static int append_launch_header(boot_trace_t *trace)
 	return append_record(trace, line, (size_t)length);
 }
 
+/* On an error the caller closes what was opened. */
+static int take_lock(boot_trace_t *trace, int dir_fd, const char *lock_name,
+		     int *lock_created)
+{
+	struct stat st;
+
+	if (fstatat(dir_fd, lock_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+		if (errno != ENOENT)
+			return negative_errno();
+		*lock_created = 1;
+	}
+	trace->lock_fd = openat(dir_fd, lock_name,
+		O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (trace->lock_fd < 0)
+		return negative_errno();
+	if (fstat(trace->lock_fd, &st) != 0)
+		return negative_errno();
+	if (!S_ISREG(st.st_mode))
+		return -EINVAL;
+	if (flock(trace->lock_fd, LOCK_EX | LOCK_NB) != 0)
+		return negative_errno();
+	return 0;
+}
+
+static int create_log(boot_trace_t *trace, const struct boot_trace_dir *dir)
+{
+	struct stat st;
+
+	trace->fd = openat(dir->fd, dir->base,
+		O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
+		0600);
+	if (trace->fd < 0)
+		return negative_errno();
+	if (fstat(trace->fd, &st) != 0)
+		return negative_errno();
+	if (!S_ISREG(st.st_mode))
+		return -EINVAL;
+	if (fsync(dir->fd) != 0)
+		return negative_errno();
+	return 0;
+}
+
 int boot_trace_open(boot_trace_t *trace, const char *absolute_path)
 {
 	int incoming_errno = errno;
 	struct boot_trace_dir dir = { -1, { 0 } };
 	char lock_name[NAME_MAX + 1U];
 	int present[9] = { 0 };
-	int lock_created = 0, file_created = 0;
+	int lock_created = 0;
 	int rc;
-	struct stat st;
 
 	if (!trace) {
 		errno = incoming_errno;
@@ -428,31 +469,9 @@ int boot_trace_open(boot_trace_t *trace, const char *absolute_path)
 	rc = validate_trace_names(dir.fd, dir.base, lock_name, present);
 	if (rc)
 		goto done;
-	if (fstatat(dir.fd, lock_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-		if (errno != ENOENT) {
-			rc = negative_errno();
-			goto done;
-		}
-		lock_created = 1;
-	}
-	trace->lock_fd = openat(dir.fd, lock_name,
-		O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-	if (trace->lock_fd < 0) {
-		rc = negative_errno();
+	rc = take_lock(trace, dir.fd, lock_name, &lock_created);
+	if (rc)
 		goto done;
-	}
-	if (fstat(trace->lock_fd, &st) != 0) {
-		rc = negative_errno();
-		goto done;
-	}
-	if (!S_ISREG(st.st_mode)) {
-		rc = -EINVAL;
-		goto done;
-	}
-	if (flock(trace->lock_fd, LOCK_EX | LOCK_NB) != 0) {
-		rc = negative_errno();
-		goto done;
-	}
 	/* Recheck under the lock to catch another launcher that completed between
 	 * the no-side-effect preflight and lock acquisition. */
 	rc = validate_trace_names(dir.fd, dir.base, lock_name, present);
@@ -470,26 +489,9 @@ int boot_trace_open(boot_trace_t *trace, const char *absolute_path)
 		goto done;
 	}
 	memcpy(trace->path, absolute_path, strlen(absolute_path) + 1U);
-	trace->fd = openat(dir.fd, dir.base,
-		O_WRONLY | O_APPEND | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
-		0600);
-	file_created = trace->fd >= 0;
-	if (trace->fd < 0) {
-		rc = negative_errno();
+	rc = create_log(trace, &dir);
+	if (rc)
 		goto done;
-	}
-	if (fstat(trace->fd, &st) != 0) {
-		rc = negative_errno();
-		goto done;
-	}
-	if (!S_ISREG(st.st_mode)) {
-		rc = -EINVAL;
-		goto done;
-	}
-	if (file_created && fsync(dir.fd) != 0) {
-		rc = negative_errno();
-		goto done;
-	}
 	rc = make_launch_id(trace->launch_id);
 	if (rc)
 		goto done;
@@ -603,12 +605,7 @@ void boot_trace_close(boot_trace_t *trace)
 	errno = incoming_errno;
 }
 
-bool logging_enabled_in_settings_path(const char *path)
-{
-	return settings_file_flag_at(path, "db_logging_enabled");
-}
-
 bool logging_enabled_in_settings_file(void)
 {
-	return logging_enabled_in_settings_path(SETTINGS_FILE_FLAG_PATH);
+	return settings_file_flag_at(SETTINGS_FILE_FLAG_PATH, "db_logging_enabled");
 }

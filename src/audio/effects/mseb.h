@@ -19,7 +19,6 @@ typedef struct {
 /* Transient plugin-owned settings. Validation is all-or-nothing. */
 bool mseb_set_config(const mseb_config_t * config);
 void mseb_get_config(mseb_config_t * config);
-void mseb_reset(void);
 void mseb_note_pcm_discontinuity(void);
 
 /* PCM owner only. Return true when MSEB owns tone processing for this block;

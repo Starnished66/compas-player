@@ -1,6 +1,7 @@
 #pragma once
 
 #include "library_thumbnails.h"
+#include "../../core/system/runtime/crash_altstack.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -208,7 +209,6 @@ bool queue_match_list(const album_thumbnail_request_t * req, const void * ctx);
 void album_thumbnail_queue_remove(thumbnail_key_kind_t key_kind, uint64_t key);
 void album_thumbnail_queue_remove_artist(uint64_t key, metadata_db_group_kind_t group_kind);
 void queue_thumbnail(lv_obj_t * list, int logical_index, thumbnail_key_kind_t key_kind, uint64_t key, int64_t representative_song_id, const char * path, metadata_db_group_kind_t artist_group_kind, const char * artist_name);
-void album_thumbnail_poll_cb(lv_timer_t * timer);
 
 /* Defined in library_thumbnails_warmer.c */
 bool album_thumb_gen_cached_key(thumbnail_key_kind_t key_kind, uint64_t key);
@@ -229,8 +229,6 @@ bool album_thumb_gen_warm_first_screens(int my_generation);
 bool prewarm_poll(void);
 void prewarm_discard(void);
 void prewarm_start_waiting(void);
-
-extern void install_thread_crash_altstack(void);
 
 static inline void album_thumbnail_cache_epoch_advance(void) {
     atomic_fetch_add(&album_thumbnail_cache_epoch, 1);

@@ -307,11 +307,8 @@ static lv_draw_buf_t * snapshot_private_label(lv_obj_t * source, int32_t width, 
     return frame;
 }
 
-static bool make_proxy(label_proxy_t * proxy) {
-    lv_obj_t * label = proxy->label;
-    if (lv_obj_has_flag(label, LV_OBJ_FLAG_HIDDEN) || !lv_label_get_text(label) || !lv_label_get_text(label)[0]) return false;
-    lv_obj_t * parent = lv_obj_get_parent(label);
-    if (!parent) return false;
+/* Whether hiding the label and moving a picture of it instead looks the same. */
+static bool label_can_be_pictured(lv_obj_t * label, lv_obj_t * parent) {
     lv_align_t alignment = lv_obj_get_style_align(label, LV_PART_MAIN);
     if (alignment != LV_ALIGN_DEFAULT && alignment != LV_ALIGN_TOP_LEFT) return false;
     if (lv_obj_get_style_layout(parent, LV_PART_MAIN) != LV_LAYOUT_NONE &&
@@ -335,7 +332,26 @@ static bool make_proxy(label_proxy_t * proxy) {
         label_has_custom_drawing(label)) return false;
     for (lv_obj_t * ancestor = label; ancestor; ancestor = lv_obj_get_parent(ancestor))
         if (lv_obj_get_style_opa(ancestor, LV_PART_MAIN) != LV_OPA_COVER) return false;
+    return true;
+}
 
+/* Extends low and high to the values the animation goes through. */
+static void widen_range(const label_animation_t * animation, int32_t * low, int32_t * high) {
+    if (!animation) return;
+    *low = LV_MIN3(*low, animation->transition.start_value, animation->transition.end_value);
+    *high = LV_MAX3(*high, animation->transition.start_value, animation->transition.end_value);
+}
+
+static bool grow_capture(const label_animation_t * animation, int32_t shown, int32_t * capture) {
+    if (!animation) return true;
+    if (animation->transition.start_value <= 0 || animation->transition.end_value <= 0) return false;
+    int32_t low = shown;
+    widen_range(animation, &low, capture);
+    return (int64_t) *capture <= (int64_t) shown * 4;
+}
+
+static bool measure_label(label_proxy_t * proxy) {
+    lv_obj_t * label = proxy->label;
     proxy->long_mode = lv_label_get_long_mode(label);
     proxy->x = lv_obj_get_x(label);
     proxy->y = lv_obj_get_y(label);
@@ -348,37 +364,23 @@ static bool make_proxy(label_proxy_t * proxy) {
         LV_COORD_IS_PCT(authored_width) || LV_COORD_IS_PCT(authored_height)) return false;
     proxy->capture_width = proxy->width;
     proxy->capture_height = proxy->height;
-    label_animation_t * width_anim = find_animation(proxy, LV_STYLE_WIDTH);
-    if (width_anim) {
-        if (width_anim->transition.start_value <= 0 || width_anim->transition.end_value <= 0) return false;
-        if (width_anim->transition.start_value > proxy->capture_width)
-            proxy->capture_width = width_anim->transition.start_value;
-        if (width_anim->transition.end_value > proxy->capture_width)
-            proxy->capture_width = width_anim->transition.end_value;
-        if ((int64_t) proxy->capture_width > (int64_t) proxy->width * 4) return false;
-    }
-    label_animation_t * height_anim = find_animation(proxy, LV_STYLE_HEIGHT);
-    if (height_anim) {
-        if (height_anim->transition.start_value <= 0 || height_anim->transition.end_value <= 0) return false;
-        if (height_anim->transition.start_value > proxy->capture_height)
-            proxy->capture_height = height_anim->transition.start_value;
-        if (height_anim->transition.end_value > proxy->capture_height)
-            proxy->capture_height = height_anim->transition.end_value;
-        if ((int64_t) proxy->capture_height > (int64_t) proxy->height * 4) return false;
-    }
-    label_animation_t * pad_left_anim = find_animation(proxy, LV_STYLE_PAD_LEFT);
-    if (pad_left_anim && (pad_left_anim->transition.start_value < 0 ||
-                          pad_left_anim->transition.end_value < 0 ||
-                          LV_COORD_IS_PCT(pad_left_anim->transition.start_value) ||
-                          LV_COORD_IS_PCT(pad_left_anim->transition.end_value))) return false;
-    int32_t ext = lv_obj_calculate_ext_draw_size(label, LV_PART_MAIN);
+    return grow_capture(find_animation(proxy, LV_STYLE_WIDTH), proxy->width, &proxy->capture_width) &&
+           grow_capture(find_animation(proxy, LV_STYLE_HEIGHT), proxy->height, &proxy->capture_height);
+}
+
+static bool snapshot_fits_budget(const label_proxy_t * proxy) {
+    int32_t ext = lv_obj_calculate_ext_draw_size(proxy->label, LV_PART_MAIN);
     if (ext < 0) ext = 0;
     uint64_t estimated_width = (uint64_t) proxy->capture_width + (uint64_t) ext * 2U;
     uint64_t estimated_height = (uint64_t) proxy->capture_height + (uint64_t) ext * 2U;
     if (estimated_width > UINT32_MAX || estimated_height > UINT32_MAX ||
         estimated_width > UINT64_MAX / estimated_height / 4U) return false;
     uint64_t estimated = estimated_width * estimated_height * 4U;
-    if (estimated > LABEL_SNAPSHOT_BYTES_MAX - snapshot_bytes) return false;
+    return estimated <= LABEL_SNAPSHOT_BYTES_MAX - snapshot_bytes;
+}
+
+static bool read_label_style(label_proxy_t * proxy) {
+    lv_obj_t * label = proxy->label;
     proxy->captured_align = (lv_text_align_t) lv_obj_get_style_text_align(label, LV_PART_MAIN);
     if (!alignment_valid(proxy->captured_align)) return false;
     proxy->translate_x = lv_obj_get_style_translate_x(label, LV_PART_MAIN);
@@ -390,6 +392,12 @@ static bool make_proxy(label_proxy_t * proxy) {
     proxy->pad_bottom = lv_obj_get_style_pad_bottom(label, LV_PART_MAIN);
     proxy->frame_inset_x = 0;
     proxy->frame_inset_y = 0;
+    return true;
+}
+
+/* The text must be one line that stays whole at the narrowest width of the animation. */
+static bool text_fits(label_proxy_t * proxy) {
+    lv_obj_t * label = proxy->label;
     lv_point_t text_size;
     lv_text_get_size(&text_size, lv_label_get_text(label),
                      lv_obj_get_style_text_font(label, LV_PART_MAIN),
@@ -399,36 +407,21 @@ static bool make_proxy(label_proxy_t * proxy) {
     proxy->text_width = text_size.x;
     if (proxy->text_width <= 0 || strchr(lv_label_get_text(label), '\n') ||
         strchr(lv_label_get_text(label), '\r')) return false;
-    int32_t narrowest_width = proxy->width;
-    if (width_anim) {
-        if (width_anim->transition.start_value < narrowest_width)
-            narrowest_width = width_anim->transition.start_value;
-        if (width_anim->transition.end_value < narrowest_width)
-            narrowest_width = width_anim->transition.end_value;
-    }
-    if (pad_left_anim) {
-        int32_t greatest_pad_left = proxy->pad_left;
-        if (pad_left_anim->transition.start_value > greatest_pad_left)
-            greatest_pad_left = pad_left_anim->transition.start_value;
-        if (pad_left_anim->transition.end_value > greatest_pad_left)
-            greatest_pad_left = pad_left_anim->transition.end_value;
-        narrowest_width -= greatest_pad_left + proxy->pad_right;
-    }
-    else {
-        narrowest_width -= proxy->pad_left + proxy->pad_right;
-        if (width_anim) {
-            int32_t start_width = width_anim->transition.start_value - proxy->pad_left - proxy->pad_right;
-            int32_t end_width = width_anim->transition.end_value - proxy->pad_left - proxy->pad_right;
-            if (start_width < narrowest_width) narrowest_width = start_width;
-            if (end_width < narrowest_width) narrowest_width = end_width;
-        }
-    }
+    int32_t narrowest = proxy->width, widest = proxy->width;
+    widen_range(find_animation(proxy, LV_STYLE_WIDTH), &narrowest, &widest);
+    int32_t least_pad = proxy->pad_left, greatest_pad = proxy->pad_left;
+    widen_range(find_animation(proxy, LV_STYLE_PAD_LEFT), &least_pad, &greatest_pad);
+    narrowest -= greatest_pad + proxy->pad_right;
     if ((proxy->long_mode == LV_LABEL_LONG_MODE_WRAP ||
          proxy->long_mode == LV_LABEL_LONG_MODE_SCROLL ||
          proxy->long_mode == LV_LABEL_LONG_MODE_SCROLL_CIRCULAR ||
-         proxy->long_mode == LV_LABEL_LONG_MODE_DOTS) && proxy->text_width > narrowest_width) return false;
+         proxy->long_mode == LV_LABEL_LONG_MODE_DOTS) && proxy->text_width > narrowest) return false;
+    return true;
+}
+
+static bool take_label_frame(label_proxy_t * proxy) {
     bool pad_left_animated = find_animation(proxy, LV_STYLE_PAD_LEFT) != NULL;
-    proxy->frame = snapshot_private_label(label, proxy->capture_width, proxy->capture_height,
+    proxy->frame = snapshot_private_label(proxy->label, proxy->capture_width, proxy->capture_height,
                                           pad_left_animated);
     if (!proxy->frame) return false;
     if (proxy->frame->data_size > LABEL_SNAPSHOT_BYTES_MAX - snapshot_bytes) {
@@ -439,6 +432,11 @@ static bool make_proxy(label_proxy_t * proxy) {
     snapshot_bytes += proxy->frame->data_size;
     proxy->frame_inset_x = ((int32_t) proxy->frame->header.w - proxy->capture_width) / 2;
     proxy->frame_inset_y = ((int32_t) proxy->frame->header.h - proxy->capture_height) / 2;
+    return true;
+}
+
+static bool show_proxy(label_proxy_t * proxy, lv_obj_t * parent) {
+    lv_obj_t * label = proxy->label;
     proxy->clip = lv_obj_create(parent);
     if (!proxy->clip) return false;
     lv_obj_remove_style_all(proxy->clip);
@@ -461,6 +459,21 @@ static bool make_proxy(label_proxy_t * proxy) {
     proxy->active = true;
     update_proxy(proxy);
     return true;
+}
+
+static bool make_proxy(label_proxy_t * proxy) {
+    lv_obj_t * label = proxy->label;
+    if (lv_obj_has_flag(label, LV_OBJ_FLAG_HIDDEN) || !lv_label_get_text(label) || !lv_label_get_text(label)[0]) return false;
+    lv_obj_t * parent = lv_obj_get_parent(label);
+    if (!parent) return false;
+    if (!label_can_be_pictured(label, parent) || !measure_label(proxy)) return false;
+    label_animation_t * pad_left_anim = find_animation(proxy, LV_STYLE_PAD_LEFT);
+    if (pad_left_anim && (pad_left_anim->transition.start_value < 0 ||
+                          pad_left_anim->transition.end_value < 0 ||
+                          LV_COORD_IS_PCT(pad_left_anim->transition.start_value) ||
+                          LV_COORD_IS_PCT(pad_left_anim->transition.end_value))) return false;
+    return snapshot_fits_budget(proxy) && read_label_style(proxy) && text_fits(proxy) &&
+           take_label_frame(proxy) && show_proxy(proxy, parent);
 }
 
 static void release_proxy(label_proxy_t * proxy, bool commit_endpoints) {

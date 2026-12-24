@@ -1,5 +1,6 @@
 #define _FILE_OFFSET_BITS 64
 #include "sacd_iso.h"
+#include "../../core/math/byte_order.h"
 
 #include <sys/stat.h>
 #include <string.h>
@@ -9,11 +10,6 @@
 #define SACD_MASTER_SECTOR 510u
 #define SACD_MASTER_SECTORS 2u /* Header and first-language text only. */
 #define SACD_AREA_TOC_MAX 96u
-
-static uint16_t be16(const uint8_t *p) { return (uint16_t)((uint16_t)p[0] << 8 | p[1]); }
-static uint32_t be32(const uint8_t *p) {
-    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
-}
 
 static bool read_sector(FILE *file, uint64_t file_size, uint32_t sector, uint8_t *out) {
     uint64_t offset = (uint64_t)sector * SACD_SECTOR_SIZE;
@@ -43,7 +39,7 @@ static void copy_text(char *out, size_t cap, const uint8_t *p, size_t n, unsigne
 static void parse_master_text(const uint8_t *master, sacd_toc_t *out, unsigned charset) {
     const uint8_t *block = master + SACD_SECTOR_SIZE;
     if (memcmp(block, "SACDText", 8) != 0) return;
-    uint16_t title = be16(block + 16), artist = be16(block + 18);
+    uint16_t title = load_be16(block + 16), artist = load_be16(block + 18);
     if (title >= 32 && title < SACD_SECTOR_SIZE)
         copy_text(out->title, sizeof(out->title), block + title, SACD_SECTOR_SIZE - title, charset);
     if (artist >= 32 && artist < SACD_SECTOR_SIZE)
@@ -54,7 +50,7 @@ static void parse_track_text(const uint8_t *sector, unsigned ntracks, unsigned c
                              sacd_track_t *tracks) {
     if (memcmp(sector, "SACDTTxt", 8) != 0) return;
     for (unsigned i = 0; i < ntracks; ++i) {
-        uint16_t pos = be16(sector + 8 + i * 2);
+        uint16_t pos = load_be16(sector + 8 + i * 2);
         if (pos < 8 + ntracks * 2 || pos >= SACD_SECTOR_SIZE) continue;
         const uint8_t *p = sector + pos;
         size_t remain = SACD_SECTOR_SIZE - pos;
@@ -84,10 +80,10 @@ static bool parse_area_header(FILE *file, uint64_t file_size, uint32_t toc_secto
         !read_sector(file, file_size, toc_sector, area) ||
         (memcmp(area, "TWOCHTOC", 8) != 0 && memcmp(area, "MULCHTOC", 8) != 0))
         return false;
-    uint16_t area_size = be16(area + 10);
+    uint16_t area_size = load_be16(area + 10);
     unsigned channels = area[32], speaker_config = area[33] >> 3;
     unsigned frame_format = area[21] & 0x0f, tracks = area[69];
-    uint32_t first_sector = be32(area + 72), last_sector = be32(area + 76);
+    uint32_t first_sector = load_be32(area + 72), last_sector = load_be32(area + 76);
     uint64_t file_sectors = file_size / SACD_SECTOR_SIZE;
     bool stereo = channels == 2 && speaker_config == 0 && memcmp(area, "TWOCHTOC", 8) == 0;
     bool multichannel = ((channels == 5 && speaker_config == 3) ||
@@ -118,8 +114,8 @@ static uint32_t select_area(FILE *file, uint64_t file_size, const uint8_t *maste
     for (unsigned candidate = 0; candidate < 2; ++candidate) {
         unsigned offset = candidate == 0 ? 64 : 72;
         unsigned size_offset = candidate == 0 ? 84 : 86;
-        uint32_t toc_sector = be32(master + offset);
-        uint16_t toc_size = be16(master + size_offset);
+        uint32_t toc_sector = load_be32(master + offset);
+        uint16_t toc_size = load_be16(master + size_offset);
         if (parse_area_header(file, file_size, toc_sector, toc_size, header, out,
                               candidate != 0))
             return toc_sector;
@@ -146,7 +142,7 @@ static bool parse_selected_area(FILE *file, uint64_t file_size,
     sacd_area_t selected_area;
     uint32_t toc_sector = select_area(file, file_size, master, &selected_area, area);
     if (!toc_sector) return false;
-    unsigned tracks = area[69], area_size = be16(area + 10);
+    unsigned tracks = area[69], area_size = load_be16(area + 10);
 
     uint32_t first_sector = selected_area.start_sector;
     uint32_t last_sector = selected_area.end_sector;
@@ -173,8 +169,8 @@ static bool parse_selected_area(FILE *file, uint64_t file_size,
 
     uint32_t previous_sector_end = first_sector, previous_start_sector = 0, previous_frame_end = 0;
     for (unsigned i = 0; i < tracks; ++i) {
-        uint32_t start = be32(list1 + 8 + i * 4);
-        uint32_t count = be32(list1 + 8 + 255 * 4 + i * 4);
+        uint32_t start = load_be32(list1 + 8 + i * 4);
+        uint32_t count = load_be32(list1 + 8 + 255 * 4 + i * 4);
         const uint8_t *ts = list2 + 8 + i * 4;
         const uint8_t *td = list2 + 8 + 255 * 4 + i * 4;
         uint32_t start_frame = ((uint32_t)ts[0] * 60u + ts[1]) * 75u + ts[2];

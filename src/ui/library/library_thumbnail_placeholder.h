@@ -17,7 +17,5 @@ typedef struct {
  * earlier theme's buffer never reads freed memory. False if the asset or memory
  * is unavailable: the caller draws the old way. */
 bool thumbnail_placeholder_get(thumbnail_placeholder_t * out);
-/* Frees every buffer (final shutdown only: rows may still point at them). */
-void thumbnail_placeholder_release(void);
 
 #endif

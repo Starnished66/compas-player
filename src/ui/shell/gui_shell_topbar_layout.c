@@ -428,81 +428,50 @@ static uint32_t topbar_v1_current_layout_signature(void) {
     return topbar_v1_hash_tree(hash, status_bar_band);
 }
 
-/* V1 keeps its 20px band and readable 16px clock. Scale only icon art when
- * all currently visible content would otherwise exceed the panel width. */
-static void reflow_topbar_layout_v1(void) {
-    int32_t screen_width = lv_display_get_horizontal_resolution(lv_display_get_default());
-    if (screen_width <= 0) screen_width = BOARD_SCREEN_WIDTH;
-
-    bool clock_visible = !topbar_element_hidden(TOPBAR_HIDE_CLOCK);
-    int clock_position = topbar_clock_position();
-    bool battery_visible = !topbar_element_hidden(TOPBAR_HIDE_BATTERY);
-    bool percent_visible = current_settings.show_battery_percent &&
-                           !lv_obj_has_flag(battery_topbar_group, LV_OBJ_FLAG_HIDDEN);
-
-    /* This flex group also carries independently enabled output indicators,
-     * so its measured width remains authoritative even when volume is hidden. */
-    int32_t volume_width = 0;
-    bool output_group_visible = false;
-    int32_t clock_width = topbar_v1_visible_width(clock_topbar_group, clock_visible);
-
+/* What the row has to fit: outputs on the left, the clock, and the status icons on the right. */
+typedef struct {
     lv_obj_t * right_items[4];
     int32_t right_widths[4];
-    int right_count = 0;
-    if (battery_visible) right_items[right_count++] = battery_icon_frame;
-    if (percent_visible) right_items[right_count++] = battery_topbar_group;
+    int right_count;
+    int32_t volume_width; /* 0: no output indicator to show */
+    bool clock_visible;
+    int32_t clock_width;
+} topbar_v1_row_t;
+
+static void topbar_v1_collect(topbar_v1_row_t * row) {
+    row->clock_visible = !topbar_element_hidden(TOPBAR_HIDE_CLOCK);
+    row->clock_width = topbar_v1_visible_width(clock_topbar_group, row->clock_visible);
+    if (!topbar_element_hidden(TOPBAR_HIDE_BATTERY)) row->right_items[row->right_count++] = battery_icon_frame;
+    if (current_settings.show_battery_percent && !lv_obj_has_flag(battery_topbar_group, LV_OBJ_FLAG_HIDDEN))
+        row->right_items[row->right_count++] = battery_topbar_group;
     lv_obj_t * status_icons[2];
     int status_count = topbar_ordered_status_icons(status_icons);
-    for (int i = 0; i < status_count; i++) right_items[right_count++] = status_icons[i];
+    for (int i = 0; i < status_count; i++) row->right_items[row->right_count++] = status_icons[i];
+}
 
-    int32_t margin = 0;
-    int32_t gap = 0;
-    int32_t right_cluster_width = 0;
-    int32_t block_count = 0;
-    int32_t required_width = 0;
-    uint32_t layout_signature = topbar_v1_current_layout_signature();
-    bool fit_needed = !topbar_v1_layout_signature_valid ||
-                      layout_signature != topbar_v1_last_layout_signature;
-    int32_t art_scale = fit_needed ? 100 : topbar_v1_art_scale_percent;
-    for (;;) {
-        if (fit_needed) topbar_v1_apply_art_scale(art_scale);
-        volume_width = topbar_v1_visible_width(volume_topbar_group, true);
-        output_group_visible = volume_width > 0;
-        for (int i = 0; i < right_count; i++)
-            right_widths[i] = topbar_v1_visible_width(right_items[i], true);
+static void topbar_v1_measure(topbar_v1_row_t * row) {
+    /* This flex group also carries independently enabled output indicators,
+     * so its measured width remains authoritative even when volume is hidden. */
+    row->volume_width = topbar_v1_visible_width(volume_topbar_group, true);
+    for (int i = 0; i < row->right_count; i++)
+        row->right_widths[i] = topbar_v1_visible_width(row->right_items[i], true);
+}
 
-        margin = BOARD_SCALE_PX(4);
-        gap = BOARD_SCALE_PX(2);
-        right_cluster_width = 0;
-        for (int i = 0; i < right_count; i++) right_cluster_width += right_widths[i];
-        if (right_count > 1) right_cluster_width += gap * (right_count - 1);
-        block_count = (output_group_visible ? 1 : 0) + (right_count > 0 ? 1 : 0) +
-                      (clock_visible ? 1 : 0);
-        required_width = margin * 2 + volume_width + right_cluster_width +
-                         (clock_visible ? clock_width : 0) +
-                         (block_count > 1 ? gap * (block_count - 1) : 0);
-        if (!fit_needed || required_width <= screen_width || art_scale <= 40) break;
-        art_scale -= 5;
-    }
+static int32_t topbar_v1_required_width(const topbar_v1_row_t * row, int32_t margin, int32_t gap) {
+    int32_t width = margin * 2 + row->volume_width + (row->clock_visible ? row->clock_width : 0);
+    for (int i = 0; i < row->right_count; i++) width += row->right_widths[i];
+    if (row->right_count > 1) width += gap * (row->right_count - 1);
+    int32_t blocks = (row->volume_width > 0 ? 1 : 0) + (row->right_count > 0 ? 1 : 0) + (row->clock_visible ? 1 : 0);
+    if (blocks > 1) width += gap * (blocks - 1);
+    return width;
+}
 
-    /* At the minimum artwork tier remove the outer margins while retaining
-     * a one-pixel gap between independent content groups. */
-    if (required_width > screen_width) {
-        margin = 0;
-        gap = 1;
-        right_cluster_width = 0;
-        for (int i = 0; i < right_count; i++) right_cluster_width += right_widths[i];
-        if (right_count > 1) right_cluster_width += gap * (right_count - 1);
-        block_count = (output_group_visible ? 1 : 0) + (right_count > 0 ? 1 : 0) +
-                      (clock_visible ? 1 : 0);
-        required_width = volume_width + right_cluster_width +
-                         (clock_visible ? clock_width : 0) +
-                         (block_count > 1 ? gap * (block_count - 1) : 0);
-    }
-
-    topbar_v1_last_layout_signature = layout_signature;
-    topbar_v1_layout_signature_valid = true;
-
+static void topbar_v1_place_row(const topbar_v1_row_t * row, int32_t screen_width, int32_t margin, int32_t gap) {
+    int clock_position = topbar_clock_position();
+    int right_count = row->right_count;
+    int32_t clock_width = row->clock_width;
+    bool clock_visible = row->clock_visible;
+    bool output_group_visible = row->volume_width > 0;
     int32_t right_edge = screen_width - margin;
     int32_t clock_x = screen_width / 2 - clock_width / 2;
     if (clock_visible && clock_position == TOPBAR_CLOCK_RIGHT) {
@@ -512,8 +481,8 @@ static void reflow_topbar_layout_v1(void) {
 
     int32_t cursor = right_edge;
     for (int i = 0; i < right_count; i++) {
-        cursor -= right_widths[i];
-        topbar_v1_place(right_items[i], cursor);
+        cursor -= row->right_widths[i];
+        topbar_v1_place(row->right_items[i], cursor);
         cursor -= gap;
     }
     int32_t right_start = right_count ? cursor + gap : right_edge;
@@ -523,7 +492,7 @@ static void reflow_topbar_layout_v1(void) {
         topbar_v1_place(clock_topbar_group, margin);
         volume_x = margin + clock_width + (output_group_visible ? gap : 0);
     } else if (clock_visible && clock_position == TOPBAR_CLOCK_CENTER) {
-        int32_t left_edge = margin + (output_group_visible ? volume_width : 0);
+        int32_t left_edge = margin + (output_group_visible ? row->volume_width : 0);
         int32_t minimum_clock_x = left_edge + (output_group_visible ? gap : 0);
         int32_t maximum_clock_x = right_start - (right_count ? gap : 0) - clock_width;
         if (maximum_clock_x >= minimum_clock_x) {
@@ -536,6 +505,44 @@ static void reflow_topbar_layout_v1(void) {
     }
 
     if (output_group_visible) topbar_v1_place(volume_topbar_group, volume_x);
+}
+
+/* V1 keeps its 20px band and readable 16px clock. Scale only icon art when
+ * all currently visible content would otherwise exceed the panel width. */
+static void reflow_topbar_layout_v1(void) {
+    int32_t screen_width = lv_display_get_horizontal_resolution(lv_display_get_default());
+    if (screen_width <= 0) screen_width = BOARD_SCREEN_WIDTH;
+
+    topbar_v1_row_t row = { 0 };
+    topbar_v1_collect(&row);
+
+    int32_t margin = BOARD_SCALE_PX(4);
+    int32_t gap = BOARD_SCALE_PX(2);
+    int32_t required_width = 0;
+    uint32_t layout_signature = topbar_v1_current_layout_signature();
+    bool fit_needed = !topbar_v1_layout_signature_valid ||
+                      layout_signature != topbar_v1_last_layout_signature;
+    int32_t art_scale = fit_needed ? 100 : topbar_v1_art_scale_percent;
+    for (;;) {
+        if (fit_needed) topbar_v1_apply_art_scale(art_scale);
+        topbar_v1_measure(&row);
+        required_width = topbar_v1_required_width(&row, margin, gap);
+        if (!fit_needed || required_width <= screen_width || art_scale <= 40) break;
+        art_scale -= 5;
+    }
+
+    /* At the minimum artwork tier remove the outer margins while retaining
+     * a one-pixel gap between independent content groups. */
+    if (required_width > screen_width) {
+        margin = 0;
+        gap = 1;
+        required_width = topbar_v1_required_width(&row, margin, gap);
+    }
+
+    topbar_v1_last_layout_signature = layout_signature;
+    topbar_v1_layout_signature_valid = true;
+
+    topbar_v1_place_row(&row, screen_width, margin, gap);
 
     if (required_width > screen_width) {
         LV_LOG_WARN("V1 topbar measured width %d exceeds display width %d",
@@ -717,6 +724,53 @@ static uint32_t topbar_codec_geometry_signature(uint32_t signature) {
          (topbar_object_naturally_visible(bt_status_icon, TOPBAR_HIDE_BLUETOOTH) ? 2u : 0u));
     return signature;
 }
+/* Which of the elements that move the codec badge are showing. */
+static uint32_t codec_neighbours_signature(void) {
+    bool hp_vis = volume_topbar_headphone && !lv_obj_has_flag(volume_topbar_headphone, LV_OBJ_FLAG_HIDDEN);
+    bool a2dp_vis = a2dp_status_icon && !lv_obj_has_flag(a2dp_status_icon, LV_OBJ_FLAG_HIDDEN);
+    bool usb_vis = usb_audio_status_icon && !lv_obj_has_flag(usb_audio_status_icon, LV_OBJ_FLAG_HIDDEN);
+    bool pp_vis = play_pause_status_icon && !lv_obj_has_flag(play_pause_status_icon, LV_OBJ_FLAG_HIDDEN);
+    bool ampm_vis = clock_topbar_ampm && !lv_obj_has_flag(clock_topbar_ampm, LV_OBJ_FLAG_HIDDEN);
+    int vol_digits_vis = 0;
+    for (int i = 0; i < 3; i++) {
+        if (volume_topbar_digit[i] && !lv_obj_has_flag(volume_topbar_digit[i], LV_OBJ_FLAG_HIDDEN)) {
+            vol_digits_vis++;
+        }
+    }
+
+    return (hp_vis ? 1 : 0) |
+                          (a2dp_vis ? 2 : 0) |
+                          (usb_vis ? 4 : 0) |
+                          (pp_vis ? 8 : 0) |
+                          (ampm_vis ? 16 : 0) |
+                          ((uint32_t)(vol_digits_vis & 0x7) << 5);
+}
+
+/* Where the clock or the right-side indicators begin. */
+static int32_t codec_right_boundary(void) {
+    int32_t right_boundary = LV_COORD_MAX;
+    if (clock_topbar_group && !topbar_element_hidden(TOPBAR_HIDE_CLOCK) &&
+        current_settings.topbar_clock_position != TOPBAR_CLOCK_LEFT) {
+        topbar_update_layout(clock_topbar_group);
+        right_boundary = lv_obj_get_x(clock_topbar_group);
+    }
+    if (bt_status_icon && topbar_object_naturally_visible(bt_status_icon, TOPBAR_HIDE_BLUETOOTH)) {
+        right_boundary = LV_MIN(right_boundary, lv_obj_get_x(bt_status_icon));
+    }
+    if (wifi_icon && topbar_object_naturally_visible(wifi_icon, TOPBAR_HIDE_WIFI)) {
+        right_boundary = LV_MIN(right_boundary, lv_obj_get_x(wifi_icon));
+    }
+    if (current_settings.show_battery_percent &&
+        battery_topbar_group && !lv_obj_has_flag(battery_topbar_group, LV_OBJ_FLAG_HIDDEN)) {
+        topbar_update_layout(battery_topbar_group);
+        right_boundary = LV_MIN(right_boundary, lv_obj_get_x(battery_topbar_group));
+    }
+    if (topbar_object_naturally_visible(battery_icon_frame, TOPBAR_HIDE_BATTERY)) {
+        right_boundary = LV_MIN(right_boundary, lv_obj_get_x(battery_icon_frame));
+    }
+    return right_boundary;
+}
+
 void sync_bt_codec_status_icon(void) {
     if (!bt_codec_status_icon) return;
 
@@ -742,25 +796,7 @@ void sync_bt_codec_status_icon(void) {
         return;
     }
 
-    /* Compute layout signature of all neighboring elements that affect horizontal width */
-    bool hp_vis = volume_topbar_headphone && !lv_obj_has_flag(volume_topbar_headphone, LV_OBJ_FLAG_HIDDEN);
-    bool a2dp_vis = a2dp_status_icon && !lv_obj_has_flag(a2dp_status_icon, LV_OBJ_FLAG_HIDDEN);
-    bool usb_vis = usb_audio_status_icon && !lv_obj_has_flag(usb_audio_status_icon, LV_OBJ_FLAG_HIDDEN);
-    bool pp_vis = play_pause_status_icon && !lv_obj_has_flag(play_pause_status_icon, LV_OBJ_FLAG_HIDDEN);
-    bool ampm_vis = clock_topbar_ampm && !lv_obj_has_flag(clock_topbar_ampm, LV_OBJ_FLAG_HIDDEN);
-    int vol_digits_vis = 0;
-    for (int i = 0; i < 3; i++) {
-        if (volume_topbar_digit[i] && !lv_obj_has_flag(volume_topbar_digit[i], LV_OBJ_FLAG_HIDDEN)) {
-            vol_digits_vis++;
-        }
-    }
-
-    uint32_t layout_base_sig = (hp_vis ? 1 : 0) |
-                          (a2dp_vis ? 2 : 0) |
-                          (usb_vis ? 4 : 0) |
-                          (pp_vis ? 8 : 0) |
-                          (ampm_vis ? 16 : 0) |
-                          ((uint32_t)(vol_digits_vis & 0x7) << 5);
+    uint32_t layout_base_sig = codec_neighbours_signature();
     uint32_t layout_sig = topbar_codec_geometry_signature(layout_base_sig);
 
     /* If eligibility, codec type, and layout factors haven't changed, and the badge is in its steady state
@@ -789,30 +825,7 @@ void sync_bt_codec_status_icon(void) {
     if (volume_topbar_group) {
         topbar_update_layout(volume_topbar_group);
         int32_t left_right = lv_obj_get_x(volume_topbar_group) + lv_obj_get_width(volume_topbar_group);
-        int32_t right_boundary = LV_COORD_MAX;
-        if (clock_topbar_group && !topbar_element_hidden(TOPBAR_HIDE_CLOCK) &&
-            current_settings.topbar_clock_position != TOPBAR_CLOCK_LEFT) {
-            topbar_update_layout(clock_topbar_group);
-            right_boundary = lv_obj_get_x(clock_topbar_group);
-        }
-        if (bt_status_icon && topbar_object_naturally_visible(bt_status_icon, TOPBAR_HIDE_BLUETOOTH)) {
-            int32_t x = lv_obj_get_x(bt_status_icon);
-            if (x < right_boundary) right_boundary = x;
-        }
-        if (wifi_icon && topbar_object_naturally_visible(wifi_icon, TOPBAR_HIDE_WIFI)) {
-            int32_t x = lv_obj_get_x(wifi_icon);
-            if (x < right_boundary) right_boundary = x;
-        }
-        if (current_settings.show_battery_percent &&
-            battery_topbar_group && !lv_obj_has_flag(battery_topbar_group, LV_OBJ_FLAG_HIDDEN)) {
-            topbar_update_layout(battery_topbar_group);
-            int32_t x = lv_obj_get_x(battery_topbar_group);
-            if (x < right_boundary) right_boundary = x;
-        }
-        if (topbar_object_naturally_visible(battery_icon_frame, TOPBAR_HIDE_BATTERY)) {
-            int32_t x = lv_obj_get_x(battery_icon_frame);
-            if (x < right_boundary) right_boundary = x;
-        }
+        int32_t right_boundary = codec_right_boundary();
         if (right_boundary != LV_COORD_MAX && left_right + BOARD_SCALE_PX(2) > right_boundary) {
             lv_obj_add_flag(bt_codec_status_icon, LV_OBJ_FLAG_HIDDEN);
             reflow_topbar_layout();

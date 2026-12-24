@@ -12,7 +12,9 @@
 extern char __audio_lock_start[] __attribute__((weak));
 extern char __audio_lock_end[] __attribute__((weak));
 
-bool code_lock_range(const void * start, const void * end, const char * name) {
+/* Pins the pages covering [start, end) in RAM so they are never paged back in
+ * from flash. Prints one line with the name, size and result. */
+static bool code_lock_range(const void * start, const void * end, const char * name) {
     long page = sysconf(_SC_PAGESIZE);
     if (page <= 0) page = 4096;
     uintptr_t lo = (uintptr_t) start & ~((uintptr_t) page - 1);

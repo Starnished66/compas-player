@@ -1,4 +1,6 @@
 #include "../../application/gui.h"
+#include "../transport/player_transport_images.h"
+#include "../transport/player_volume_popup.h"
 #include "../screen/gui_player.h"
 #include "../../assets/assets.h"
 #include "../../text/i18n/i18n.h"
