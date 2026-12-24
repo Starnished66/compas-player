@@ -4,6 +4,7 @@
 #include "../application/gui.h"
 #include "../plugins/gui_plugin_library.h"
 #include "../library/browse/gui_library_internal.h"
+#include "../player/queue/player_queue_model.h"
 #include "../player/screen/gui_player.h"
 #include "../widgets/builders/screen_builders.h"
 #include "../text/i18n/i18n.h"
@@ -313,7 +314,9 @@ void gui_play_through_queue_exhausted(int direction) {
 static void continuation_tick(lv_timer_t * timer) {
     (void)timer;
     poll_discovery();
-    if (!candidates || !sequential() || audio_is_playing() || audio_is_paused()) {
+    /* Stopped with songs left in the queue: an error, not the end of it. */
+    if (!candidates || !sequential() || audio_is_playing() || audio_is_paused() ||
+        compute_auto_advance_index(player_queue_model_current()) >= 0) {
         stopped_polls = 0;
         return;
     }
