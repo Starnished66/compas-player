@@ -274,6 +274,7 @@ APP_SRCS = \
     src/ui/effects/frosted_glass.c \
     src/ui/effects/transition_compositor.c \
     src/ui/home/gui_home.c \
+    src/ui/home/home_swipe_page.c \
     src/ui/home/home_background.c \
     src/ui/input/gesture_detector.c \
     src/ui/input/hw_volume_coalesce.c \

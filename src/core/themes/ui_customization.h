@@ -4,8 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The Music menu's native entries. */
+enum { UI_MUSIC_FILES, UI_MUSIC_ARTISTS, UI_MUSIC_ALBUMS, UI_MUSIC_ALBUM_ARTIST, UI_MUSIC_GENRES,
+       UI_MUSIC_ALL_SONGS, UI_MUSIC_PLAYLISTS, UI_MUSIC_COVER_FLOW, UI_MUSIC_COUNT };
 /* Native ids come first in each namespace; plugin entries follow. */
-enum { UI_ORDER_MAX = 20, UI_MUSIC_COUNT = 8, UI_MUSIC_COVER_FLOW = 7, UI_MUSIC_TOOLBAR_COUNT = 3,
+enum { UI_ORDER_MAX = 20, UI_MUSIC_TOOLBAR_COUNT = 3,
        UI_DRAWER_COUNT = 13, UI_DRAWER_MAX_TILES = UI_ORDER_MAX, UI_ORDER_KEY_MAX = 80, UI_ORDER_UNLOADED_MAX = 16,
        /* Every loaded entry plus the remembered unloaded ones, each a full
         * key with its "!" and separator. */

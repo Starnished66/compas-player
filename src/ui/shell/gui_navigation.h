@@ -95,6 +95,15 @@ bool gui_navigation_restore_path(const gui_nav_reload_state_t * state);
 void gui_navigation_teardown(void);
 bool gui_navigation_transition_in_progress(void);
 void nav_push(lv_obj_t * scr);
+/* Runs `open`, which prepares a screen and calls nav_push(), but returns that
+ * screen instead of showing it, for a slide that follows the finger. NULL when
+ * it pushed nothing. */
+lv_obj_t * nav_capture_push(void (*open)(void));
+/* Gives up the captured screen. Until then, or until it is pushed, it counts
+ * as part of navigation. */
+void nav_capture_drop(void);
+/* On the captured screen after it was pushed from Home: Home is to its right. */
+bool gui_navigation_on_home_side(void);
 /* Stack-only counterpart to nav_push() above -- pushes onto the nav stack
  * without calling lv_screen_load()/sync_player_topbar_visibility()/
  * sync_home_indicator_visibility(). Used by callers that have their own

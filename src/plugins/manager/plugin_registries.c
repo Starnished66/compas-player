@@ -709,6 +709,52 @@ void plugin_manager_home_tile_clicked(int index) {
     dispatch_tile_open(&plugin_home_tiles[index]);
 }
 
+static plugin_tile_t * tile_of(lua_State * L, plugin_tile_t * tiles, int count) {
+    for (int i = 0; i < count; i++)
+        if (tiles[i].L == L) return &tiles[i];
+    return NULL;
+}
+
+static bool list_entry_page(lua_State * L, int target, bool open) {
+    for (int i = 0; i < generic_list_item_count(target); i++) {
+        if (plugin_list_items[target][i].L != L) continue;
+        if (open) generic_list_item_clicked(target, i);
+        return true;
+    }
+    return false;
+}
+
+/* Finds the page of plugin `index`, and opens it when asked. */
+static bool plugin_page(int index, bool open) {
+    if (index < 0 || index >= plugin_instance_count) return false;
+    const plugin_instance_t * inst = &plugin_instances[index];
+    if (!inst->L || !inst->defined || inst->disposing || inst->aborted) return false;
+
+    plugin_tile_t * tile = tile_of(inst->L, plugin_home_tiles, plugin_home_tile_count);
+    if (!tile) tile = tile_of(inst->L, plugin_stream_tiles, plugin_stream_tile_count);
+    if (tile) {
+        if (open) dispatch_tile_open(tile);
+        return true;
+    }
+    return list_entry_page(inst->L, PLUGIN_LIST_TARGET_MUSIC, open) ||
+           list_entry_page(inst->L, PLUGIN_LIST_TARGET_BOOKS, open) ||
+           list_entry_page(inst->L, PLUGIN_LIST_TARGET_MORE, open) ||
+           (open ? plugin_manager_open_file_settings(inst->filename)
+                 : plugin_manager_file_has_settings(inst->filename)) ||
+           list_entry_page(inst->L, PLUGIN_LIST_TARGET_PLAYER, open);
+}
+
+int plugin_manager_get_page_count(void) { return plugin_instance_count; }
+
+bool plugin_manager_get_page(int index, const char ** id, const char ** name) {
+    if (!plugin_page(index, false)) return false;
+    *id = plugin_instances[index].id;
+    *name = plugin_instances[index].name;
+    return true;
+}
+
+void plugin_manager_open_page(int index) { plugin_page(index, true); }
+
 int plugin_manager_get_quick_toggle_count(void) {
     return plugin_quick_toggle_count;
 }

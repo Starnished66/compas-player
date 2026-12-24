@@ -1,4 +1,5 @@
 #include "gui_shell_internal.h"
+#include "../home/home_swipe_page.h"
 
 /* Swipe-up-to-Home, swipe-left-to-Player and swipe-right-to-Back live
  * tracking. gui_shell_gestures.c owns the raw-touch poll timer and calls the
@@ -146,13 +147,18 @@ static bool player_swipe_candidate_at(lv_point_t p) {
            !player_swipe_press_excluded(p);
 }
 
-/* Requires nav depth > 1, excludes screens that own their exit, and respects
+/* On Home, with nothing to go back to, the same swipe brings in the chosen page. */
+static bool on_home(void) {
+    return lv_screen_active() == gui_shell_get_home_screen();
+}
+
+/* Requires nav depth > 1 or Home, excludes screens that own their exit, and respects
  * drawer/dead-zone/slider exclusions. Lyrics uses this live swipe-back too;
  * its gesture handler stands down while back_swipe owns the press. */
 static bool back_swipe_candidate_at(lv_point_t p) {
     if (quick_drawer_drag_tracking || quick_drawer_open) return false;
     if (gui_popup_backdrop_visible()) return true; /* the swipe closes the popup, see back_swipe_confirm() */
-    return gui_navigation_get_depth() > 1 &&
+    return (gui_navigation_get_depth() > 1 || on_home()) &&
            !shell_screen_blocks_swipe(lv_screen_active()) &&
            !gui_library_navigation_blocked() &&
            !player_swipe_press_excluded(p);
@@ -227,7 +233,9 @@ static void player_swipe_poll_deadzone(lv_indev_t * indev, lv_point_t p, bool pr
              * confirms it; anything else (vertical, or rightward) rules it
              * out for good -- either way, stop re-checking every tick. */
             if (dx < 0 && adx > ady) {
-                player_swipe.ctx = begin_slide_transition(gui_player_get_screen(), true); /* see begin_slide_transition()'s own comment -- both sources are always owned copies now */
+                /* From the page beside Home, Home comes first. */
+                lv_obj_t * to = gui_navigation_on_home_side() ? gui_shell_get_home_screen() : gui_player_get_screen();
+                player_swipe.ctx = begin_slide_transition(to, true); /* see begin_slide_transition()'s own comment -- both sources are always owned copies now */
                 if (player_swipe.ctx) {
                     swipe_begin_tracking(&player_swipe);
                     /* Same reasoning as nav_pop()'s own lv_indev_wait_release()
@@ -269,6 +277,15 @@ static void back_swipe_begin_slide(lv_indev_t * indev, lv_obj_t * active) {
     }
 }
 
+/* Slides the chosen page in from the left, the mirror of the Player's swipe. */
+static void home_page_begin_slide(void) {
+    lv_obj_t * page = nav_capture_push(home_swipe_page_open);
+    if (!page) return;
+    back_swipe.ctx = begin_slide_transition(page, false);
+    if (back_swipe.ctx) swipe_begin_tracking(&back_swipe);
+    else nav_push(page);
+}
+
 /* A confirmed rightward drag. Search-open and Files-not-at-root consume a
  * right-swipe as in-screen back (close the bar / step up a directory) rather
  * than a stack pop. Dispatch those here so this path cannot steal them into a
@@ -281,8 +298,14 @@ static void back_swipe_confirm(lv_indev_t * indev) {
                              file_browser_go_up_for_screen(active);
     DB_LOG("GESTURE", "back_swipe confirm screen=%s in_place=%d",
            active == gui_library_get_files_screen() ? "files" : "other", consumed_in_place);
-    if (consumed_in_place) lv_indev_wait_release(indev);
-    else back_swipe_begin_slide(indev, active);
+    if (consumed_in_place || gui_navigation_on_home_side()) {
+        lv_indev_wait_release(indev); /* nothing lies beyond the page beside Home */
+    } else if (on_home()) {
+        lv_indev_wait_release(indev);
+        home_page_begin_slide();
+    } else {
+        back_swipe_begin_slide(indev, active);
+    }
 }
 
 /* Deadzone stage: confirm or rule out the back (swipe right) gesture. */
@@ -374,9 +397,8 @@ static void player_swipe_poll_release(bool pressed) {
              * until slide_transition_done_cb() runs when the settle animation
              * completes. nav_push_stack_only() updates the nav stack without
              * prematurely triggering screen load events. */
-            if (!gui_navigation_is_top(gui_player_get_screen())) {
-                nav_push_stack_only(gui_player_get_screen());
-            }
+            if (gui_navigation_on_home_side()) nav_pop_stack_only();
+            else nav_push_stack_only(gui_player_get_screen());
         }
         swipe_settle(player_swipe.ctx, current_v, commit ? -w : 0);
         player_swipe.ctx = NULL;
@@ -395,7 +417,10 @@ static void back_swipe_poll_release(bool pressed) {
             /* Stack-only bookkeeping -- actual lv_screen_load() waits for
              * slide_transition_done_cb(). Cancel leaves the stack
              * untouched, matching player-swipe's own cancel path. */
-            nav_pop_stack_only();
+            if (on_home()) nav_push_stack_only(back_swipe.ctx->to_scr);
+            else nav_pop_stack_only();
+        } else {
+            nav_capture_drop();
         }
         swipe_settle(back_swipe.ctx, current_v, commit ? w : 0);
         back_swipe.ctx = NULL;
@@ -438,6 +463,7 @@ void gui_shell_swipes_reset_player_back(void) {
     if (back_swipe.ctx) {
         slide_transition_cancel(&back_swipe.ctx);
     }
+    nav_capture_drop();
 }
 
 void gui_shell_player_swipe_recover(void * ctx) {
@@ -445,6 +471,7 @@ void gui_shell_player_swipe_recover(void * ctx) {
     if (sctx == player_swipe.ctx) player_swipe.ctx = NULL;
     swipe_clear_flags(&player_swipe);
     if (sctx == back_swipe.ctx) back_swipe.ctx = NULL;
+    nav_capture_drop();
     swipe_clear_flags(&back_swipe);
     back_swipe_owns_press = false;
     back_swipe_target_scr = NULL;

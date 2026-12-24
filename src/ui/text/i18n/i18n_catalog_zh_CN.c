@@ -1227,6 +1227,7 @@ const i18n_entry_t i18n_entries_zh_CN[] = {
     {"Suspend to RAM", (const char * const[]){"挂起到内存"}, 1},
     {"Swipe left", (const char * const[]){"向左滑动"}, 1},
     {"Swipe right", (const char * const[]){"向右滑动"}, 1},
+    {"Swipe right on Home", (const char * const[]){"在主屏幕右滑"}, 1},
     {"Swipe up for home", (const char * const[]){"上滑返回主屏幕"}, 1},
     {"Swipe up from the bottom", (const char * const[]){"从底部向上滑动"}, 1},
     {"Swipe up to unlock", (const char * const[]){"上滑解锁"}, 1},

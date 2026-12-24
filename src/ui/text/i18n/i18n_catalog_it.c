@@ -1227,6 +1227,7 @@ const i18n_entry_t i18n_entries_it[] = {
     {"Suspend to RAM", (const char * const[]){"Sospendi in RAM"}, 1},
     {"Swipe left", (const char * const[]){"Scorri a sinistra"}, 1},
     {"Swipe right", (const char * const[]){"Scorri a destra"}, 1},
+    {"Swipe right on Home", (const char * const[]){"Scorri a destra nella Home"}, 1},
     {"Swipe up for home", (const char * const[]){"Scorri su per la Home"}, 1},
     {"Swipe up from the bottom", (const char * const[]){"Scorri verso l'alto dal bordo inferiore"}, 1},
     {"Swipe up to unlock", (const char * const[]){"Scorri verso l'alto per sbloccare"}, 1},

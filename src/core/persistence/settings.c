@@ -167,6 +167,7 @@ static const pfield_t plain_fields[] = {
     PF("usb_dac_disable_charging", PF_BOOL, usb_dac_disable_charging),
     PF("play_mode", PF_INT, play_mode),
     PF("swipe_up_home_enabled", PF_BOOL, swipe_up_home_enabled),
+    PF("home_swipe_page", PF_STR, home_swipe_page),
     PF("quick_drawer_volume_visible", PF_BOOL, quick_drawer_volume_visible),
     PF("quick_drawer_brightness_visible", PF_BOOL, quick_drawer_brightness_visible),
     PF("quick_drawer_enabled", PF_BOOL, ui_customization.drawer_enabled),
@@ -564,6 +565,7 @@ static void set_defaults(player_settings_t * out) {
     out->usb_dac_disable_charging = true;
     out->play_mode = 0; /* PLAY_MODE_SEQUENTIAL */
     out->swipe_up_home_enabled = true;
+    snprintf(out->home_swipe_page, sizeof(out->home_swipe_page), "queue");
     out->quick_drawer_volume_visible = true;
     out->quick_drawer_brightness_visible = true;
     ui_customization_defaults(&out->ui_customization);

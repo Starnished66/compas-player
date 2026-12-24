@@ -36,6 +36,21 @@
 
 static lv_obj_t * nav_stack[NAV_STACK_MAX] = { NULL };
 static int nav_depth = 0;
+/* Prepared by nav_capture_push(), not on the stack yet. */
+static lv_obj_t * captured_screen;
+/* The captured screen once pushed: it sits to the left of Home, as the Player
+ * sits to the right. */
+static lv_obj_t * home_side_screen;
+
+static void note_pushed(lv_obj_t * scr) {
+    bool captured = scr == captured_screen;
+    if (captured) captured_screen = NULL;
+    if (nav_depth == 1) home_side_screen = captured ? scr : NULL;
+}
+
+bool gui_navigation_on_home_side(void) {
+    return nav_depth == 2 && nav_stack[1] == home_side_screen;
+}
 
 /* A callback can chain through an intermediate screen and push another
  * text-entry prompt before the old text-entry slot is removed. Cancel only
@@ -860,7 +875,21 @@ bool gui_navigation_fixed_transition_running(void) {
     return fixed_back_ctx != NULL;
 }
 
+static bool capturing_push;
+
+lv_obj_t * nav_capture_push(void (*open)(void)) {
+    captured_screen = NULL;
+    capturing_push = true;
+    open();
+    capturing_push = false;
+    return captured_screen;
+}
+
 void nav_push(lv_obj_t * scr) {
+    if (capturing_push) {
+        captured_screen = scr;
+        return;
+    }
 #ifdef UI_PERF_TRACE
     uint64_t perf_start_us = ui_perf_now_us();
 #endif
@@ -871,6 +900,7 @@ void nav_push(lv_obj_t * scr) {
         UI_TRACE_SPAN_END(UI_TRACE_SPAN_NAV_PUSH, perf_start_us);
         return;
     }
+    note_pushed(scr);
     if (nav_depth > 0) back_target_cache_note_covered(nav_stack[nav_depth - 1]);
     if (nav_depth < NAV_STACK_MAX) {
         nav_stack[nav_depth++] = scr;
@@ -886,6 +916,7 @@ void nav_push(lv_obj_t * scr) {
 
 void nav_push_stack_only(lv_obj_t * scr) {
     if (nav_depth > 0 && nav_stack[nav_depth - 1] == scr) return;
+    note_pushed(scr);
     if (nav_depth < NAV_STACK_MAX) nav_stack[nav_depth++] = scr;
     back_target_cache_retarget(); /* source is mid-gesture: the frame is rendered later by the timer */
 }
@@ -900,10 +931,15 @@ static void note_text_view_if_dropped(void) {
     if (cover_flow_note_nav_removed) cover_flow_note_nav_removed();
 }
 
+void nav_capture_drop(void) {
+    if (!captured_screen) return;
+    captured_screen = NULL;
+    note_text_view_if_dropped();
+}
+
 /* General form of nav_pop() -- see begin_slide_transition_ex()'s own doc
  * comment for what forward/vertical/reveal mean. nav_pop() is a thin
- * wrapper calling this with (false, false, reveal) where reveal is true
- * unless the Player is the active screen -- the same rule as swipe-back. */
+ * wrapper calling this. */
 static void nav_pop_ex(bool forward, bool vertical, bool reveal) {
     if (gui_option_menu_close()) return;
     if (!current_settings.setup_complete && lv_screen_active() == gui_setup_get_screen()) return;
@@ -922,9 +958,10 @@ static void nav_pop_ex(bool forward, bool vertical, bool reveal) {
 
 void nav_pop(void) {
     /* Same motion as the swipe-back gesture (gui_shell_gestures.c): reveal-style
-     * everywhere except leaving the Player screen, which keeps the two-panel
-     * slide. */
-    nav_pop_ex(false, false, lv_screen_active() != gui_player_get_screen());
+     * everywhere except leaving the Player or the page beside Home, which
+     * keep the two-panel slide. */
+    bool home_side = gui_navigation_on_home_side();
+    nav_pop_ex(home_side, false, !home_side && lv_screen_active() != gui_player_get_screen());
 }
 
 void nav_pop_stack_only(void) {
@@ -1333,6 +1370,7 @@ bool gui_navigation_is_top(lv_obj_t * screen) {
 }
 
 bool gui_navigation_contains(lv_obj_t * screen) {
+    if (screen && screen == captured_screen) return true;
     for (int i = 0; i < nav_depth; i++) {
         if (nav_stack[i] == screen) return true;
     }
@@ -1341,6 +1379,7 @@ bool gui_navigation_contains(lv_obj_t * screen) {
 
 void gui_navigation_remove_screen_instances(lv_obj_t ** screens, int count) {
     for (int j = 0; j < count; j++) {
+        if (screens[j] == captured_screen) captured_screen = NULL;
         for (int i = nav_depth - 1; i >= 0; i--) {
             if (nav_stack[i] == screens[j]) {
                 nav_remove_stack_slot(i);

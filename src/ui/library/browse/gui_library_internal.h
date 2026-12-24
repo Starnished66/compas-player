@@ -252,7 +252,7 @@ void album_prefetch_start(const group_row_t * group, const char * artist_filter)
 extern songs_bar_t all_songs_bar;
 int songs_title_fetch_page(void *ctx, int offset, int count, compact_list_page_row_t out_rows[]);
 int all_songs_fetch_page(void * ctx, int offset, int count, compact_list_page_row_t out_rows[]);
-void all_songs_tile_cb(lv_event_t * e);
+void open_all_songs_screen(void);
 int artists_fetch_page(void * ctx, int offset, int count, compact_list_page_row_t out_rows[]);
 lv_obj_t * build_album_artist_screen(void);
 lv_obj_t * build_albums_screen(void);

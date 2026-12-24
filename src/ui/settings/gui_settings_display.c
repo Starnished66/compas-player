@@ -12,6 +12,7 @@
 #include "../player/screen/gui_lyrics.h"
 #include "../widgets/builders/screen_builders.h"
 #include "../plugins/manage/gui_plugin_store.h"
+#include "../home/home_swipe_page.h"
 #include "../appearance/gui_themes.h"
 #include "../shell/gui_reload.h"
 #include "../player/layout/player_layouts.h"
@@ -26,6 +27,8 @@ static lv_obj_t * lyrics_settings_screen;
 static setting_slider_t brightness_ui;
 static lv_obj_t * animation_speed_screen;
 static lv_obj_t * animation_speed_list;
+static lv_obj_t * home_swipe_screen;
+static lv_obj_t * home_swipe_list;
 static lv_obj_t * keyboard_layout_screen;
 static lv_obj_t * keyboard_layout_list;
 static lv_obj_t * player_layout_choice_screen;
@@ -85,6 +88,25 @@ static void animation_speed_settings_row_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     populate_animation_speed_screen();
     nav_push(animation_speed_screen);
+}
+
+static void home_swipe_option_row_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    home_swipe_page_t page;
+    if (home_swipe_page_at((int) (intptr_t) lv_event_get_user_data(e), &page) && home_swipe_page_select(page.key))
+        gui_pill_option_list_set_selected(home_swipe_list, lv_event_get_current_target(e));
+}
+
+static void home_swipe_settings_row_cb(lv_event_t * e) {
+    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    /* Built on every visit: the plugins offering a page change. */
+    lv_obj_clean(home_swipe_list);
+    home_swipe_page_t page;
+    int selected = home_swipe_page_selected();
+    for (int i = 0; i < home_swipe_page_count(); i++)
+        if (home_swipe_page_at(i, &page))
+            add_pill_option_row(home_swipe_list, page.label, i == selected, home_swipe_option_row_cb, (void *) (intptr_t) i);
+    nav_push(home_swipe_screen);
 }
 
 typedef struct {
@@ -323,6 +345,7 @@ static lv_obj_t * build_settings_display_screen(void) {
         { TR("Upside down screen"), PILL_ACCESSORY_TOGGLE, current_settings.screen_upside_down, NULL, upside_down_screen_switch_event_cb, NULL },
         { TR("Animation speed"), PILL_ACCESSORY_CHEVRON, false, animation_speed_settings_row_cb, NULL, NULL },
         { TR("Swipe up for home"), PILL_ACCESSORY_TOGGLE, current_settings.swipe_up_home_enabled, NULL, swipe_up_home_switch_event_cb, NULL },
+        { TR("Swipe right on Home"), PILL_ACCESSORY_CHEVRON, false, home_swipe_settings_row_cb, NULL, NULL },
     };
     lv_obj_t * list;
     lv_obj_t * scr = build_subsonic_list_screen(TR("Display"), NULL, &list);
@@ -331,7 +354,7 @@ static lv_obj_t * build_settings_display_screen(void) {
         .index = current_settings.brightness_percent,
         .fmt = format_brightness, .slider_cb = brightness_changed,
     });
-    add_pill_list_rows(list, items, 7);
+    add_pill_list_rows(list, items, sizeof(items) / sizeof(items[0]));
     lv_obj_add_event_cb(scr, display_loaded, LV_EVENT_SCREEN_LOADED, NULL);
     finalize_screen_navigation(scr);
     return scr;
@@ -339,6 +362,7 @@ static lv_obj_t * build_settings_display_screen(void) {
 
 void settings_display_build_screens(void) {
     animation_speed_screen = build_animation_speed_screen();
+    home_swipe_screen = build_subsonic_list_screen(TR("Swipe right on Home"), NULL, &home_swipe_list);
     keyboard_layout_screen = build_keyboard_layout_screen();
     player_layout_choice_screen = build_player_layout_choice_screen();
     settings_display_screen = build_settings_display_screen();
@@ -352,6 +376,8 @@ void settings_display_teardown_screens(void) {
     delete_screen(&settings_personalize_screen);
     delete_screen(&animation_speed_screen);
     animation_speed_list = NULL;
+    delete_screen(&home_swipe_screen);
+    home_swipe_list = NULL;
     delete_screen(&keyboard_layout_screen);
     keyboard_layout_list = NULL;
     delete_screen(&player_layout_choice_screen);

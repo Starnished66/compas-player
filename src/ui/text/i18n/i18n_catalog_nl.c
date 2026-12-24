@@ -1227,6 +1227,7 @@ const i18n_entry_t i18n_entries_nl[] = {
     {"Suspend to RAM", (const char * const[]){"Slaapstand (RAM)"}, 1},
     {"Swipe left", (const char * const[]){"Veeg naar links"}, 1},
     {"Swipe right", (const char * const[]){"Veeg naar rechts"}, 1},
+    {"Swipe right on Home", (const char * const[]){"Naar rechts vegen op startscherm"}, 1},
     {"Swipe up for home", (const char * const[]){"Omhoog vegen voor startscherm"}, 1},
     {"Swipe up from the bottom", (const char * const[]){"Veeg omhoog vanaf de onderrand"}, 1},
     {"Swipe up to unlock", (const char * const[]){"Veeg omhoog om te ontgrendelen"}, 1},

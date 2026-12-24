@@ -1227,6 +1227,7 @@ const i18n_entry_t i18n_entries_vi[] = {
     {"Suspend to RAM", (const char * const[]){"Tạm ngưng vào RAM"}, 1},
     {"Swipe left", (const char * const[]){"Vuốt sang trái"}, 1},
     {"Swipe right", (const char * const[]){"Vuốt sang phải"}, 1},
+    {"Swipe right on Home", (const char * const[]){"Vuốt sang phải ở màn hình chính"}, 1},
     {"Swipe up for home", (const char * const[]){"Vuốt lên để về màn hình chính"}, 1},
     {"Swipe up from the bottom", (const char * const[]){"Vuốt lên từ mép dưới"}, 1},
     {"Swipe up to unlock", (const char * const[]){"Vuốt lên để mở khóa"}, 1},

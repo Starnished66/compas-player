@@ -417,6 +417,7 @@ typedef struct {
      * fire on a false positive the way a diagonal swipe or an accidental
      * two-finger touch could. */
     bool swipe_up_home_enabled;
+    char home_swipe_page[80]; /* see src/ui/home/home_swipe_page.h */
 
     /* Matches a stock-firmware setting: launch at a fixed volume every time
      * rather than wherever the slider was last left. Default matches

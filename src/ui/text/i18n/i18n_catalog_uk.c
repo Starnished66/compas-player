@@ -1227,6 +1227,7 @@ const i18n_entry_t i18n_entries_uk[] = {
     {"Suspend to RAM", (const char * const[]){"Сон зі збереженням в ОЗП"}, 1},
     {"Swipe left", (const char * const[]){"Проведіть ліворуч"}, 1},
     {"Swipe right", (const char * const[]){"Проведіть праворуч"}, 1},
+    {"Swipe right on Home", (const char * const[]){"Свайп праворуч на головному екрані"}, 1},
     {"Swipe up for home", (const char * const[]){"Проведіть угору, щоб перейти на головний екран"}, 1},
     {"Swipe up from the bottom", (const char * const[]){"Проведіть вгору від нижнього краю"}, 1},
     {"Swipe up to unlock", (const char * const[]){"Проведіть угору, щоб розблокувати"}, 1},

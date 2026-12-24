@@ -1227,6 +1227,7 @@ const i18n_entry_t i18n_entries_ko[] = {
     {"Suspend to RAM", (const char * const[]){"RAM 대기 모드"}, 1},
     {"Swipe left", (const char * const[]){"왼쪽으로 밀기"}, 1},
     {"Swipe right", (const char * const[]){"오른쪽으로 밀기"}, 1},
+    {"Swipe right on Home", (const char * const[]){"홈에서 오른쪽으로 밀기"}, 1},
     {"Swipe up for home", (const char * const[]){"위로 밀어 홈으로"}, 1},
     {"Swipe up from the bottom", (const char * const[]){"아래에서 위로 밀기"}, 1},
     {"Swipe up to unlock", (const char * const[]){"위로 밀어 잠금 해제"}, 1},

@@ -1227,6 +1227,7 @@ const i18n_entry_t i18n_entries_ja[] = {
     {"Suspend to RAM", (const char * const[]){"RAMにサスペンド"}, 1},
     {"Swipe left", (const char * const[]){"左にスワイプ"}, 1},
     {"Swipe right", (const char * const[]){"右にスワイプ"}, 1},
+    {"Swipe right on Home", (const char * const[]){"ホームで右にスワイプ"}, 1},
     {"Swipe up for home", (const char * const[]){"上にスワイプしてホームへ"}, 1},
     {"Swipe up from the bottom", (const char * const[]){"下端から上にスワイプ"}, 1},
     {"Swipe up to unlock", (const char * const[]){"上にスワイプしてロックを解除"}, 1},

@@ -1227,6 +1227,7 @@ const i18n_entry_t i18n_entries_fi[] = {
     {"Suspend to RAM", (const char * const[]){"Valmiustila (RAM)"}, 1},
     {"Swipe left", (const char * const[]){"Pyyhkäise vasemmalle"}, 1},
     {"Swipe right", (const char * const[]){"Pyyhkäise oikealle"}, 1},
+    {"Swipe right on Home", (const char * const[]){"Pyyhkäisy oikealle aloitusnäytössä"}, 1},
     {"Swipe up for home", (const char * const[]){"Pyyhkäise ylös siirtyäksesi aloitusnäyttöön"}, 1},
     {"Swipe up from the bottom", (const char * const[]){"Pyyhkäise alareunasta ylös"}, 1},
     {"Swipe up to unlock", (const char * const[]){"Avaa lukitus pyyhkäisemällä ylöspäin"}, 1},

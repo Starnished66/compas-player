@@ -377,6 +377,13 @@ const char * plugin_manager_get_home_tile_icon(int index);
 const char * plugin_manager_get_home_tile_icon_selected(int index);
 void plugin_manager_home_tile_clicked(int index);
 
+/* One page per loaded plugin, opened from outside its own menu (Home's swipe):
+ * its Home or Stream Media tile, else its Music, Books or More entry, else its
+ * settings, else its Now Playing menu entry. plugin_manager_get_page() is false for a plugin with none. */
+int plugin_manager_get_page_count(void);
+bool plugin_manager_get_page(int index, const char ** id, const char ** name);
+void plugin_manager_open_page(int index);
+
 /* Invoked by gui.c's plugin-settings-list row widgets (see
  * gui_plugin_show_settings_list()) when a "row"-type row in pool slot `slot`
  * at position `row` is tapped -- calls that row's own on_select Lua function

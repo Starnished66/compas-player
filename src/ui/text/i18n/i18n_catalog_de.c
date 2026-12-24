@@ -1227,6 +1227,7 @@ const i18n_entry_t i18n_entries_de[] = {
     {"Suspend to RAM", (const char * const[]){"In den RAM-Ruhezustand wechseln"}, 1},
     {"Swipe left", (const char * const[]){"Nach links wischen"}, 1},
     {"Swipe right", (const char * const[]){"Nach rechts wischen"}, 1},
+    {"Swipe right on Home", (const char * const[]){"Auf der Startseite nach rechts wischen"}, 1},
     {"Swipe up for home", (const char * const[]){"Nach oben wischen: Startseite"}, 1},
     {"Swipe up from the bottom", (const char * const[]){"Vom unteren Rand nach oben wischen"}, 1},
     {"Swipe up to unlock", (const char * const[]){"Zum Entsperren nach oben wischen"}, 1},

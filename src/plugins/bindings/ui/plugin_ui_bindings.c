@@ -1,4 +1,5 @@
 /* plugin.* bindings for toast, progress, dialogs, icons, colours and the Home layout. */
+#include "../../../ui/home/home_swipe_page.h"
 #include "../../../ui/application/gui.h"
 #include "../../lua/plugin_lua_runtime.h"
 #include "../../../ui/assets/assets.h"
@@ -806,7 +807,24 @@ void plugin_manager_menu_cancelled(void) {
     pending_menu_ref = LUA_NOREF;
 }
 
+/* plugin.get_home_swipe_page() -> key of the page a right swipe on Home opens:
+ * "none", "queue", "albums", ..., or "plugin:<plugin id>" */
+static int l_plugin_get_home_swipe_page(lua_State * L) {
+    home_swipe_page_t page;
+    home_swipe_page_at(home_swipe_page_selected(), &page);
+    lua_pushstring(L, page.key);
+    return 1;
+}
+
+/* plugin.set_home_swipe_page(key) -> boolean; false when that page is not offered. */
+static int l_plugin_set_home_swipe_page(lua_State * L) {
+    lua_pushboolean(L, home_swipe_page_select(luaL_checkstring(L, 1)));
+    return 1;
+}
+
 const luaL_Reg plugin_ui_funcs[] = {
+    { "get_home_swipe_page",       l_plugin_get_home_swipe_page },
+    { "set_home_swipe_page",       l_plugin_set_home_swipe_page },
     { "show_toast",                l_plugin_show_toast },
     { "show_progress",             l_plugin_show_progress },
     { "update_progress",           l_plugin_update_progress },

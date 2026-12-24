@@ -621,8 +621,7 @@ void update_music_database_row_cb(lv_event_t * e) {
 /* A finger resting on the Artists / Album Artist row for a moment is most likely a tap: start
  * decoding the first screen's thumbnails then, so they are mostly in place when the list is built.
  * Delayed so the press highlight frame is drawn first; a drag or release cancels it. */
-static void artists_tile_cb(lv_event_t * e);
-static void album_artist_tile_cb(lv_event_t * e);
+static void music_tile_cb(lv_event_t * e);
 #define MUSIC_TILE_PREWARM_DELAY_MS 30
 static lv_timer_t * music_tile_prewarm_timer;
 static bool music_tile_prewarm_album_artists;
@@ -676,22 +675,23 @@ static void music_tile_prewarm_event_cb(lv_event_t * e) {
 static void music_tile_prewarm_attach(lv_obj_t * obj) {
     uint32_t events = lv_obj_get_event_count(obj);
     for (uint32_t i = 0; i < events; i++) {
-        lv_event_cb_t cb = lv_event_dsc_get_cb(lv_obj_get_event_dsc(obj, i));
-        if (cb == artists_tile_cb || cb == album_artist_tile_cb) {
+        lv_event_dsc_t * dsc = lv_obj_get_event_dsc(obj, i);
+        if (lv_event_dsc_get_cb(dsc) != music_tile_cb) continue;
+        int page = (int) (intptr_t) lv_event_dsc_get_user_data(dsc);
+        if (page == UI_MUSIC_ARTISTS || page == UI_MUSIC_ALBUM_ARTIST)
             lv_obj_add_event_cb(obj, music_tile_prewarm_event_cb, LV_EVENT_ALL,
-                                cb == album_artist_tile_cb ? (void *) 1 : NULL);
-            break;
-        }
+                                page == UI_MUSIC_ALBUM_ARTIST ? (void *) 1 : NULL);
+        break;
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(obj); i++) music_tile_prewarm_attach(lv_obj_get_child(obj, i));
 }
 
-static void artists_tile_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+static void open_artists(bool album_artists) {
     music_tile_prewarm_cancel();
-    library_thumbnails_prewarm_artists(false, music_tile_prewarm_first_row(false), music_tile_prewarm_rows()); /* a tap faster than the delay */
+    /* a tap faster than the delay */
+    library_thumbnails_prewarm_artists(album_artists, music_tile_prewarm_first_row(album_artists), music_tile_prewarm_rows());
     library_thumbnails_prewarm_collect();
-    nav_push(artists_screen);
+    nav_push(album_artists ? album_artist_screen : artists_screen);
 }
 
 void gui_library_open_albums(void) {
@@ -710,37 +710,23 @@ void gui_library_open_albums(void) {
     nav_push(albums_screen);
 }
 
-static void albums_tile_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    gui_library_open_albums();
+void gui_library_open_music_page(int id) {
+    switch (id) {
+        case UI_MUSIC_FILES:        nav_push(gui_library_get_files_screen()); break;
+        case UI_MUSIC_ARTISTS:      open_artists(false); break;
+        case UI_MUSIC_ALBUMS:       gui_library_open_albums(); break;
+        case UI_MUSIC_ALBUM_ARTIST: open_artists(true); break;
+        case UI_MUSIC_GENRES:       nav_push(genres_screen); break;
+        case UI_MUSIC_ALL_SONGS:    open_all_songs_screen(); break;
+        case UI_MUSIC_PLAYLISTS:    gui_playlists_open_saved_screen(); break;
+        case UI_MUSIC_COVER_FLOW:   if (cover_flow_open_albums) cover_flow_open_albums(); break;
+        default: break;
+    }
 }
 
-static void album_artist_tile_cb(lv_event_t * e) {
+static void music_tile_cb(lv_event_t * e) {
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    music_tile_prewarm_cancel();
-    library_thumbnails_prewarm_artists(true, music_tile_prewarm_first_row(true), music_tile_prewarm_rows());
-    library_thumbnails_prewarm_collect();
-    nav_push(album_artist_screen);
-}
-
-static void genres_tile_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    nav_push(genres_screen);
-}
-
-static void playlists_tile_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    gui_playlists_open_saved_screen();
-}
-
-static void music_files_tile_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    nav_push(gui_library_get_files_screen());
-}
-
-static void cover_flow_tile_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED || !cover_flow_open_albums) return;
-    cover_flow_open_albums();
+    gui_library_open_music_page((int) (intptr_t) lv_event_get_user_data(e));
 }
 
 static void music_screen_playback_settings_cb(lv_event_t * e) {
@@ -834,16 +820,16 @@ static void build_global_search_screen(void) {
 
 static lv_obj_t * build_music_screen(void) {
     const icon_grid_item_t items[UI_MUSIC_COUNT] = {
-        { "submenu/files.png", NULL, TR("Files"), music_files_tile_cb, NULL },
-        { "submenu/artists.png", NULL, TR("Artists"), artists_tile_cb, NULL },
-        { "submenu/albums.png", NULL, TR("Albums"), albums_tile_cb, NULL },
-        { "submenu/album_artist.png", NULL, TR("Album artist"), album_artist_tile_cb, NULL },
-        { "submenu/genres.png", NULL, TR("Genres"), genres_tile_cb, NULL },
-        { "submenu/all_songs.png", NULL, TR("All songs"), all_songs_tile_cb, NULL },
-        { "submenu/playlists.png", NULL, TR("Playlists"), playlists_tile_cb, NULL },
+        { "submenu/files.png", NULL, TR("Files"), music_tile_cb, (void *) UI_MUSIC_FILES },
+        { "submenu/artists.png", NULL, TR("Artists"), music_tile_cb, (void *) UI_MUSIC_ARTISTS },
+        { "submenu/albums.png", NULL, TR("Albums"), music_tile_cb, (void *) UI_MUSIC_ALBUMS },
+        { "submenu/album_artist.png", NULL, TR("Album artist"), music_tile_cb, (void *) UI_MUSIC_ALBUM_ARTIST },
+        { "submenu/genres.png", NULL, TR("Genres"), music_tile_cb, (void *) UI_MUSIC_GENRES },
+        { "submenu/all_songs.png", NULL, TR("All songs"), music_tile_cb, (void *) UI_MUSIC_ALL_SONGS },
+        { "submenu/playlists.png", NULL, TR("Playlists"), music_tile_cb, (void *) UI_MUSIC_PLAYLISTS },
         /* The Cover Flow icon ships with the firmware image; an older image shows the Albums one. */
         { row_icon_or("submenu/cover_flow.png", "submenu/albums.png"), NULL, TR("Cover Flow"),
-          cover_flow_tile_cb, NULL },
+          music_tile_cb, (void *) UI_MUSIC_COVER_FLOW },
     };
     const ui_customization_t customization = ui_customization_effective();
     icon_grid_item_t ordered_items[UI_ORDER_MAX];

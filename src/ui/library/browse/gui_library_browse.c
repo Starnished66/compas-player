@@ -225,8 +225,7 @@ lv_obj_t * build_recently_added_screen(void) {
     return scr;
 }
 
-void all_songs_tile_cb(lv_event_t * e) {
-    if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+void open_all_songs_screen(void) {
     nav_push(all_songs_screen);
 }
 

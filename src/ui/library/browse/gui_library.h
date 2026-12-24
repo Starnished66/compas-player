@@ -63,6 +63,8 @@ int albums_fetch_page(void * ctx, int offset, int count, compact_list_page_row_t
 /* Full displayed Albums row count, including rating section headers when active. */
 int gui_library_albums_paged_total(int normal_count);
 void gui_library_open_albums(void);
+/* Opens a native Music menu entry (UI_MUSIC_*). */
+void gui_library_open_music_page(int id);
 /* An album by name and album artist: open it, or its long-press menu. Nothing if it is gone. */
 void gui_library_open_album(const char * name, const char * album_artist);
 void gui_library_open_album_menu(const char * name, const char * album_artist);
