@@ -20,11 +20,12 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-// libavcodec/apedec.c from FFmpeg (commit c966a1d), outside libavcodec. The
+// libavcodec/apedec.c from FFmpeg (commit 73a7c790f), outside libavcodec. The
 // entropy decoders, predictors and filters are FFmpeg's; where this file
 // departs from them, a comment at that spot says how.
 
 #include "ape_ffmpeg_core.h"
+#include "src/core/text/zip_reader.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -59,9 +60,13 @@
 
 #define APE_FILTER_LEVELS 3
 
+// The hot loops are written once and built once per rounding, each in a function
+// of its own: together in one they run out of registers on the R1.
+#define ALWAYS_INLINE inline __attribute__((always_inline))
+#define NOINLINE __attribute__((noinline))
+
 #define FFMIN(a, b) ((a) > (b) ? (b) : (a))
 #define FFMAX(a, b) ((a) > (b) ? (a) : (b))
-#define FFNABS(a) ((a) <= 0 ? (a) : (-(a)))
 #define FFABSU(a) ((a) <= 0 ? -(unsigned)(a) : (unsigned)(a))
 #define FFALIGN(x, a) (((x) + (a)-1) & ~((a)-1))
 
@@ -127,6 +132,19 @@ typedef struct APEPredictor64 {
 	int64_t historybuffer[HISTORY_SIZE + PREDICTOR_SIZE];
 } APEPredictor64;
 
+// What turns entropy-decoded values into samples from version 3.95 on. The
+// filters also serve older versions.
+typedef struct APESynth {
+	int16_t *filterbuf[APE_FILTER_LEVELS];	 // filter memory
+	APEFilter filters[APE_FILTER_LEVELS][2]; // filters used for reconstruction
+	APEPredictor64 predictor64;				 // 64bit predictor used for final reconstruction
+} APESynth;
+
+// How 24-bit files round. Some interim versions of Monkey's Audio did it in 64
+// bits, the others wrap around at 32. The file does not say which: only the
+// frame CRC tells, and only in a frame loud enough for the two to differ.
+enum { ROUND_32, ROUND_64, ROUND_COUNT, ROUND_UNKNOWN = ROUND_COUNT };
+
 // A big-endian bit reader over a whole frame, for files before 3.90. Reads past
 // the end return zeros, like libavcodec's padded reader.
 typedef struct GetBitContext {
@@ -147,22 +165,16 @@ typedef struct APEContext {
 
 	uint32_t CRC;	// signalled frame CRC
 	int frameflags; // frame flags
-	APEPredictor predictor;		// predictor used for final reconstruction
-	APEPredictor64 predictor64; // 64bit predictor used for final reconstruction
+	APEPredictor predictor; // predictor used for final reconstruction
+	APESynth *synth;		// the one in use, of synths
 
 	int32_t *decoded_buffer;
 	int decoded_size;
 	int32_t *decoded[MAX_CHANNELS]; // decoded data for each channel
-	int32_t *interim_buffer;
-	int interim_size;
-	int32_t *interim[MAX_CHANNELS]; // decoded data for each channel
-
-	int16_t *filterbuf[APE_FILTER_LEVELS]; // filter memory
 
 	APERangecoder rc; // rangecoder used to decode actual values
 	APERice riceX;	  // rice code parameters for the second channel
 	APERice riceY;	  // rice code parameters for the first channel
-	APEFilter filters[APE_FILTER_LEVELS][2]; // filters used for reconstruction
 	GetBitContext gb;
 
 	const uint8_t *data_end; // frame data end
@@ -171,7 +183,21 @@ typedef struct APEContext {
 	void *refill_arg;
 
 	int error;
-	int interim_mode;
+
+	int file_rounding; // ROUND_UNKNOWN until a CRC settles it
+	int rounding;	   // the one in use
+	bool detect;	   // set diverged where the other rounding would differ
+	bool diverged;
+
+	// While the rounding is unknown. After the first difference in a frame, the
+	// rest of it is decoded with both, or until one is ruled out.
+	APESynth synths[ROUND_COUNT];
+	int32_t *second_buffer; // room for the ROUND_64 samples
+	int second_size;
+	bool split;
+	bool ruled_out[ROUND_COUNT];
+	uint32_t frame_crc[ROUND_COUNT];
+	uint64_t roughness[ROUND_COUNT];
 
 	void (*entropy_decode_mono)(struct APEContext *ctx, int blockstodecode);
 	void (*entropy_decode_stereo)(struct APEContext *ctx, int blockstodecode);
@@ -309,12 +335,26 @@ void ape_core_free(ape_core_t *core) {
 		return;
 	}
 	APEContext *s = &core->s;
-	for (int i = 0; i < APE_FILTER_LEVELS; i++) {
-		free(s->filterbuf[i]);
+	for (int r = 0; r < ROUND_COUNT; r++) {
+		for (int i = 0; i < APE_FILTER_LEVELS; i++) {
+			free(s->synths[r].filterbuf[i]);
+		}
 	}
 	free(s->decoded_buffer);
-	free(s->interim_buffer);
+	free(s->second_buffer);
 	free(core);
+}
+
+static size_t filterbuf_bytes(const APEContext *s, int level) {
+	return ((size_t)ape_filter_orders[s->fset][level] * 3 + HISTORY_SIZE) * 2 * sizeof(int16_t);
+}
+
+static bool alloc_filters(const APEContext *s, APESynth *y) {
+	for (int i = 0; i < APE_FILTER_LEVELS && ape_filter_orders[s->fset][i]; i++) {
+		if (!(y->filterbuf[i] = malloc(filterbuf_bytes(s, i))))
+			return false;
+	}
+	return true;
 }
 
 ape_core_t *ape_core_new(int fileversion, int compression, int flags, int bps, int channels) {
@@ -332,32 +372,23 @@ ape_core_t *ape_core_new(int fileversion, int compression, int flags, int bps, i
 	}
 	APEContext *s = &core->s;
 
-	s->bps = bps;
-	switch (s->bps) {
-	case 8:
-	case 16:
-		s->interim_mode = 0;
-		break;
-	case 24:
-		s->interim_mode = -1;
-		break;
-	default:
+	if (bps != 8 && bps != 16 && bps != 24) {
 		free(core);
 		return NULL;
 	}
+	s->bps = bps;
 	s->channels = channels;
 	s->fileversion = fileversion;
 	s->compression_level = compression;
 	s->flags = flags;
 
 	s->fset = s->compression_level / 1000 - 1;
-	for (int i = 0; i < APE_FILTER_LEVELS; i++) {
-		if (!ape_filter_orders[s->fset][i])
-			break;
-		if (!(s->filterbuf[i] = malloc((ape_filter_orders[s->fset][i] * 3 + HISTORY_SIZE) * 4))) {
-			ape_core_free(core);
-			return NULL;
-		}
+	s->synth = &s->synths[ROUND_32];
+	s->file_rounding = bps == 24 && fileversion >= 3950 ? ROUND_UNKNOWN : ROUND_32;
+	if (!alloc_filters(s, &s->synths[ROUND_32]) ||
+		(s->file_rounding == ROUND_UNKNOWN && !alloc_filters(s, &s->synths[ROUND_64]))) {
+		ape_core_free(core);
+		return NULL;
 	}
 
 	if (s->fileversion < 3860) {
@@ -847,7 +878,7 @@ static const int64_t initial_coeffs_3930_64bit[4] = {360, 317, -109, 98};
 
 static void init_predictor_decoder(APEContext *ctx) {
 	APEPredictor *p = &ctx->predictor;
-	APEPredictor64 *p64 = &ctx->predictor64;
+	APEPredictor64 *p64 = &ctx->synth->predictor64;
 
 	// Zero the history buffers
 	memset(p->historybuffer, 0, PREDICTOR_SIZE * sizeof(*p->historybuffer));
@@ -1176,8 +1207,9 @@ static void predictor_decode_mono_3930(APEContext *ctx, int count) {
 	}
 }
 
-static inline int predictor_update_filter(APEPredictor64 *p, const int decoded, const int filter, const int delayA,
-										  const int delayB, const int adaptA, const int adaptB, int interim_mode) {
+static ALWAYS_INLINE int predictor_update_filter(APEPredictor64 *p, const int decoded, const int filter, const int delayA,
+										  const int delayB, const int adaptA, const int adaptB, bool wide,
+										  bool detect, bool *diverged) {
 	int64_t predictionA, predictionB;
 	int32_t sign;
 
@@ -1200,13 +1232,13 @@ static inline int predictor_update_filter(APEPredictor64 *p, const int decoded, 
 				  p->buf[delayB - 2] * p->coeffsB[filter][2] + p->buf[delayB - 3] * p->coeffsB[filter][3] +
 				  p->buf[delayB - 4] * p->coeffsB[filter][4];
 
-	if (interim_mode < 1) {
-		predictionA = (int32_t)predictionA;
-		predictionB = (int32_t)predictionB;
-		p->lastA[filter] = (int32_t)(decoded + (unsigned)((int32_t)(predictionA + (predictionB >> 1)) >> 10));
-	} else {
-		p->lastA[filter] = decoded + ((int64_t)((uint64_t)predictionA + (predictionB >> 1)) >> 10);
-	}
+	int64_t last64 = decoded + ((int64_t)((uint64_t)predictionA + (predictionB >> 1)) >> 10);
+	int32_t last32 =
+		(int32_t)(decoded +
+				  (unsigned)((int32_t)((int64_t)(int32_t)predictionA + ((int64_t)(int32_t)predictionB >> 1)) >> 10));
+	p->lastA[filter] = wide ? last64 : last32;
+	if (detect)
+		*diverged |= last32 != last64;
 	p->filterA[filter] = p->lastA[filter] + ((int64_t)(p->filterA[filter] * 31ULL) >> 5);
 
 	sign = APESIGN(decoded);
@@ -1266,7 +1298,6 @@ static inline int predictor_update_filter_32(APEPredictor *p, const int decoded,
 	return p->filterA[filter];
 }
 
-// Same call-boundary rule for p->buf as predictor_decode_stereo_3950.
 static void predictor_decode_stereo_3950_32(APEContext *ctx, int count) {
 	APEPredictor *p = &ctx->predictor;
 	int32_t *decoded0 = ctx->decoded[0];
@@ -1274,7 +1305,6 @@ static void predictor_decode_stereo_3950_32(APEContext *ctx, int count) {
 
 	ape_apply_filters(ctx, decoded0, decoded1, count);
 
-	p->buf = p->historybuffer;
 	while (count--) {
 		// Predictor Y
 		int32_t a0 = predictor_update_filter_32(p, *decoded0, 0, YDELAYA, YDELAYB, YADAPTCOEFFSA, YADAPTCOEFFSB);
@@ -1293,82 +1323,60 @@ static void predictor_decode_stereo_3950_32(APEContext *ctx, int count) {
 	}
 }
 
-// p->buf is put back at the start of the history on every call. That holds only
-// because every call but a frame's last covers a multiple of HISTORY_SIZE
-// blocks (APE_CORE_CHUNK), and so ends with the history just moved there.
-static void predictor_decode_stereo_3950(APEContext *ctx, int count) {
-	APEPredictor64 *p_default = &ctx->predictor64;
-	APEPredictor64 p_interim;
-	int lcount = count;
-	int num_passes = 1;
+static ALWAYS_INLINE void predictor_stereo_3950(APEContext *ctx, int count, bool wide, bool detect) {
+	APEPredictor64 *p = &ctx->synth->predictor64;
+	int32_t *decoded0 = ctx->decoded[0];
+	int32_t *decoded1 = ctx->decoded[1];
+	bool diverged = false;
 
-	ape_apply_filters(ctx, ctx->decoded[0], ctx->decoded[1], count);
-	if (ctx->interim_mode == -1) {
-		p_interim = *p_default;
-		num_passes++;
-		memcpy(ctx->interim[0], ctx->decoded[0], sizeof(*ctx->interim[0]) * count);
-		memcpy(ctx->interim[1], ctx->decoded[1], sizeof(*ctx->interim[1]) * count);
-	}
+	while (count--) {
+		// Predictor Y
+		*decoded0 = predictor_update_filter(p, *decoded0, 0, YDELAYA, YDELAYB, YADAPTCOEFFSA, YADAPTCOEFFSB, wide,
+											detect, &diverged);
+		*decoded1 = predictor_update_filter(p, *decoded1, 1, XDELAYA, XDELAYB, XADAPTCOEFFSA, XADAPTCOEFFSB, wide,
+											detect, &diverged);
+		decoded0++;
+		decoded1++;
 
-	for (int pass = 0; pass < num_passes; pass++) {
-		int32_t *decoded0, *decoded1;
-		int interim_mode = ctx->interim_mode > 0 || pass;
-		APEPredictor64 *p;
+		// Combined
+		p->buf++;
 
-		if (pass) {
-			p = &p_interim;
-			decoded0 = ctx->interim[0];
-			decoded1 = ctx->interim[1];
-		} else {
-			p = p_default;
-			decoded0 = ctx->decoded[0];
-			decoded1 = ctx->decoded[1];
-		}
-		p->buf = p->historybuffer;
-
-		count = lcount;
-		while (count--) {
-			// Predictor Y
-			int32_t a0 =
-				predictor_update_filter(p, *decoded0, 0, YDELAYA, YDELAYB, YADAPTCOEFFSA, YADAPTCOEFFSB, interim_mode);
-			int32_t a1 =
-				predictor_update_filter(p, *decoded1, 1, XDELAYA, XDELAYB, XADAPTCOEFFSA, XADAPTCOEFFSB, interim_mode);
-			*decoded0++ = a0;
-			*decoded1++ = a1;
-			if (num_passes > 1) {
-				int32_t left = a1 - (unsigned)(a0 / 2);
-				int32_t right = left + (unsigned)a0;
-
-				if (FFMIN(FFNABS(left), FFNABS(right)) < -(1 << 23)) {
-					ctx->interim_mode = !interim_mode;
-					break;
-				}
-			}
-
-			// Combined
-			p->buf++;
-
-			// Have we filled the history buffer?
-			if (p->buf == p->historybuffer + HISTORY_SIZE) {
-				memmove(p->historybuffer, p->buf, PREDICTOR_SIZE * sizeof(*p->historybuffer));
-				p->buf = p->historybuffer;
-			}
+		// Have we filled the history buffer?
+		if (p->buf == p->historybuffer + HISTORY_SIZE) {
+			memmove(p->historybuffer, p->buf, PREDICTOR_SIZE * sizeof(*p->historybuffer));
+			p->buf = p->historybuffer;
 		}
 	}
-	if (num_passes > 1 && ctx->interim_mode > 0) {
-		memcpy(ctx->decoded[0], ctx->interim[0], sizeof(*ctx->interim[0]) * lcount);
-		memcpy(ctx->decoded[1], ctx->interim[1], sizeof(*ctx->interim[1]) * lcount);
-		*p_default = p_interim;
-		p_default->buf = p_default->historybuffer;
-	}
+	ctx->diverged |= diverged;
 }
 
-static void predictor_decode_mono_3950(APEContext *ctx, int count) {
-	APEPredictor64 *p = &ctx->predictor64;
-	int32_t *decoded0 = ctx->decoded[0];
-	int32_t predictionA, currentA, A, sign;
+static NOINLINE void predictor_stereo_3950_wrap(APEContext *ctx, int count) {
+	predictor_stereo_3950(ctx, count, false, false);
+}
 
-	ape_apply_filters(ctx, ctx->decoded[0], NULL, count);
+static NOINLINE void predictor_stereo_3950_detect(APEContext *ctx, int count) {
+	predictor_stereo_3950(ctx, count, false, true);
+}
+
+static NOINLINE void predictor_stereo_3950_wide(APEContext *ctx, int count) {
+	predictor_stereo_3950(ctx, count, true, false);
+}
+
+static void predictor_decode_stereo_3950(APEContext *ctx, int count) {
+	ape_apply_filters(ctx, ctx->decoded[0], ctx->decoded[1], count);
+	if (ctx->rounding == ROUND_64)
+		predictor_stereo_3950_wide(ctx, count);
+	else if (ctx->detect)
+		predictor_stereo_3950_detect(ctx, count);
+	else
+		predictor_stereo_3950_wrap(ctx, count);
+}
+
+static ALWAYS_INLINE void predictor_mono_3950(APEContext *ctx, int count, bool wide, bool detect) {
+	APEPredictor64 *p = &ctx->synth->predictor64;
+	int32_t *decoded0 = ctx->decoded[0];
+	int32_t currentA, A, sign;
+	bool diverged = false;
 
 	currentA = (int32_t)p->lastA[0];
 
@@ -1378,10 +1386,14 @@ static void predictor_decode_mono_3950(APEContext *ctx, int count) {
 		p->buf[YDELAYA] = currentA;
 		p->buf[YDELAYA - 1] = p->buf[YDELAYA] - (uint64_t)p->buf[YDELAYA - 1];
 
-		predictionA = (int32_t)(p->buf[YDELAYA] * p->coeffsA[0][0] + p->buf[YDELAYA - 1] * p->coeffsA[0][1] +
-								p->buf[YDELAYA - 2] * p->coeffsA[0][2] + p->buf[YDELAYA - 3] * p->coeffsA[0][3]);
+		int64_t predictionA = p->buf[YDELAYA] * p->coeffsA[0][0] + p->buf[YDELAYA - 1] * p->coeffsA[0][1] +
+							  p->buf[YDELAYA - 2] * p->coeffsA[0][2] + p->buf[YDELAYA - 3] * p->coeffsA[0][3];
 
-		currentA = (int32_t)(A + (uint64_t)(predictionA >> 10));
+		int32_t current64 = (int32_t)(A + (uint64_t)(predictionA >> 10));
+		int32_t current32 = (int32_t)(A + (uint64_t)((int32_t)predictionA >> 10));
+		currentA = wide ? current64 : current32;
+		if (detect)
+			diverged |= current32 != current64;
 
 		p->buf[YADAPTCOEFFSA] = APESIGN(p->buf[YDELAYA]);
 		p->buf[YADAPTCOEFFSA - 1] = APESIGN(p->buf[YDELAYA - 1]);
@@ -1405,6 +1417,29 @@ static void predictor_decode_mono_3950(APEContext *ctx, int count) {
 	}
 
 	p->lastA[0] = currentA;
+	ctx->diverged |= diverged;
+}
+
+static NOINLINE void predictor_mono_3950_wrap(APEContext *ctx, int count) {
+	predictor_mono_3950(ctx, count, false, false);
+}
+
+static NOINLINE void predictor_mono_3950_detect(APEContext *ctx, int count) {
+	predictor_mono_3950(ctx, count, false, true);
+}
+
+static NOINLINE void predictor_mono_3950_wide(APEContext *ctx, int count) {
+	predictor_mono_3950(ctx, count, true, false);
+}
+
+static void predictor_decode_mono_3950(APEContext *ctx, int count) {
+	ape_apply_filters(ctx, ctx->decoded[0], NULL, count);
+	if (ctx->rounding == ROUND_64)
+		predictor_mono_3950_wide(ctx, count);
+	else if (ctx->detect)
+		predictor_mono_3950_detect(ctx, count);
+	else
+		predictor_mono_3950_wrap(ctx, count);
 }
 
 static void predictor_decode_mono_3950_32(APEContext *ctx, int count) {
@@ -1459,7 +1494,7 @@ static void predictor_decode_mono_3950_32(APEContext *ctx, int count) {
 // sum wraps at 32 bits; it is kept in 64 so that MIPS32 accumulates it with
 // madd, and only its low 32 bits are returned. v1 takes the sum in int16, which
 // wraps the same way the store does.
-static int32_t scalarproduct_and_madd_int16(int16_t *v1, const int16_t *v2, const int16_t *v3, int order, int mul) {
+static ALWAYS_INLINE int32_t scalarproduct_and_madd_int16(int16_t *v1, const int16_t *v2, const int16_t *v3, int order, int mul) {
 	int64_t res = 0;
 
 	if (mul > 0) {
@@ -1513,18 +1548,24 @@ static void init_filter(APEFilter *f, int16_t *buf, int order) {
 	do_init_filter(&f[1], buf + order * 3 + HISTORY_SIZE, order);
 }
 
-static void do_apply_filter(int version, APEFilter *f, int32_t *data, int count, int order, int fracbits) {
+static ALWAYS_INLINE void do_apply_filter(APEContext *ctx, APEFilter *f, int32_t *data, int count, int order,
+										  int fracbits, bool wide, bool detect) {
+	const int version = ctx->fileversion;
+	const int half = 1 << (fracbits - 1);
 	int res;
 	unsigned absres;
+	bool diverged = false;
 
 	while (count--) {
-		// Round the fixed-point scalar product. The half is added in 32 bits,
-		// wrapping, as Monkey's Audio 3.99 does: FFmpeg adds it in 64, and the
-		// two differ when the product is within half a step of the 32-bit
-		// limit, which loud 24-bit audio at the insane level reaches.
+		// Round the fixed-point scalar product.
 		res = scalarproduct_and_madd_int16(f->coeffs, f->delay - order, f->adaptcoeffs - order, order,
 										   APESIGN(*data));
-		res = (int)((unsigned)res + (1u << (fracbits - 1))) >> fracbits;
+		if (detect)
+			diverged |= res > INT_MAX - half;
+		if (wide)
+			res = (int)(((int64_t)res + half) >> fracbits);
+		else
+			res = (int)((unsigned)res + (unsigned)half) >> fracbits;
 		res += (unsigned)*data;
 		*data++ = res;
 
@@ -1562,13 +1603,29 @@ static void do_apply_filter(int version, APEFilter *f, int32_t *data, int count,
 			f->adaptcoeffs = f->historybuffer + order;
 		}
 	}
+	ctx->diverged |= diverged;
 }
 
-static void apply_filter(APEContext *ctx, APEFilter *f, int32_t *data0, int32_t *data1, int count, int order,
-						 int fracbits) {
-	do_apply_filter(ctx->fileversion, &f[0], data0, count, order, fracbits);
-	if (data1)
-		do_apply_filter(ctx->fileversion, &f[1], data1, count, order, fracbits);
+static NOINLINE void apply_filter_wrap(APEContext *ctx, APEFilter *f, int32_t *data, int count, int order, int fracbits) {
+	do_apply_filter(ctx, f, data, count, order, fracbits, false, false);
+}
+
+static NOINLINE void apply_filter_detect(APEContext *ctx, APEFilter *f, int32_t *data, int count, int order,
+										 int fracbits) {
+	do_apply_filter(ctx, f, data, count, order, fracbits, false, true);
+}
+
+static NOINLINE void apply_filter_wide(APEContext *ctx, APEFilter *f, int32_t *data, int count, int order, int fracbits) {
+	do_apply_filter(ctx, f, data, count, order, fracbits, true, false);
+}
+
+static void apply_filter(APEContext *ctx, APEFilter *f, int32_t *data, int count, int order, int fracbits) {
+	if (ctx->rounding == ROUND_64)
+		apply_filter_wide(ctx, f, data, count, order, fracbits);
+	else if (ctx->detect)
+		apply_filter_detect(ctx, f, data, count, order, fracbits);
+	else
+		apply_filter_wrap(ctx, f, data, count, order, fracbits);
 }
 
 static void ape_apply_filters(APEContext *ctx, int32_t *decoded0, int32_t *decoded1, int count) {
@@ -1577,8 +1634,10 @@ static void ape_apply_filters(APEContext *ctx, int32_t *decoded0, int32_t *decod
 	for (i = 0; i < APE_FILTER_LEVELS; i++) {
 		if (!ape_filter_orders[ctx->fset][i])
 			break;
-		apply_filter(ctx, ctx->filters[i], decoded0, decoded1, count, ape_filter_orders[ctx->fset][i],
-					 ape_filter_fracbits[ctx->fset][i]);
+		int order = ape_filter_orders[ctx->fset][i], fracbits = ape_filter_fracbits[ctx->fset][i];
+		apply_filter(ctx, &ctx->synth->filters[i][0], decoded0, count, order, fracbits);
+		if (decoded1)
+			apply_filter(ctx, &ctx->synth->filters[i][1], decoded1, count, order, fracbits);
 	}
 }
 
@@ -1595,56 +1654,169 @@ static int init_frame_decoder(APEContext *ctx) {
 	for (i = 0; i < APE_FILTER_LEVELS; i++) {
 		if (!ape_filter_orders[ctx->fset][i])
 			break;
-		init_filter(ctx->filters[i], ctx->filterbuf[i], ape_filter_orders[ctx->fset][i]);
+		init_filter(ctx->synth->filters[i], ctx->synth->filterbuf[i], ape_filter_orders[ctx->fset][i]);
 	}
 	return 0;
 }
 
-static void ape_unpack_mono(APEContext *ctx, int count) {
-	if (ctx->frameflags & APE_FRAMECODE_STEREO_SILENCE) {
-		// We are pure silence, so we're done.
-		return;
-	}
-
-	ctx->entropy_decode_mono(ctx, count);
-	if (ctx->error)
-		return;
-
-	// Now apply the predictor decoding
-	ctx->predictor_decode_mono(ctx, count);
-
-	// Pseudo-stereo - just copy left channel to right channel
-	if (ctx->channels == 2) {
-		memcpy(ctx->decoded[1], ctx->decoded[0], count * sizeof(*ctx->decoded[1]));
-	}
+static bool is_mono(const APEContext *ctx) {
+	return ctx->channels == 1 || (ctx->frameflags & APE_FRAMECODE_PSEUDO_STEREO);
 }
 
-static void ape_unpack_stereo(APEContext *ctx, int count) {
-	unsigned left, right;
+static bool is_silent(const APEContext *ctx) {
+	int silence = ctx->frameflags & APE_FRAMECODE_STEREO_SILENCE;
+	return is_mono(ctx) ? silence != 0 : silence == APE_FRAMECODE_STEREO_SILENCE;
+}
+
+// From entropy-decoded values to samples, in place.
+static void ape_synthesize(APEContext *ctx, int count) {
 	int32_t *decoded0 = ctx->decoded[0];
 	int32_t *decoded1 = ctx->decoded[1];
 
-	if ((ctx->frameflags & APE_FRAMECODE_STEREO_SILENCE) == APE_FRAMECODE_STEREO_SILENCE) {
-		// We are pure silence, so we're done.
+	if (is_mono(ctx)) {
+		ctx->predictor_decode_mono(ctx, count);
+		// Pseudo-stereo - just copy left channel to right channel
+		if (ctx->channels == 2)
+			memcpy(decoded1, decoded0, count * sizeof(*decoded1));
 		return;
 	}
 
-	ctx->entropy_decode_stereo(ctx, count);
-	if (ctx->error)
-		return;
-
-	// Now apply the predictor decoding
 	ctx->predictor_decode_stereo(ctx, count);
 
 	// Decorrelate and scale to output depth
 	while (count--) {
-		left = *decoded1 - (unsigned)(*decoded0 / 2);
-		right = left + *decoded0;
+		unsigned left = *decoded1 - (unsigned)(*decoded0 / 2);
+		unsigned right = left + *decoded0;
 
 		*(decoded0++) = (int32_t)left;
 		*(decoded1++) = (int32_t)right;
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Finding the rounding of a 24-bit file
+//
+// FFmpeg stops at the first difference and decodes the rest of the frame, up to
+// six seconds of it, with one rounding and then the other. A player cannot wait
+// that long. Here both go on side by side, the smoother one is heard, and the
+// CRC settles the file when the frame ends.
+// ---------------------------------------------------------------------------
+
+static void copy_synth(const APEContext *ctx, APESynth *to, const APESynth *from) {
+	to->predictor64 = from->predictor64;
+	to->predictor64.buf = to->predictor64.historybuffer + (from->predictor64.buf - from->predictor64.historybuffer);
+	for (int i = 0; i < APE_FILTER_LEVELS && ape_filter_orders[ctx->fset][i]; i++) {
+		const int16_t *base = from->filterbuf[i];
+		memcpy(to->filterbuf[i], base, filterbuf_bytes(ctx, i));
+		for (int ch = 0; ch < MAX_CHANNELS; ch++) {
+			const APEFilter *f = &from->filters[i][ch];
+			to->filters[i][ch] = (APEFilter){.coeffs = to->filterbuf[i] + (f->coeffs - base),
+											 .adaptcoeffs = to->filterbuf[i] + (f->adaptcoeffs - base),
+											 .historybuffer = to->filterbuf[i] + (f->historybuffer - base),
+											 .delay = to->filterbuf[i] + (f->delay - base),
+											 .avg = f->avg};
+		}
+	}
+}
+
+static uint32_t crc_samples(const APEContext *ctx, uint32_t crc, int count) {
+	uint8_t bytes[256 * 3 * MAX_CHANNELS];
+	for (int i = 0; i < count;) {
+		uint8_t *p = bytes;
+		for (int end = FFMIN(count, i + 256); i < end; i++) {
+			for (int ch = 0; ch < ctx->channels; ch++) {
+				uint32_t v = (uint32_t)ctx->decoded[ch][i];
+				*p++ = (uint8_t)v;
+				*p++ = (uint8_t)(v >> 8);
+				*p++ = (uint8_t)(v >> 16);
+			}
+		}
+		crc = zip_crc32(crc, bytes, (size_t)(p - bytes));
+	}
+	return crc;
+}
+
+// The wrong rounding makes the signal jump, by a quarter of full scale or more.
+static uint64_t measure_roughness(const APEContext *ctx, int count) {
+	uint64_t sum = 0;
+	for (int ch = 0; ch < ctx->channels; ch++) {
+		const int32_t *x = ctx->decoded[ch];
+		for (int i = 1; i < count; i++) {
+			int64_t step = (int64_t)x[i] - x[i - 1];
+			sum += (uint64_t)(step < 0 ? -step : step);
+		}
+	}
+	return sum;
+}
+
+// The right rounding never leaves the 24-bit range.
+static bool leaves_range(const APEContext *ctx, int count) {
+	for (int ch = 0; ch < ctx->channels; ch++) {
+		for (int i = 0; i < count; i++) {
+			if (ctx->decoded[ch][i] < -(1 << 23) || ctx->decoded[ch][i] >= 1 << 23)
+				return true;
+		}
+	}
+	return false;
+}
+
+static void synthesize_rounded(APEContext *s, int count, int rounding, int32_t *const out[MAX_CHANNELS]) {
+	s->rounding = rounding;
+	s->synth = &s->synths[rounding];
+	s->decoded[0] = out[0];
+	s->decoded[1] = out[1];
+	ape_synthesize(s, count);
+}
+
+static void synthesize_unknown(APEContext *s, int count) {
+	int stride = FFALIGN(count, 8);
+	int32_t *const out[ROUND_COUNT][MAX_CHANNELS] = {{s->decoded[0], s->decoded[1]},
+													 {s->second_buffer, s->second_buffer + stride}};
+	memcpy(out[ROUND_64][0], out[ROUND_32][0], 2 * (size_t)stride * sizeof(int32_t));
+
+	if (!s->split) {
+		copy_synth(s, &s->synths[ROUND_64], &s->synths[ROUND_32]);
+		s->detect = true;
+		s->diverged = false;
+		synthesize_rounded(s, count, ROUND_32, out[ROUND_32]);
+		s->detect = false;
+		if (!s->diverged) {
+			s->frame_crc[ROUND_32] = crc_samples(s, s->frame_crc[ROUND_32], count);
+			return;
+		}
+		s->split = true;
+		s->frame_crc[ROUND_64] = s->frame_crc[ROUND_32];
+	} else if (!s->ruled_out[ROUND_32]) {
+		synthesize_rounded(s, count, ROUND_32, out[ROUND_32]);
+	}
+
+	bool outside[ROUND_COUNT] = {false, false};
+	for (int r = 0; r < ROUND_COUNT; r++) {
+		if (s->ruled_out[r])
+			continue;
+		if (r == ROUND_64)
+			synthesize_rounded(s, count, ROUND_64, out[ROUND_64]);
+		s->frame_crc[r] = crc_samples(s, s->frame_crc[r], count);
+		s->roughness[r] += measure_roughness(s, count);
+		outside[r] = leaves_range(s, count);
+	}
+	if (!s->ruled_out[ROUND_32] && !s->ruled_out[ROUND_64] && outside[ROUND_32] != outside[ROUND_64])
+		s->ruled_out[outside[ROUND_32] ? ROUND_32 : ROUND_64] = true;
+
+	bool use64 = s->ruled_out[ROUND_32] ||
+				 (!s->ruled_out[ROUND_64] && s->roughness[ROUND_64] < s->roughness[ROUND_32]);
+	s->decoded[0] = out[use64][0];
+	s->decoded[1] = out[use64][1];
+
+	if (count == s->samples) {
+		bool match32 = !s->ruled_out[ROUND_32] && s->frame_crc[ROUND_32] >> 1 == s->CRC;
+		bool match64 = !s->ruled_out[ROUND_64] && s->frame_crc[ROUND_64] >> 1 == s->CRC;
+		if (match32 != match64)
+			s->file_rounding = match64 ? ROUND_64 : ROUND_32;
+	}
+}
+
+// ---------------------------------------------------------------------------
 
 int ape_core_start_frame(ape_core_t *core, const uint8_t *data, const uint8_t *end, uint32_t skip, uint32_t nblocks,
 						 ape_refill_fn refill, void *arg) {
@@ -1652,6 +1824,12 @@ int ape_core_start_frame(ape_core_t *core, const uint8_t *data, const uint8_t *e
 
 	s->samples = 0;
 	s->error = 0;
+	s->rounding = s->file_rounding == ROUND_64 ? ROUND_64 : ROUND_32;
+	s->synth = &s->synths[ROUND_32];
+	s->split = false;
+	memset(s->frame_crc, 0, sizeof(s->frame_crc));
+	memset(s->ruled_out, 0, sizeof(s->ruled_out));
+	memset(s->roughness, 0, sizeof(s->roughness));
 	s->ptr = data;
 	s->data_end = end;
 	s->refill = refill;
@@ -1673,7 +1851,8 @@ int ape_core_start_frame(ape_core_t *core, const uint8_t *data, const uint8_t *e
 			skip_bits_long(&s->gb, (int)skip);
 	}
 
-	if (!nblocks || nblocks > INT_MAX / 2 / sizeof(*s->decoded_buffer) - 8) {
+	if (!nblocks || nblocks > INT_MAX / 2 / sizeof(*s->decoded_buffer) - 8 ||
+		(s->fileversion < 3930 && nblocks > 73728)) {
 		return -1;
 	}
 
@@ -1684,36 +1863,16 @@ int ape_core_start_frame(ape_core_t *core, const uint8_t *data, const uint8_t *e
 	return 0;
 }
 
-// Room for `count` blocks per channel in the output buffers, and in the interim
-// ones while the interim mode of a 24-bit stream is still undecided.
-static int ensure_buffers(APEContext *s, int count) {
-	int need = 2 * FFALIGN(count, 8);
-	if (need > s->decoded_size) {
-		int32_t *grown = realloc(s->decoded_buffer, (size_t)need * sizeof(*grown));
+static bool grow_buffer(int32_t **buffer, int *size, int need) {
+	if (need > *size) {
+		int32_t *grown = realloc(*buffer, (size_t)need * sizeof(*grown));
 		if (!grown) {
-			return -1;
+			return false;
 		}
-		s->decoded_buffer = grown;
-		s->decoded_size = need;
+		*buffer = grown;
+		*size = need;
 	}
-	memset(s->decoded_buffer, 0, (size_t)need * sizeof(*s->decoded_buffer));
-	s->decoded[0] = s->decoded_buffer;
-	s->decoded[1] = s->decoded_buffer + FFALIGN(count, 8);
-
-	if (s->interim_mode < 0) {
-		if (need > s->interim_size) {
-			int32_t *grown = realloc(s->interim_buffer, (size_t)need * sizeof(*grown));
-			if (!grown) {
-				return -1;
-			}
-			s->interim_buffer = grown;
-			s->interim_size = need;
-		}
-		memset(s->interim_buffer, 0, (size_t)need * sizeof(*s->interim_buffer));
-		s->interim[0] = s->interim_buffer;
-		s->interim[1] = s->interim_buffer + FFALIGN(count, 8);
-	}
-	return 0;
+	return true;
 }
 
 int ape_core_decode(ape_core_t *core, int count, const int32_t **left, const int32_t **right) {
@@ -1722,20 +1881,30 @@ int ape_core_decode(ape_core_t *core, int count, const int32_t **left, const int
 	if (count <= 0 || count > s->samples) {
 		return -1;
 	}
-	if (ensure_buffers(s, count) < 0) {
+	int stride = FFALIGN(count, 8);
+	bool unknown = s->file_rounding == ROUND_UNKNOWN;
+	if (!grow_buffer(&s->decoded_buffer, &s->decoded_size, 2 * stride) ||
+		(unknown && !grow_buffer(&s->second_buffer, &s->second_size, 2 * stride))) {
 		return -1;
 	}
+	memset(s->decoded_buffer, 0, 2 * (size_t)stride * sizeof(*s->decoded_buffer));
+	s->decoded[0] = s->decoded_buffer;
+	s->decoded[1] = s->decoded_buffer + stride;
 
 	s->error = 0;
-
-	if ((s->channels == 1) || (s->frameflags & APE_FRAMECODE_PSEUDO_STEREO))
-		ape_unpack_mono(s, count);
-	else
-		ape_unpack_stereo(s, count);
-
-	if (s->error) {
-		s->samples = 0;
-		return -1;
+	if (!is_silent(s)) {
+		if (is_mono(s))
+			s->entropy_decode_mono(s, count);
+		else
+			s->entropy_decode_stereo(s, count);
+		if (s->error) {
+			s->samples = 0;
+			return -1;
+		}
+		if (unknown)
+			synthesize_unknown(s, count);
+		else
+			ape_synthesize(s, count);
 	}
 
 	s->samples -= count;

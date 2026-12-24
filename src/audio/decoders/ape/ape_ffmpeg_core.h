@@ -4,19 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// The Monkey's Audio frame decoder: the codec half of FFmpeg's apedec.c with
-// the libavcodec plumbing taken out. File versions 3.80 to 3.99, 8, 16 and 24
-// bit, mono and stereo, every compression level.
-//
-// One core per open file, and nothing global: two files decode at once on two
-// threads, or interleaved on one.
-//
-// A frame is handed over as bytes already swapped into big-endian 32-bit words
-// (ape_core_swap_words()), which is how the bitstream is read. Frames from file
-// version 3.93 on are decoded in chunks, and their bytes may arrive a window at
-// a time: when the range decoder reaches the end of what it was given it asks
-// the refill callback for more. Older frames are decoded whole, from one buffer
-// holding the entire frame.
+// Monkey's Audio frame decoder extracted from FFmpeg's apedec.c (versions 3.80-3.99, 8/16/24-bit, mono/stereo, all compression levels).
+// Stateless globally (one core per open file; safe across threads or interleaved on one thread).
+// Input bytes must be pre-swapped to big-endian 32-bit words via ape_core_swap_words().
+// Versions >= 3.93 decode in chunks and pull more window bytes via the refill callback; older versions decode whole frames from one buffer.
 
 typedef struct ape_core ape_core_t;
 
