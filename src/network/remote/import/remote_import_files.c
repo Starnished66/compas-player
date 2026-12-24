@@ -873,46 +873,95 @@ static bool handle_upload(int fd, const char *path, long long content_length, bo
     return true;
 }
 
+static bool send_relocate_error(int fd, int err) {
+    bool unsupported = err == ENOTSUP || err == ENOSYS || err == EINVAL || err == EOPNOTSUPP;
+    const char *status = err == ECANCELED ? "503 Service Unavailable" : err == EEXIST ? "409 Conflict" : err == ENOENT ? "404 Not Found" : unsupported ? "501 Not Implemented" : "400 Bad Request";
+    const char *code = err == ECANCELED ? "import_stopped" : err == EEXIST ? "name_exists" : err == ENOENT ? "item_not_found" : unsupported ? "rename_not_supported" : "rename_failed";
+    send_reason_error(fd, status, code);
+    return true;
+}
+
+static bool same_directory(int a, int b) {
+    struct stat sa, sb;
+    return fstat(a, &sa) == 0 && fstat(b, &sb) == 0 && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
+
+/* Gives src the name `name` inside the folder dst_dir. Never overwrites. */
+static bool relocate(int fd, const char *src, const char *dst_dir, const char *name) {
+    if (strlen(dst_dir) + (dst_dir[0] ? 1u : 0u) + strlen(name) > IMPORT_PATH_MAX) { send_reason_error(fd, "400 Bad Request", "invalid_path_or_name"); return true; }
+    int root = root_dup(); if (root < 0) { send_reason_error(fd, "409 Conflict", "import_not_ready"); return true; }
+    if (!begin_mutation(fd, 0)) { close(root); return true; }
+    char leaf[IMPORT_NAME_MAX + 1];
+    int from = resolve_parent(root, src, leaf, sizeof(leaf));
+    int to = from < 0 ? -1 : open_dir_relative(root, dst_dir);
+    close(root);
+    if (to < 0) {
+        if (from >= 0) close(from);
+        end_mutation();
+        send_reason_error(fd, "404 Not Found", from < 0 ? "item_not_found" : "directory_not_found");
+        return true;
+    }
+    struct stat st;
+    bool ok = fstatat(from, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0 && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode));
+    if (ok && (strcmp(leaf, name) != 0 || !same_directory(from, to))) {
+        if (fstatat(to, name, &st, AT_SYMLINK_NOFOLLOW) == 0) { errno = EEXIST; ok = false; }
+        else if (errno != ENOENT || rename_noreplace(from, leaf, to, name) != 0) ok = false;
+    }
+    int err = errno; close(from); close(to); end_mutation();
+    if (!ok) return send_relocate_error(fd, err);
+    send_json(fd, "200 OK", "{\"ok\":true}"); return true;
+}
+
 static bool handle_rename(int fd, const char *path) {
     const char *keys[] = {"path", "name"}; char values[2][IMPORT_PATH_MAX + 1]; bool have[2];
     if (!query_parse(path, keys, values, have, 2) || !have[0] || !have[1] ||
         !path_string_valid(values[0], false) || !leaf_valid(values[1])) { send_reason_error(fd, "400 Bad Request", "invalid_path_or_name"); return true; }
-    const char *last_slash = strrchr(values[0], '/');
-    size_t parent_len = last_slash ? (size_t)(last_slash - values[0]) : 0;
-    if (parent_len + (parent_len ? 1u : 0u) + strlen(values[1]) > IMPORT_PATH_MAX) { send_reason_error(fd, "400 Bad Request", "invalid_path_or_name"); return true; }
-    int root = root_dup(); if (root < 0) { send_reason_error(fd, "409 Conflict", "import_not_ready"); return true; }
-    if (!begin_mutation(fd, 0)) { close(root); return true; }
-    char oldleaf[IMPORT_NAME_MAX + 1]; int parent = resolve_parent(root, values[0], oldleaf, sizeof(oldleaf)); close(root);
-    if (parent < 0) { end_mutation(); send_reason_error(fd, "404 Not Found", "item_not_found"); return true; }
-    struct stat src, dst;
-    bool ok = fstatat(parent, oldleaf, &src, AT_SYMLINK_NOFOLLOW) == 0 &&
-              (S_ISREG(src.st_mode) || S_ISDIR(src.st_mode));
-    if (ok && strcmp(oldleaf, values[1]) != 0) {
-        if (fstatat(parent, values[1], &dst, AT_SYMLINK_NOFOLLOW) == 0) { errno = EEXIST; ok = false; }
-        else if (errno != ENOENT || rename_noreplace(parent, oldleaf, parent, values[1]) != 0) ok = false;
-    }
-    int err = errno; close(parent); end_mutation();
-    if (!ok) {
-        bool unsupported = err == ENOTSUP || err == ENOSYS || err == EINVAL || err == EOPNOTSUPP;
-        const char *status = err == ECANCELED ? "503 Service Unavailable" : err == EEXIST ? "409 Conflict" : unsupported ? "501 Not Implemented" : "400 Bad Request";
-        const char *code = err == ECANCELED ? "import_stopped" : err == EEXIST ? "name_exists" : unsupported ? "rename_not_supported" : "rename_failed";
-        send_reason_error(fd, status, code); return true;
-    }
-    send_json(fd, "200 OK", "{\"ok\":true}"); return true;
+    const char *slash = strrchr(values[0], '/');
+    char parent[IMPORT_PATH_MAX + 1];
+    snprintf(parent, sizeof(parent), "%.*s", slash ? (int)(slash - values[0]) : 0, values[0]);
+    return relocate(fd, values[0], parent, values[1]);
 }
 
+/* POST /api/import/files/move?path=&to=: moves an item into the folder `to`. */
+static bool handle_move(int fd, const char *path) {
+    const char *keys[] = {"path", "to"}; char values[2][IMPORT_PATH_MAX + 1]; bool have[2];
+    if (!query_parse(path, keys, values, have, 2) || !have[0] || !have[1] ||
+        !path_string_valid(values[0], false) || !path_string_valid(values[1], true)) { send_reason_error(fd, "400 Bad Request", "invalid_path"); return true; }
+    /* FAT names match in any case. */
+    size_t n = strlen(values[0]);
+    if (strncasecmp(values[1], values[0], n) == 0 && (values[1][n] == '\0' || values[1][n] == '/')) { send_reason_error(fd, "409 Conflict", "move_into_itself"); return true; }
+    const char *slash = strrchr(values[0], '/');
+    return relocate(fd, values[0], values[1], slash ? slash + 1 : values[0]);
+}
+
+/* Through the open parent folder, so a card swapped meanwhile is not touched. */
+static bool remove_with_contents(int parent, const char *leaf) {
+    char *path = malloc(PATH_MAX);
+    if (!path) return false;
+    snprintf(path, PATH_MAX, "/proc/self/fd/%d/%s", parent, leaf);
+    bool ok = file_op_remove_tree(path, request_stopped);
+    free(path);
+    return ok;
+}
+
+/* POST /api/import/files/delete?path=[&recursive=1]: a folder that is not
+ * empty is refused unless recursive=1. */
 static bool handle_delete(int fd, const char *path) {
-    const char *keys[] = {"path"}; char values[1][IMPORT_PATH_MAX + 1]; bool have[1];
-    if (!query_parse(path, keys, values, have, 1) || !have[0] || !path_string_valid(values[0], false)) { send_reason_error(fd, "400 Bad Request", "invalid_path"); return true; }
+    const char *keys[] = {"path", "recursive"}; char values[2][IMPORT_PATH_MAX + 1]; bool have[2];
+    if (!query_parse(path, keys, values, have, 2) || !have[0] || !path_string_valid(values[0], false)) { send_reason_error(fd, "400 Bad Request", "invalid_path"); return true; }
+    bool recursive = have[1] && strcmp(values[1], "1") == 0;
     int root = root_dup(); if (root < 0) { send_reason_error(fd, "409 Conflict", "import_not_ready"); return true; }
     if (!begin_mutation(fd, 0)) { close(root); return true; }
     char leaf[IMPORT_NAME_MAX + 1]; int parent = resolve_parent(root, values[0], leaf, sizeof(leaf)); close(root);
     if (parent < 0) { end_mutation(); send_reason_error(fd, "404 Not Found", "item_not_found"); return true; }
     struct stat st;
-    bool ok = fstatat(parent, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0 && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode));
-    if (ok) ok = unlinkat(parent, leaf, S_ISDIR(st.st_mode) ? AT_REMOVEDIR : 0) == 0;
-    int err = errno; close(parent); end_mutation();
-    if (!ok) { send_reason_error(fd, err == ENOTEMPTY ? "409 Conflict" : err == ENOENT ? "404 Not Found" : "400 Bad Request", err == ENOTEMPTY ? "directory_not_empty" : err == ENOENT ? "item_not_found" : "delete_failed"); return true; }
+    int err = 0;
+    if (fstatat(parent, leaf, &st, AT_SYMLINK_NOFOLLOW) != 0) err = errno;
+    else if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) err = EINVAL;
+    else if (S_ISDIR(st.st_mode) && recursive) err = remove_with_contents(parent, leaf) ? 0 : EIO;
+    else if (unlinkat(parent, leaf, S_ISDIR(st.st_mode) ? AT_REMOVEDIR : 0) != 0) err = errno;
+    close(parent); end_mutation();
+    if (err) { send_reason_error(fd, err == ENOTEMPTY ? "409 Conflict" : err == ENOENT ? "404 Not Found" : "400 Bad Request", err == ENOTEMPTY ? "directory_not_empty" : err == ENOENT ? "item_not_found" : "delete_failed"); return true; }
     send_json(fd, "200 OK", "{\"ok\":true}"); return true;
 }
 
@@ -941,6 +990,7 @@ bool remote_import_files_handle(int fd, const char *method, const char *path,
                    (!strcmp(route, "/api/import/files/upload") && !strcmp(method, "POST")) ||
                    (!strcmp(route, "/api/import/files/upload-check") && !strcmp(method, "GET")) ||
                    (!strcmp(route, "/api/import/files/rename") && !strcmp(method, "POST")) ||
+                   (!strcmp(route, "/api/import/files/move") && !strcmp(method, "POST")) ||
                    (!strcmp(route, "/api/import/files/delete") && !strcmp(method, "POST")) ||
                    (!strcmp(route, "/api/import/files/mkdir") && !strcmp(method, "POST"));
     if (!matched) return false;
@@ -957,6 +1007,7 @@ bool remote_import_files_handle(int fd, const char *method, const char *path,
     else if (!strcmp(route, "/api/import/files/upload")) (void)handle_upload(fd, path, content_length, wifi_transport);
     else if (!strcmp(route, "/api/import/files/upload-check")) (void)handle_upload_check(fd, path, wifi_transport);
     else if (!strcmp(route, "/api/import/files/rename")) (void)handle_rename(fd, path);
+    else if (!strcmp(route, "/api/import/files/move")) (void)handle_move(fd, path);
     else if (!strcmp(route, "/api/import/files/delete")) (void)handle_delete(fd, path);
     else (void)handle_mkdir(fd, path);
     pthread_mutex_lock(&import_mu);

@@ -800,8 +800,11 @@ var AUDIO_EXT = /\.(flac|mp3|wav|m4a|aac|ogg|oga|opus|ape|wv|dsf|dff|aiff?|alac|
 var IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp)$/i;
 var T = {
   state: 'unknown', error: '', path: '', entries: [], total: 0, nextOffset: null, loading: false,
-  queue: [], running: false, xhr: null, madeDirs: {}, uploadedSinceFinish: 0, ui: null,
-  showHidden: false, browseRequest: 0
+  queue: [], running: false, xhr: null, madeDirs: Object.create(null), unfinishedChanges: 0, ui: null,
+  showHidden: false, browseRequest: 0,
+  selecting: false, picked: Object.create(null), lastPick: -1, /* picked: path -> entry */
+  moving: null, /* entries waiting for "Move here" */
+  job: null     /* the delete or move being run: { verb, done, total } */
 };
 try { T.showHidden = localStorage.getItem('compas-remote-show-hidden') === '1'; } catch (e) { /* storage may be blocked */ }
 
@@ -818,6 +821,11 @@ function transferErrorText(err) {
     sd_card_unavailable: 'No SD card is inserted in the player.',
     player_storage_busy: 'The player is using its storage (USB mode or a library scan). Try again shortly.',
     file_import_busy: 'The player is busy with another transfer.',
+    storage_busy: 'The player is busy with another file operation. Try again shortly.',
+    move_into_itself: 'A folder cannot be moved into itself.',
+    directory_not_found: 'That folder no longer exists.',
+    item_not_found: 'That item no longer exists.',
+    delete_failed: 'Not everything could be deleted.',
     wifi_disabled: 'Wi-Fi is turned off on the player.',
     rename_not_supported: 'The SD card does not support renaming this item.'
   };
@@ -867,7 +875,7 @@ function browse(path, append) {
   if (T.state !== 'ready') return;
   var request = ++T.browseRequest;
   T.loading = true;
-  if (!append) { T.path = path; T.entries = []; T.total = 0; T.nextOffset = null; }
+  if (!append) { T.path = path; T.entries = []; T.total = 0; T.nextOffset = null; clearPicks(false); }
   drawTransfer();
   var requested = T.path;
   var query = { path: requested, offset: append ? T.nextOffset || 0 : 0, limit: 100 };
@@ -889,10 +897,11 @@ function browse(path, append) {
 }
 
 function finishSession() {
-  if (T.running) return;
+  if (T.running || T.job) return;
+  T.moving = null;
   setTransferState('stopping');
   api('/api/import/stop', { method: 'POST' }).then(function () { return waitForImport('stopped'); }).then(function () {
-    T.uploadedSinceFinish = 0;
+    T.unfinishedChanges = 0;
     T.queue = T.queue.filter(function (q) { return q.state === 'queued' || q.state === 'failed'; });
     setTransferState('stopped');
     toast('Done. The player is updating its library.');
@@ -911,17 +920,88 @@ function renameEntry(entry) {
   dialog({ title: 'Rename', input: entry.name, confirm: 'Rename' }).then(function (name) {
     if (!name || name === entry.name) return;
     api(importUrl('/rename', { path: entry.path, name: name }), { method: 'POST' })
-      .then(function () { browse(T.path); })
+      .then(function () { T.unfinishedChanges++; browse(T.path); })
       .catch(function (err) { toast(transferErrorText(err)); });
   });
 }
-function deleteEntry(entry) {
-  dialog({ title: 'Delete ' + (entry.isDirectory ? 'folder' : 'file') + '?', text: '“' + entry.name + '” will be removed from the SD card. This cannot be undone.', confirm: 'Delete', danger: true }).then(function (ok) {
-    if (!ok) return;
-    api(importUrl('/delete', { path: entry.path }), { method: 'POST' })
-      .then(function () { toast('Deleted'); browse(T.path); })
-      .catch(function (err) { toast(transferErrorText(err)); });
+
+/* ---------- Selecting, deleting and moving ---------- */
+function pickedEntries() { return Object.keys(T.picked).map(function (path) { return T.picked[path]; }); }
+function clearPicks(selecting) { T.selecting = selecting; T.picked = Object.create(null); T.lastPick = -1; }
+function setSelecting(on) { clearPicks(on); drawTransfer(); }
+
+/* Toggles one entry; with range, picks everything from the last one to it. */
+function pickEntry(index, range) {
+  var entry = T.entries[index];
+  if (range && T.lastPick >= 0) {
+    for (var i = Math.min(T.lastPick, index); i <= Math.max(T.lastPick, index); i++) T.picked[T.entries[i].path] = T.entries[i];
+  } else if (T.picked[entry.path]) delete T.picked[entry.path];
+  else T.picked[entry.path] = entry;
+  T.selecting = true;
+  T.lastPick = index;
+  drawTransfer();
+}
+
+/* Sends one request per entry, in order. Resolves with the refused ones as
+ * { entry, err }; uploads wait until it ends. */
+function runJob(verb, entries, urlFor) {
+  var failed = [];
+  T.job = { verb: verb, done: 0, total: entries.length };
+  drawTransfer();
+  return entries.reduce(function (previous, entry) {
+    return previous.then(function () { return api(urlFor(entry), { method: 'POST' }); })
+      .then(function () { T.unfinishedChanges++; }, function (err) {
+        if (err.code === 'delete_failed') T.unfinishedChanges++; /* part of the folder may be gone */
+        failed.push({ entry: entry, err: err });
+      })
+      .then(function () { T.job.done++; drawTransfer(); });
+  }, Promise.resolve()).then(function () {
+    T.job = null;
+    browse(T.path);
+    runQueue();
+    return failed;
   });
+}
+
+function reportJob(done, total, failed) {
+  if (!failed.length) toast(done + ' ' + plural(total, 'item', 'items'));
+  else toast((failed.length > 1 ? failed.length + ' items failed. ' : '“' + failed[0].entry.name + '”: ') + transferErrorText(failed[0].err));
+}
+
+/* Folders with something inside are refused first, and deleted only after a
+ * second question. */
+function deleteEntries(entries) {
+  var one = entries.length === 1 ? entries[0] : null;
+  dialog({
+    title: 'Delete ' + (one ? (one.isDirectory ? 'folder' : 'file') : entries.length + ' items') + '?',
+    text: (one ? '“' + one.name + '”' : 'The selected items') + ' will be removed from the SD card. This cannot be undone.',
+    confirm: 'Delete', danger: true
+  }).then(function (ok) {
+    if (!ok) return;
+    return runJob('Deleting', entries, function (entry) { return importUrl('/delete', { path: entry.path }); }).then(function (failed) {
+      var full = failed.filter(function (f) { return f.err.code === 'directory_not_empty'; }).map(function (f) { return f.entry; });
+      var other = failed.filter(function (f) { return f.err.code !== 'directory_not_empty'; });
+      if (!full.length) return reportJob('Deleted', entries.length, other);
+      return dialog({
+        title: full.length === 1 ? 'Folder is not empty' : full.length + ' folders are not empty',
+        text: 'Delete ' + (full.length === 1 ? '“' + full[0].name + '”' : 'them') + ' and everything inside? This cannot be undone.',
+        confirm: 'Delete everything', danger: true
+      }).then(function (all) {
+        if (!all) { if (other.length) reportJob('Deleted', entries.length, other); return; }
+        return runJob('Deleting', full, function (entry) { return importUrl('/delete', { path: entry.path, recursive: 1 }); })
+          .then(function (left) { reportJob('Deleted', entries.length, other.concat(left)); });
+      });
+    });
+  });
+}
+
+function startMove(entries) { T.moving = entries; setSelecting(false); }
+function cancelMove() { T.moving = null; drawTransfer(); }
+function moveHere() {
+  var entries = T.moving, to = T.path;
+  T.moving = null;
+  runJob('Moving', entries, function (entry) { return importUrl('/move', { path: entry.path, to: to }); })
+    .then(function (failed) { reportJob('Moved', entries.length, failed); });
 }
 
 function downloadEntry(entry) {
@@ -935,7 +1015,7 @@ function downloadEntry(entry) {
  * batch uploads never redirects files. */
 function enqueue(files) {
   var base = T.path, added = 0;
-  if (!T.running) T.madeDirs = {};
+  if (!T.running) T.madeDirs = Object.create(null);
   files.forEach(function (f) {
     var rel = f.relDir != null ? f.relDir : (f.file.webkitRelativePath || '').split('/').slice(0, -1).join('/');
     var name = f.file.name;
@@ -972,7 +1052,7 @@ function uploadRefused(item, err) {
 }
 
 function runQueue() {
-  if (T.running || T.state !== 'ready') return;
+  if (T.running || T.job || T.state !== 'ready') return;
   var item = T.queue.filter(function (q) { return q.state === 'queued'; })[0];
   if (!item) {
     if (T.queue.some(function (q) { return q.state === 'done'; })) browse(T.path);
@@ -1000,7 +1080,7 @@ function runQueue() {
         if (now - lastPaint > 120) { lastPaint = now; paintQueueProgress(); }
       };
       xhr.onload = function () {
-        if (xhr.status === 201) { item.state = 'done'; item.sent = item.file.size; T.uploadedSinceFinish++; }
+        if (xhr.status === 201) { item.state = 'done'; item.sent = item.file.size; T.unfinishedChanges++; }
         else if (xhr.status === 409 && /name_exists/.test(xhr.responseText)) { item.state = 'skipped'; item.error = 'Already on the SD card'; }
         else if (xhr.status === 401) { item.state = 'queued'; requirePin().then(function () { resolve('retry'); }); return; }
         else { item.state = 'failed'; item.error = transferErrorText(HttpError(xhr.status, xhr.responseText)); }
@@ -1082,6 +1162,63 @@ routes.transfer = function (root) {
   if (T.state === 'unknown' || T.state === 'stopped' || T.state === 'error') openSession();
 };
 
+/* The toolbar buttons, which follow what is being done. */
+function transferActions() {
+  if (T.job) return h('span.toolbar-note', T.job.verb + ' ' + Math.min(T.job.done + 1, T.job.total) + ' of ' + T.job.total + '…');
+  var newFolder = h('button.btn.sm', { onclick: mkdirDialog }, iconEl('folderPlus'), 'New folder');
+  if (T.moving) return [
+    h('span.toolbar-note', 'Moving ' + plural(T.moving.length, 'item', 'items') + ' to this folder'),
+    newFolder,
+    h('button.btn.sm', { onclick: cancelMove }, 'Cancel'),
+    h('button.btn.sm.primary', { onclick: moveHere }, iconEl('check'), 'Move here')
+  ];
+  if (T.selecting) {
+    var picked = pickedEntries(), none = !picked.length;
+    return [
+      h('span.toolbar-note', picked.length + ' selected'),
+      h('button.btn.sm', { onclick: function () { T.entries.forEach(function (e) { T.picked[e.path] = e; }); drawTransfer(); } }, 'Select all'),
+      h('button.btn.sm', { disabled: none, onclick: function () { startMove(picked); } }, iconEl('folder'), 'Move…'),
+      h('button.btn.sm.danger', { disabled: none, onclick: function () { deleteEntries(picked); } }, iconEl('trash'), 'Delete'),
+      h('button.btn.sm', { onclick: function () { setSelecting(false); } }, 'Cancel')
+    ];
+  }
+  return [
+    h('button.btn.sm', { disabled: !T.entries.length, onclick: function () { setSelecting(true); } }, iconEl('check'), 'Select'),
+    newFolder,
+    h('button.btn.sm', { onclick: function () { pickFiles(true); } }, iconEl('folder'), 'Upload folder'),
+    h('button.btn.sm.primary', { onclick: function () { pickFiles(false); } }, iconEl('upload'), 'Upload files')
+  ];
+}
+
+function entryMenu(anchor, entry) {
+  menu(anchor, (entry.isDirectory ? [{ icon: 'folder', label: 'Open', run: function () { browse(entry.path); } }] : [
+    { icon: 'download', label: 'Download', run: function () { downloadEntry(entry); } }
+  ]).concat([
+    { icon: 'rename', label: 'Rename…', run: function () { renameEntry(entry); } },
+    { icon: 'folder', label: 'Move…', run: function () { startMove([entry]); } },
+    { icon: 'trash', label: 'Delete', danger: true, run: function () { deleteEntries([entry]); } }
+  ]));
+}
+
+/* Ctrl, Cmd or Shift with a click starts selecting, as in a file manager. */
+function fileRow(entry, index) {
+  var kind = fileKind(entry), idle = !T.job && !T.moving;
+  var leaving = T.moving && T.moving.some(function (e) { return e.path === entry.path; });
+  return h('div.file.' + kind + (T.picked[entry.path] ? '.picked' : '') + (leaving ? '.leaving' : ''),
+    h('button.name', { style: entry.isDirectory || T.selecting ? '' : 'cursor:default', title: entry.name, onclick: function (e) {
+      if (idle && (T.selecting || e.ctrlKey || e.metaKey || e.shiftKey)) pickEntry(index, e.shiftKey);
+      else if (entry.isDirectory && !leaving && !T.job) browse(entry.path);
+    } },
+      T.selecting ? h('input', { type: 'checkbox', checked: !!T.picked[entry.path], tabindex: '-1', 'aria-hidden': 'true' }) : null,
+      h('span.ico', { html: icon(kind === 'dir' ? 'folder' : kind === 'audio' ? 'fileAudio' : kind === 'image' ? 'fileImage' : 'file') }),
+      h('span', entry.name)),
+    h('span.size', entry.isDirectory ? '—' : fmtBytes(entry.size)),
+    idle && !T.selecting ? h('button.icon-btn', { 'aria-label': 'Options for ' + entry.name, html: icon('more'), onclick: function (e) {
+      e.stopPropagation();
+      entryMenu(e.currentTarget, entry);
+    } }) : null);
+}
+
 function drawTransfer() {
   var root = T.ui;
   if (!root || !root.isConnected || currentRoute !== 'transfer') return;
@@ -1096,7 +1233,7 @@ function drawTransfer() {
   root.appendChild(h('div.view-head.transfer-head',
     h('div.grow', h('h1', 'Transfer files'),
       h('div.status', h('span.dot' + (ready ? '.ok' : T.state === 'error' ? '.bad' : '')), statusText)),
-    ready && T.uploadedSinceFinish && !T.running
+    ready && T.unfinishedChanges && !T.running && !T.job
       ? h('button.btn.primary', { onclick: finishSession }, iconEl('check'), 'Finish & update library') : null,
     T.state === 'stopped' || T.state === 'error' ? h('button.btn.primary', { onclick: openSession }, iconEl('sd'), 'Open SD card') : null));
 
@@ -1121,9 +1258,8 @@ function drawTransfer() {
     h('button.icon-btn', { 'aria-label': 'Parent folder', title: 'Parent folder', html: icon('folderUp'), disabled: parent === null, onclick: function () { browse(parent); } }),
     crumbs,
     h('button.icon-btn', { 'aria-label': 'Refresh', title: 'Refresh', html: icon('refresh'), onclick: function () { browse(T.path); } }),
-    h('button.btn.sm', { onclick: mkdirDialog }, iconEl('folderPlus'), 'New folder'),
-    h('button.btn.sm', { onclick: function () { pickFiles(true); } }, iconEl('folder'), 'Upload folder'),
-    h('button.btn.sm.primary', { onclick: function () { pickFiles(false); } }, iconEl('upload'), 'Upload files')));
+    transferActions()));
+  crumbs.scrollLeft = crumbs.scrollWidth; /* keep the open folder in view */
 
   if (T.error) root.appendChild(h('div.notice', iconEl('alert'), h('span', T.error)));
 
@@ -1133,23 +1269,7 @@ function drawTransfer() {
   else if (!T.entries.length) {
     files.appendChild(h('div.drop-hint', h('div.ring', { html: icon('upload') }), h('b', 'This folder is empty'), h('span', 'Drag music here, or use Upload files / Upload folder.')));
   }
-  T.entries.forEach(function (entry) {
-    var kind = fileKind(entry);
-    files.appendChild(h('div.file.' + kind,
-      h('button.name', { onclick: entry.isDirectory ? function () { browse(entry.path); } : null, style: entry.isDirectory ? '' : 'cursor:default', title: entry.name },
-        h('span.ico', { html: icon(kind === 'dir' ? 'folder' : kind === 'audio' ? 'fileAudio' : kind === 'image' ? 'fileImage' : 'file') }),
-        h('span', entry.name)),
-      h('span.size', entry.isDirectory ? '—' : fmtBytes(entry.size)),
-      h('button.icon-btn', { 'aria-label': 'Options for ' + entry.name, html: icon('more'), onclick: function (e) {
-        e.stopPropagation();
-        menu(e.currentTarget, (entry.isDirectory ? [{ icon: 'folder', label: 'Open', run: function () { browse(entry.path); } }] : [
-          { icon: 'download', label: 'Download', run: function () { downloadEntry(entry); } }
-        ]).concat([
-          { icon: 'rename', label: 'Rename…', run: function () { renameEntry(entry); } },
-          { icon: 'trash', label: 'Delete', danger: true, run: function () { deleteEntry(entry); } }
-        ]));
-      } })));
-  });
+  T.entries.forEach(function (entry, index) { files.appendChild(fileRow(entry, index)); });
   files.appendChild(h('div.files-foot',
     h('span', T.loading ? 'Loading…' : plural(T.total, 'item', 'items')),
     h('div.foot-actions',
@@ -1221,7 +1341,7 @@ function paintQueueProgress() {
 }
 
 window.addEventListener('beforeunload', function (e) {
-  if (T.running || T.queue.some(function (q) { return q.state === 'queued'; })) { e.preventDefault(); e.returnValue = ''; }
+  if (T.running || T.job || T.queue.some(function (q) { return q.state === 'queued'; })) { e.preventDefault(); e.returnValue = ''; }
 });
 
 /* ---------- Boot ---------- */

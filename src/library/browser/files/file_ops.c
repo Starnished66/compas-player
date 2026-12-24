@@ -140,8 +140,8 @@ static bool is_dot_entry(const char * name) {
 }
 
 /* path is a PATH_MAX buffer, restored before returning. */
-static bool remove_tree(char * path, int depth) {
-    if (cancelled() || depth > MAX_TREE_DEPTH) return false;
+static bool remove_tree(char * path, int depth, bool (*stopped)(void)) {
+    if (stopped() || depth > MAX_TREE_DEPTH) return false;
     struct stat st;
     if (lstat(path, &st) != 0) return errno == ENOENT;
     if (!S_ISDIR(st.st_mode)) return unlink(path) == 0 || errno == ENOENT;
@@ -158,15 +158,19 @@ static bool remove_tree(char * path, int depth) {
         }
         if (is_dot_entry(de->d_name)) continue;
         size_t len = path_push(path, de->d_name);
-        bool child_ok = len != SIZE_MAX && remove_tree(path, depth + 1);
+        bool child_ok = len != SIZE_MAX && remove_tree(path, depth + 1, stopped);
         if (len != SIZE_MAX) path[len] = '\0';
         if (!child_ok) {
             ok = false;
-            if (cancelled()) break;
+            if (stopped()) break;
         }
     }
     if (closedir(dir) != 0) ok = false;
     return ok && rmdir(path) == 0;
+}
+
+bool file_op_remove_tree(char * path, bool (*stopped)(void)) {
+    return remove_tree(path, 0, stopped);
 }
 
 /* src and dst are PATH_MAX buffers, restored before returning; dst must not
@@ -223,7 +227,7 @@ static bool run_one(const file_op_job_t * job, const char * path, work_buffers_t
         pthread_mutex_unlock(&status_mu);
     }
     snprintf(work->src, sizeof(work->src), "%s", path);
-    if (job->kind == FILE_OP_DELETE) return remove_tree(work->src, 0);
+    if (job->kind == FILE_OP_DELETE) return remove_tree(work->src, 0, cancelled);
 
     /* A folder cannot go inside itself. */
     if (S_ISDIR(st.st_mode) && path_within(job->dest_dir, path)) return false;
@@ -238,7 +242,7 @@ static bool run_one(const file_op_job_t * job, const char * path, work_buffers_t
     if (rename(path, work->dst) == 0) return true;
     /* Another filesystem: copy, then delete the original only if the copy
      * is complete. */
-    return errno == EXDEV && copy_tree(work->src, work->dst, 0, work->data) && remove_tree(work->src, 0);
+    return errno == EXDEV && copy_tree(work->src, work->dst, 0, work->data) && remove_tree(work->src, 0, cancelled);
 }
 
 static void * file_op_worker(void * arg) {

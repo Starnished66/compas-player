@@ -37,6 +37,10 @@ bool file_op_running(void);
  * from player file-manager jobs. This is a try-acquire and never waits. */
 bool file_op_external_begin(void);
 void file_op_external_end(void);
+/* Deletes a file or folder with everything inside on the calling thread, which
+ * holds file_op_external_begin(). path is a writable PATH_MAX buffer; stopped
+ * is asked before every item. False when anything was left behind. */
+bool file_op_remove_tree(char * path, bool (*stopped)(void));
 /* Stops after the current file; a partly copied file is removed. */
 void file_op_cancel(void);
 

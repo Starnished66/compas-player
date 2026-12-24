@@ -218,6 +218,7 @@ svg { width: 20px; height: 20px; flex-shrink: 0; fill: none; stroke: currentColo
 /* Transfer page */
 .transfer-head .status { display: inline-flex; align-items: center; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 14px; }
 .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); margin-bottom: 16px; }
+.toolbar-note { color: var(--muted); font-size: 13px; white-space: nowrap; }
 .hidden-toggle { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; white-space: nowrap; }
 .hidden-toggle input { accent-color: var(--accent); }
 .queue-section { margin: 18px 10px 6px; color: var(--muted); font-size: 14px; font-weight: 650; }
@@ -234,6 +235,9 @@ svg { width: 20px; height: 20px; flex-shrink: 0; fill: none; stroke: currentColo
 .file { height: 54px; border-bottom: 1px solid var(--line); transition: background 0.12s; }
 .file:last-child { border-bottom: 0; }
 .file:hover { background: var(--surface-hover); }
+.file.picked { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.file.leaving { opacity: 0.45; }
+.file .name input { accent-color: var(--accent); pointer-events: none; flex-shrink: 0; }
 .file .name { display: flex; align-items: center; gap: 12px; min-width: 0; text-align: left; font-weight: 560; }
 .file .name span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file .ico { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; background: var(--surface-strong); color: var(--muted); flex-shrink: 0; }
