@@ -644,9 +644,11 @@ $(OPUSFILE_PATCH_STAMP): patches/audio/opusfile/opusfile_allocation_safety.patch
 # libopusfile's warning patch is ordered after the allocation patch.
 VENDOR_PATCH_APPLY = scripts/tools/patches/apply-tracked-patch.sh
 DR_FLAC_PATCH = patches/audio/dr/dr_flac_cuesheet_packing.patch
+DR_FLAC_DAMAGED_PATCH = patches/audio/dr/dr_flac_damaged_frame.patch
 DR_FLAC_STAMP = $(DR_LIBS_DIR)/.compas_cuesheet_packing
-$(DR_FLAC_STAMP): $(DR_FLAC_PATCH) $(DR_LIBS_DIR)/dr_flac.h
+$(DR_FLAC_STAMP): $(DR_FLAC_PATCH) $(DR_FLAC_DAMAGED_PATCH) $(DR_LIBS_DIR)/dr_flac.h
 	$(VENDOR_PATCH_APPLY) $(DR_LIBS_DIR) $(DR_FLAC_PATCH)
+	$(VENDOR_PATCH_APPLY) $(DR_LIBS_DIR) $(DR_FLAC_DAMAGED_PATCH)
 	@touch $@
 DR_FLAC_USERS = $(patsubst src/%.c,%.o,$(wildcard src/audio/engine/*.c))
 $(addprefix $(BUILD_HOST_DIR)/,$(DR_FLAC_USERS)) $(addprefix $(BUILD_TARGET_DIR)/,$(DR_FLAC_USERS)): $(DR_FLAC_STAMP)
