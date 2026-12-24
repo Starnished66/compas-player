@@ -25,6 +25,8 @@
 #define NOISE_TAB_SIZE 8192
 #define LSP_POW_BITS 7
 #define MAX_FRAMES_PER_SUPERFRAME 16
+#define EXPONENT_BANDS_MAX 25
+#define HGAIN_CODE_BIAS 18 /* the code table holds gain steps plus this */
 
 /* ---- bit reader: MSB-first, matching the ASF/WMA bitstream convention ---- */
 
@@ -118,8 +120,7 @@ static bool huff_build(huff_tree_t * t, const uint32_t * codes, const uint8_t * 
     return true;
 }
 
-static bool huff_build_from_table(huff_tree_t * t, const uint8_t (*tab)[2], int offset,
-                                     int n) {
+static bool huff_build_from_table(huff_tree_t * t, const uint8_t (*tab)[2], int n) {
     t->nodes = malloc(sizeof(huff_node_t) * (size_t) (2 * n + 1));
     if (!t->nodes) return false;
     t->count = 0;
@@ -128,7 +129,7 @@ static bool huff_build_from_table(huff_tree_t * t, const uint8_t (*tab)[2], int 
     for (int i = 0; i < n; i++) {
         int len = tab[i][1];
         uint32_t bits = code >> (32 - len);
-        huff_insert(t, bits, len, (int) tab[i][0] + offset);
+        huff_insert(t, bits, len, tab[i][0]);
         code += 1u << (32 - len);
     }
     return true;
@@ -211,7 +212,7 @@ struct wma_decoder {
     int coefs_start;
     int coefs_end[BLOCK_NB_SIZES];
     int exponent_sizes[BLOCK_NB_SIZES];
-    uint16_t exponent_bands[BLOCK_NB_SIZES][25];
+    uint16_t exponent_bands[BLOCK_NB_SIZES][EXPONENT_BANDS_MAX];
     int high_band_start[BLOCK_NB_SIZES];
     int exponent_high_sizes[BLOCK_NB_SIZES];
     int exponent_high_bands[BLOCK_NB_SIZES][HIGH_BAND_MAX_SIZE];
@@ -334,10 +335,11 @@ static float wma_pow_m1_4(wma_decoder_t * s, float x) {
 }
 
 static void wma_lsp_to_curve(wma_decoder_t * s, float * out, float * val_max_ptr, int n, const float * lsp) {
+    const int shift = s->frame_len_bits - s->block_len_bits; /* the table has frame_len entries */
     float val_max = 0;
     for (int i = 0; i < n; i++) {
         float p = 0.5f, q = 0.5f;
-        float w = s->lsp_cos_table[i];
+        float w = s->lsp_cos_table[i << shift];
         for (int j = 1; j < NB_LSP_COEFS; j += 2) {
             q *= w - lsp[j - 1];
             p *= w - lsp[j];
@@ -371,6 +373,7 @@ static void wma_pow_tab_init(void) {
 
 static int wma_decode_exp_vlc(wma_decoder_t * s, int ch) {
     const uint16_t * ptr = s->exponent_bands[s->frame_len_bits - s->block_len_bits];
+    const uint16_t * ptr_end = ptr + EXPONENT_BANDS_MAX;
     float * q = s->exponents[ch];
     float * q_end = q + s->block_len;
     float max_scale = 0;
@@ -387,6 +390,7 @@ static int wma_decode_exp_vlc(wma_decoder_t * s, int ch) {
     }
 
     while (q < q_end) {
+        if (ptr == ptr_end) return -1;
         int code = huff_decode(&s->exp_vlc, &s->gb);
         if (code < 0) return -1;
         last_exp += code - 60;
@@ -639,7 +643,7 @@ static int wma_decode_block(wma_decoder_t * s) {
                         } else {
                             int code = huff_decode(&s->hgain_vlc, &s->gb);
                             if (code < 0) return -1;
-                            val += code;
+                            val += code - HGAIN_CODE_BIAS;
                         }
                         s->high_band_values[ch][i] = val;
                     }
@@ -746,7 +750,7 @@ static int wma_decode_block(wma_decoder_t * s) {
             } else {
                 for (int i = 0; i < s->coefs_start; i++) *coefs++ = 0.0f;
                 int n = nb_coefs[ch];
-                for (int i = 0; i < n; i++) *coefs++ = coefs1[i] * exponents[(i << bsize) >> esize] * mult;
+                for (int i = 0; i < n; i++) *coefs++ = coefs1[i] * exponents[((i + s->coefs_start) << bsize) >> esize] * mult;
                 n = s->block_len - s->coefs_end[bsize];
                 for (int i = 0; i < n; i++) *coefs++ = 0.0f;
             }
@@ -804,88 +808,64 @@ static int wma_decode_frame(wma_decoder_t * s, int16_t * pcm_out) {
 /* ---- superframe (one ASF payload's worth of bytes, exactly block_align)
  * decode: handles the optional shared bit-reservoir across payloads ---- */
 
+static int wma_decode_reservoir_superframe(wma_decoder_t * s, const uint8_t * buf, uint32_t buf_size,
+                                           int16_t * pcm_out, int * out_nb_frames) {
+    br_skip_bits(&s->gb, 4); /* packet index */
+    int frame_starts = (int) br_get_bits(&s->gb, 4);
+    int bit_offset = (int) br_get_bits(&s->gb, s->byte_offset_bits + 3);
+    if ((uint32_t) bit_offset > br_bits_left(&s->gb)) return -1;
+    bitreader_t packet = s->gb;
+
+    if (s->reservoir_len > 0) {
+        /* The first bit_offset bits end the frame begun in earlier packets. */
+        if (s->reservoir_len + (uint32_t) ((bit_offset + 7) >> 3) > s->reservoir_capacity) return -1;
+        uint8_t * q = s->reservoir + s->reservoir_len;
+        int len = bit_offset;
+        for (; len > 7; len -= 8) *q++ = (uint8_t) br_get_bits(&packet, 8);
+        if (len > 0) *q++ = (uint8_t) (br_get_bits(&packet, len) << (8 - len));
+        memset(q, 0, 8); /* read-ahead safety padding for br_get_bits */
+
+        br_init(&s->gb, s->reservoir, (uint32_t) (q - s->reservoir), s->reservoir_capacity + 16);
+        s->gb.size_bits = s->reservoir_len * 8 + (uint32_t) bit_offset;
+        br_skip_bits(&s->gb, s->last_bitoffset);
+        if (wma_decode_frame(s, pcm_out) < 0) return -1;
+        ++*out_nb_frames;
+    } else {
+        br_skip_bits(&packet, bit_offset);
+    }
+
+    s->reservoir_len = 0;
+    s->reset_block_lengths = 1;
+    if (frame_starts == 0) return 0;
+
+    s->gb = packet;
+    /* The last frame to start here ends in a later packet. */
+    for (int i = 0; i < frame_starts - 1; i++) {
+        if (wma_decode_frame(s, pcm_out + (size_t) *out_nb_frames * s->frame_len * s->channels) < 0) return -1;
+        ++*out_nb_frames;
+    }
+    uint32_t pos = br_get_bits_count(&s->gb);
+    s->last_bitoffset = (int) (pos & 7);
+    pos >>= 3;
+    if (pos > buf_size || buf_size - pos > s->reservoir_capacity) return -1;
+    memcpy(s->reservoir, buf + pos, buf_size - pos);
+    s->reservoir_len = buf_size - pos;
+    return 0;
+}
+
 static int wma_decode_superframe(wma_decoder_t * s, const uint8_t * buf, uint32_t buf_size, int16_t * pcm_out,
                                   int * out_nb_frames) {
     *out_nb_frames = 0;
     br_init(&s->gb, buf, buf_size, s->frame_buf_capacity);
-
-    int nb_frames;
+    int ret;
     if (s->use_bit_reservoir) {
-        br_skip_bits(&s->gb, 4);
-        nb_frames = (int) br_get_bits(&s->gb, 4) - (s->reservoir_len == 0 ? 1 : 0);
-        if (nb_frames <= 0) {
-            /* Degenerate/rare case (not enough frame data yet to complete
-             * even one frame) -- rather than replicate FFmpeg's own
-             * unusual byte/bit accounting here (untestable without a real
-             * sample exercising it), just drop the reservoir and continue
-             * with the next payload; costs at most one frame of audio on
-             * a malformed/unusual stream. */
-            s->reservoir_len = 0;
-            return 0;
-        }
+        ret = wma_decode_reservoir_superframe(s, buf, buf_size, pcm_out, out_nb_frames);
+        if (ret < 0) s->reservoir_len = 0; /* the next packet must not continue a damaged frame */
     } else {
-        nb_frames = 1;
+        ret = wma_decode_frame(s, pcm_out);
+        *out_nb_frames = 1;
     }
-    if (nb_frames > MAX_FRAMES_PER_SUPERFRAME) return -1;
-
-    int samples_offset = 0;
-
-    if (s->use_bit_reservoir) {
-        int bit_offset = (int) br_get_bits(&s->gb, s->byte_offset_bits + 3);
-        if ((uint32_t) bit_offset > br_bits_left(&s->gb)) return -1;
-
-        if (s->reservoir_len > 0) {
-            if (s->reservoir_len + (uint32_t) ((bit_offset + 7) >> 3) > s->reservoir_capacity) return -1;
-            uint8_t * q = s->reservoir + s->reservoir_len;
-            int len = bit_offset;
-            while (len > 7) {
-                *q++ = (uint8_t) br_get_bits(&s->gb, 8);
-                len -= 8;
-            }
-            if (len > 0) *q++ = (uint8_t) (br_get_bits(&s->gb, len) << (8 - len));
-            uint32_t stitched_bytes = (uint32_t) (q - s->reservoir);
-            memset(q, 0, 8); /* read-ahead safety padding for br_get_bits */
-
-            bitreader_t stitched;
-            br_init(&stitched, s->reservoir, stitched_bytes, s->reservoir_capacity + 16);
-            stitched.size_bits = s->reservoir_len * 8 + (uint32_t) bit_offset;
-            if (s->last_bitoffset > 0) br_skip_bits(&stitched, s->last_bitoffset);
-
-            bitreader_t saved = s->gb;
-            s->gb = stitched;
-            if (wma_decode_frame(s, pcm_out + (size_t) samples_offset * s->channels) < 0) return -1;
-            s->gb = saved;
-            samples_offset += s->frame_len;
-            nb_frames--;
-        }
-
-        int pos = bit_offset + 4 + 4 + s->byte_offset_bits + 3;
-        if ((uint32_t) pos >= s->reservoir_capacity * 8 || (uint32_t) pos > buf_size * 8) return -1;
-        br_init(&s->gb, buf + (pos >> 3), buf_size - (uint32_t) (pos >> 3),
-                s->frame_buf_capacity - (uint32_t) (pos >> 3));
-        int align = pos & 7;
-        if (align > 0) br_skip_bits(&s->gb, align);
-
-        s->reset_block_lengths = 1;
-        for (int i = 0; i < nb_frames; i++) {
-            if (wma_decode_frame(s, pcm_out + (size_t) samples_offset * s->channels) < 0) return -1;
-            samples_offset += s->frame_len;
-        }
-
-        int pos2 = (int) br_get_bits_count(&s->gb) + ((bit_offset + 4 + 4 + s->byte_offset_bits + 3) & ~7);
-        s->last_bitoffset = pos2 & 7;
-        pos2 >>= 3;
-        int len = (int) buf_size - pos2;
-        if (len < 0 || (uint32_t) len > s->reservoir_capacity) return -1;
-        memcpy(s->reservoir, buf + pos2, (size_t) len);
-        s->reservoir_len = (uint32_t) len;
-    } else {
-        if (wma_decode_frame(s, pcm_out) < 0) return -1;
-        samples_offset += s->frame_len;
-    }
-
-    *out_nb_frames = samples_offset / s->frame_len;
-    return 0;
+    return ret;
 }
 
 /* ---- init (mirrors ff_wma_init's parameter derivation) ---- */
@@ -1000,14 +980,14 @@ wma_decoder_t * wma_open_file(const char * path) {
                 int b = (int) s->sample_rate;
                 int pos = ((block_len * 2 * a) + (b >> 1)) / b;
                 if (pos > block_len) pos = block_len;
-                s->exponent_bands[0][i] = (uint16_t) (pos - lpos);
+                s->exponent_bands[k][i] = (uint16_t) (pos - lpos);
                 if (pos >= block_len) {
                     i++;
                     break;
                 }
                 lpos = pos;
             }
-            s->exponent_sizes[0] = i;
+            s->exponent_sizes[k] = i;
         } else {
             const uint8_t * const * table = NULL;
             int a = s->frame_len_bits - BLOCK_MIN_BITS - k;
@@ -1092,7 +1072,7 @@ wma_decoder_t * wma_open_file(const char * path) {
     }
 
     if (s->use_noise_coding) {
-        if (!huff_build_from_table(&s->hgain_vlc, wma_hgain_hufftab, -18, 37)) {
+        if (!huff_build_from_table(&s->hgain_vlc, wma_hgain_hufftab, 37)) {
             wma_close(s);
             return NULL;
         }

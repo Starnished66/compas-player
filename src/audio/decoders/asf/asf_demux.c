@@ -22,6 +22,9 @@ static const asf_guid_t GUID_STREAM_PROPERTIES = {
 static const asf_guid_t GUID_AUDIO_STREAM = {
     0x40, 0x9E, 0x69, 0xF8, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B
 };
+static const asf_guid_t GUID_AUDIO_SPREAD = {
+    0x50, 0xCD, 0xC3, 0xBF, 0x8F, 0x61, 0xCF, 0x11, 0x8B, 0xB2, 0x00, 0xAA, 0x00, 0xB4, 0xE2, 0x20
+};
 static const asf_guid_t GUID_DATA = {
     0x36, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C
 };
@@ -36,6 +39,11 @@ struct asf_demux {
     uint16_t block_align;
     uint8_t codec_data[64];
     uint32_t codec_data_size;
+    /* Audio spread: an object holds spread_span rows of spread_row bytes, written
+     * in chunks column by column. A span of 0 means the audio is in order. */
+    uint32_t spread_span;
+    uint32_t spread_row;
+    uint32_t spread_chunk;
     int audio_stream_number; /* -1 until a Stream Properties Object with the audio type GUID is found */
 
     uint32_t default_packet_size; /* from File Properties' min packet size; used when a packet's own length field defaults to it */
@@ -187,7 +195,8 @@ static bool read_packet_header(asf_demux_t * d) {
 
     if (padsize >= packet_length || (uint32_t) rsize > packet_length - padsize) return false;
     d->packet_size_left = packet_length - padsize - (uint32_t) rsize;
-    d->next_packet_pos = packet_start + (long) packet_length;
+    /* A shorter packet is padded to its slot, whatever its length field says. */
+    d->next_packet_pos = packet_start + (long) (packet_length > d->default_packet_size ? packet_length : d->default_packet_size);
 
     d->data_packets_read++;
     return true;
@@ -208,6 +217,22 @@ static void emit_slice(asf_demux_t * d, uint8_t * out_buf, uint32_t * out_size) 
     *out_size = d->block_align;
     d->slice_pos += d->block_align;
     if (d->slice_pos >= d->partial_object_size) d->slice_active = false;
+}
+
+/* Puts a spread object's chunks back in playing order. False without memory. */
+static bool unspread_object(asf_demux_t * d) {
+    if (!d->spread_span || d->partial_object_size != d->spread_span * d->spread_row) return true;
+    uint8_t * ordered = malloc(d->partial_object_size);
+    if (!ordered) return false;
+    uint32_t columns = d->spread_row / d->spread_chunk;
+    for (uint32_t i = 0; i < d->spread_span * columns; i++) {
+        uint32_t from = i / d->spread_span + (i % d->spread_span) * columns;
+        memcpy(ordered + i * d->spread_chunk, d->partial + from * d->spread_chunk, d->spread_chunk);
+    }
+    free(d->partial);
+    d->partial = ordered;
+    d->partial_capacity = d->partial_object_size;
+    return true;
 }
 
 /* Reads one payload segment from the packet currently being parsed. If it
@@ -308,6 +333,7 @@ static bool read_next_segment(asf_demux_t * d, uint8_t * out_buf, uint32_t out_b
 
     if (d->partial_filled >= d->partial_object_size) {
         d->partial_active = false;
+        if (!unspread_object(d)) return true; /* this object is lost */
         *got_frame = true;
         if (d->partial_object_size > out_buf_size) {
             d->slice_pos = 0;
@@ -363,15 +389,16 @@ asf_demux_t * asf_demux_open(const char * path) {
             fseek(f, sub.data_start + 68, SEEK_SET);
             d->default_packet_size = read_u32le(f);
         } else if (guid_eq(sub.guid, GUID_STREAM_PROPERTIES) && d->audio_stream_number < 0) {
-            uint8_t stream_type_guid[16];
+            uint8_t stream_type_guid[16] = { 0 }, correction_guid[16] = { 0 };
             fseek(f, sub.data_start, SEEK_SET);
             fread(stream_type_guid, 1, 16, f);
-            fseek(f, 16 + 8, SEEK_CUR); /* error_correction_type_guid, time_offset */
+            fread(correction_guid, 1, 16, f);
+            fseek(f, 8, SEEK_CUR); /* time_offset */
             uint32_t type_specific_len = read_u32le(f);
-            (void) type_specific_len;
             read_u32le(f); /* error_correction_data_length */
             uint16_t flags = read_u16le(f);
             fseek(f, 4, SEEK_CUR); /* reserved */
+            long type_specific_pos = ftell(f);
 
             if (guid_eq(stream_type_guid, GUID_AUDIO_STREAM)) {
                 d->audio_stream_number = flags & 0x7F;
@@ -385,6 +412,15 @@ asf_demux_t * asf_demux_open(const char * path) {
                 if (codec_specific_size > sizeof(d->codec_data)) codec_specific_size = sizeof(d->codec_data);
                 fread(d->codec_data, 1, codec_specific_size, f);
                 d->codec_data_size = codec_specific_size;
+                if (guid_eq(correction_guid, GUID_AUDIO_SPREAD) && type_specific_len < 65536) {
+                    fseek(f, type_specific_pos + (long) type_specific_len, SEEK_SET);
+                    uint32_t span = read_u8(f), row = read_u16le(f), chunk = read_u16le(f);
+                    if (span > 1 && chunk && row > chunk && row % chunk == 0) {
+                        d->spread_span = span;
+                        d->spread_row = row;
+                        d->spread_chunk = chunk;
+                    }
+                }
             }
         }
 
