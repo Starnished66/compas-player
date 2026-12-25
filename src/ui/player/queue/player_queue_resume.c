@@ -547,12 +547,13 @@ static bool restore_album(const song_row_t * current, char *** out_playlist, int
     return false;
 }
 
+/* True when the last track is in All Songs; *out_playlist is NULL if there was no memory for the queue. */
 static bool restore_all_songs(char *** out_playlist, int * out_count, int * out_index) {
     int64_t count64 = metadata_db_get_song_count();
     int64_t selected64 = metadata_db_get_song_title_offset(current_settings.last_track);
     if (count64 > 0 && count64 <= INT_MAX && selected64 >= 0 && selected64 < count64) {
         *out_playlist = calloc((size_t) count64, sizeof(char *));
-        if (!*out_playlist) return false;
+        if (!*out_playlist) return true;
         *out_count = (int) count64;
         *out_index = (int) selected64;
         resume_playlist_needs_lazy_order = true;
@@ -601,7 +602,7 @@ bool build_saved_resume_playlist(char *** out_playlist, int * out_count, int * o
             strcasecmp(current.tags.album, current_settings.last_source_name) == 0) {
             if (restore_album(&current, out_playlist, out_count, out_index)) return true;
         } else if (current_settings.last_source_kind == 1) {
-            if (restore_all_songs(out_playlist, out_count, out_index)) return true;
+            if (restore_all_songs(out_playlist, out_count, out_index)) return *out_playlist != NULL;
         }
     }
     return restore_folder(out_playlist, out_count, out_index);
