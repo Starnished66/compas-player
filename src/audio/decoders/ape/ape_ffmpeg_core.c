@@ -1805,15 +1805,16 @@ static void synthesize_unknown(APEContext *s, int count) {
 
 	bool use64 = s->ruled_out[ROUND_32] ||
 				 (!s->ruled_out[ROUND_64] && s->roughness[ROUND_64] < s->roughness[ROUND_32]);
-	s->decoded[0] = out[use64][0];
-	s->decoded[1] = out[use64][1];
-
 	if (count == s->samples) {
 		bool match32 = !s->ruled_out[ROUND_32] && s->frame_crc[ROUND_32] >> 1 == s->CRC;
 		bool match64 = !s->ruled_out[ROUND_64] && s->frame_crc[ROUND_64] >> 1 == s->CRC;
-		if (match32 != match64)
+		if (match32 != match64) {
+			use64 = match64;
 			s->file_rounding = match64 ? ROUND_64 : ROUND_32;
+		}
 	}
+	s->decoded[0] = out[use64][0];
+	s->decoded[1] = out[use64][1];
 }
 
 // ---------------------------------------------------------------------------
