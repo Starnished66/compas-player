@@ -47,6 +47,7 @@ static char dlna_last_art[1024], dlna_last_path[512];
 static char file_art_path[PATH_MAX];
 static bool file_has_art;
 static bool file_has_title, file_has_artist, file_has_album;
+static bool dlna_art_refresh;
 
 /* Keep the track's own text separate from transient ICY song titles. */
 static void remember_track_display_text(int index, const char * title, const char * artist, const char * album) {
@@ -673,6 +674,9 @@ static void note_file_metadata(const char * path, const track_metadata_t * meta)
     file_has_title = meta->has_title;
     file_has_artist = meta->has_artist;
     file_has_album = meta->has_album;
+    /* The file-level metadata pass may dispatch a no-art result after the
+     * DLNA URL cover was started; ask the next poll to restore the URL cover. */
+    dlna_art_refresh = true;
 }
 
 /* DLNA cast tracks may omit tags (NetEase's standard-quality CDN MP3 has none).
@@ -699,11 +703,15 @@ static void apply_dlna_metadata_override(void) {
             player_transition_mark_dirty();
         }
         bool embedded_art = file_has_art && strcmp(file_art_path, dlna_path) == 0;
-        if (dart[0] && !embedded_art && (changed || strcmp(dlna_last_art, dart) != 0 ||
+        if (dart[0] && !embedded_art && (dlna_art_refresh || changed ||
+                        strcmp(dlna_last_art, dart) != 0 ||
                         strcmp(dlna_last_path, dlna_path) != 0)) {
             launch_cover_decode_from_url(player_queue_model_current(), dart, true);
             snprintf(dlna_last_art, sizeof(dlna_last_art), "%s", dart);
             snprintf(dlna_last_path, sizeof(dlna_last_path), "%s", dlna_path);
+            dlna_art_refresh = false;
+        } else if (embedded_art || !dart[0]) {
+            dlna_art_refresh = false;
         }
     } else {
         dlna_last_art[0] = '\0';
