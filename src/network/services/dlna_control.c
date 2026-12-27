@@ -438,6 +438,7 @@ static void dlna_publish_download(const dlna_download_request_t *req, const char
     snprintf(ready_title, sizeof(ready_title), "%s", req->title);
     snprintf(ready_artist, sizeof(ready_artist), "%s", req->artist);
     snprintf(ready_album, sizeof(ready_album), "%s", req->album);
+    snprintf(ready_art, sizeof(ready_art), "%s", req->art);
     track_ready = true;
     pthread_mutex_unlock(&dlna_mutex);
 }
@@ -471,6 +472,8 @@ static void handle_play(void) {
     snprintf(req->title, sizeof(req->title), "%s", pending_title);
     snprintf(req->artist, sizeof(req->artist), "%s", pending_artist);
     snprintf(req->album, sizeof(req->album), "%s", pending_album);
+    snprintf(req->art, sizeof(req->art), "%s", pending_art);
+    pending_art[0] = '\0';
     bool have_uri = req->uri[0] != '\0';
     if (have_uri) {
         /* Consume the URL: a later play without a new set_uri is a resume,
@@ -538,7 +541,6 @@ static void handle_connection(int cfd) {
         ++dlna_download_generation;
         track_ready = false;
         current_path[0] = '\0';
-        pending_art[0] = '\0';
         if (!copy_exact_text(pending_uri, sizeof(pending_uri), (const char *) buf + 8))
             pending_uri[0] = '\0';
         pthread_mutex_unlock(&dlna_mutex);

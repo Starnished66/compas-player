@@ -66,6 +66,12 @@ track.
    - The `set_meta:albumarturi:` prefix was being matched as 20 bytes instead
      of 21, producing a URL that began with `:` and always failed to decode;
      fixed to 21.
+   - The `albumarturi` value was parsed into `pending_art` but never copied
+     into the download request (`req->art`), then never into `ready_art`/
+     `current_art`; the art URL therefore always reached the player as an
+     empty string. Both copies are now wired, and `pending_art` is consumed on
+     `play@` instead of being cleared on `set_uri` (metadata can arrive before
+     the new URI).
    - The file metadata pass can dispatch a no-art result after the controller
      art URL was started (tagless MP3, no embedded FLAC picture). A cover
      refresh is now requested after each file metadata pass so that a missing
