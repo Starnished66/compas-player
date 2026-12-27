@@ -692,8 +692,8 @@ void dlna_control_start(void) {
     pthread_mutex_unlock(&listener_mutex);
 
     /* Only now is it safe to start dmrd, with the companion socket serving.
-     * The actual spawn waits in dlna_control_poll() until wlan0 has an IPv4
-     * address, and is retried if dmrd's UpnpInit fails. */
+     * The supervisor thread waits for an IPv4 address before spawning, and
+     * retries if dmrd's UpnpInit fails. */
     dmrd_spawned = false;
     dmrd_ready = false;
     dmrd_last_spawn_ms = 0;
@@ -805,8 +805,7 @@ bool dlna_control_consume_reset_requested(void) {
 
 void dlna_control_notify_status(bool playing, bool paused,
                                 double position_seconds, double duration_seconds) {
-    static bool dbg_last_playing, dbg_last_paused;
-    bool was_playing, was_paused, session;
+        bool was_playing, was_paused, session;
     pthread_mutex_lock(&dlna_mutex);
     was_playing = status_playing;
     was_paused = status_paused;
@@ -822,10 +821,6 @@ void dlna_control_notify_status(bool playing, bool paused,
     bool suppress = suppress_finish;
     if (playing) suppress_finish = false;
     pthread_mutex_unlock(&dlna_mutex);
-    if (playing != dbg_last_playing || paused != dbg_last_paused) {
-        dbg_last_playing = playing;
-        dbg_last_paused = paused;
-    }
     if (!session) return;
 
     if (!playing && was_playing) {
