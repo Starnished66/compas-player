@@ -103,6 +103,26 @@ domain-specific rules:
 - lyrics are never overridden by DLNA metadata; they still come only from
   embedded lyrics or a same-named `.lrc` file
 
+## dmrd / rootfs scope
+
+This PR changes only the Compas player side. It does not replace
+`/usr/bin/dmrd` or firmware/rootfs packaging.
+
+The companion fixes above assume a `dmrd` build that:
+
+- uses the companion socket protocol on `/data/dmr_streamer` and
+  `/data/dmr_control`
+- serves a well-formed `description.xml`
+
+Some Compas rootfs images ship a `dmrd` whose device description contains an
+unbound `qq:` XML prefix (QPlay extensions). Strict XML parsers can reject that
+description during discovery, so those controllers may still fail to discover
+the renderer with that binary even after this PR is applied. Discovery through
+such controllers needs a `dmrd`/rootfs update as well; the playback, state,
+progress, media and metadata fixes in this PR are required once the renderer is
+discovered. Testing was performed with a `dmrd` build that produces well-formed
+XML.
+
 ## Verification
 
 Regression on R1 hardware:
