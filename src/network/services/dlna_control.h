@@ -30,15 +30,33 @@ void dlna_control_stop(void);
 bool dlna_control_consume_ready_track(char * out_path, size_t path_size,
                                        char * out_title, size_t title_size,
                                        char * out_artist, size_t artist_size,
-                                       char * out_album, size_t album_size);
+                                       char * out_album, size_t album_size,
+                                       char * out_art, size_t art_size);
+
+/* Metadata advertised by the DLNA controller for the track currently being
+ * cast (title/artist/album/album art URL). Used only to fill fields that the
+ * downloaded file itself does not provide (embedded tags always win). */
+bool dlna_control_current_metadata(const char * path,
+                                   char * out_title, size_t title_size,
+                                   char * out_artist, size_t artist_size,
+                                   char * out_album, size_t album_size,
+                                   char * out_art, size_t art_size);
 
 /* Poll from the LVGL/main thread only. Returns true once when a Stop command
  * was relayed from the DLNA controller. */
 bool dlna_control_consume_stop_requested(void);
 
-/* Push the current playback state so GET state@ queries report the active
- * transport state to the DLNA controller. Call once per tick from
- * update_timer_cb. */
-void dlna_control_notify_status(bool playing, bool paused);
+/* Push the current playback state and progress. dmrd keeps its own transport
+ * state; this side reports play/pause/stop and set_position@<pos>@<dur> over
+ * /data/dmr_control so the controller sees real progress. Call once per tick
+ * from update_timer_cb. */
+void dlna_control_notify_status(bool playing, bool paused,
+                                double position_seconds, double duration_seconds);
+
+/* Poll from the LVGL/main thread only. Consume a pause/resume request relayed
+ * from the DLNA controller. */
+bool dlna_control_consume_pause_requested(void);
+bool dlna_control_consume_resume_requested(void);
+bool dlna_control_consume_reset_requested(void);
 
 #endif /* DLNA_CONTROL_H */

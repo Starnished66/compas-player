@@ -1,5 +1,6 @@
 #include "gui_player.h"
 #include "gui_player_internal.h"
+#include "../../../network/services/dlna_control.h"
 #include "../../widgets/controls/star_rating.h"
 #include "gui_lyrics.h"
 #include "gui_track_info.h"
@@ -42,6 +43,10 @@ static uint64_t metadata_ui_token, metadata_next_token, metadata_next_queue_revi
 static uint64_t station_metadata_token;
 static int station_index = -1;
 static char station_title[256], station_artist[128], station_album[128];
+static char dlna_last_art[1024], dlna_last_path[512];
+static char file_art_path[PATH_MAX];
+static bool file_has_art;
+static bool file_has_title, file_has_artist, file_has_album;
 
 /* Keep the track's own text separate from transient ICY song titles. */
 static void remember_track_display_text(int index, const char * title, const char * artist, const char * album) {
@@ -662,7 +667,52 @@ static void retry_subsonic_cover_on_wifi(void) {
     if (src.is_subsonic && src.subsonic->cover_art[0]) launch_subsonic_track_cover(index, src.subsonic);
 }
 
+static void note_file_metadata(const char * path, const track_metadata_t * meta) {
+    snprintf(file_art_path, sizeof(file_art_path), "%s", path);
+    file_has_art = meta->picture_size > 0 || meta->picture_data != NULL;
+    file_has_title = meta->has_title;
+    file_has_artist = meta->has_artist;
+    file_has_album = meta->has_album;
+}
+
+/* DLNA cast tracks may omit tags (NetEase's standard-quality CDN MP3 has none).
+ * The controller's standard set_meta commands are a generic fallback: embedded
+ * title/artist/album/cover/lyrics always win; set_meta only fills fields the
+ * file itself does not provide. No app- or URL-specific rules are used here. */
+static void apply_dlna_metadata_override(void) {
+    if (!gui_player_has_active_track()) return;
+    const char * dlna_path = gui_player_get_current_track_path();
+    char dt[256], da[256], dal[256], dart[1024];
+    if (dlna_control_current_metadata(dlna_path, dt, sizeof(dt), da, sizeof(da),
+                                      dal, sizeof(dal), dart, sizeof(dart))) {
+        const char * cur_title = gui_player_get_now_playing_title();
+        const char * cur_artist = gui_player_get_now_playing_folder();
+        const char * cur_album = gui_player_get_now_playing_album();
+        const char * want_title = file_has_title ? cur_title : (dt[0] ? dt : cur_title);
+        const char * want_artist = file_has_artist ? cur_artist : (da[0] ? da : cur_artist);
+        const char * want_album = file_has_album ? cur_album : (dal[0] ? dal : cur_album);
+        bool changed = strcmp(cur_title, want_title) != 0 ||
+                       strcmp(cur_artist, want_artist) != 0 ||
+                       strcmp(cur_album, want_album) != 0;
+        if (changed) {
+            apply_track_display_text(player_queue_model_current(), want_title, want_artist, want_album);
+            player_transition_mark_dirty();
+        }
+        bool embedded_art = file_has_art && strcmp(file_art_path, dlna_path) == 0;
+        if (dart[0] && !embedded_art && (changed || strcmp(dlna_last_art, dart) != 0 ||
+                        strcmp(dlna_last_path, dlna_path) != 0)) {
+            launch_cover_decode_from_url(player_queue_model_current(), dart, true);
+            snprintf(dlna_last_art, sizeof(dlna_last_art), "%s", dart);
+            snprintf(dlna_last_path, sizeof(dlna_last_path), "%s", dlna_path);
+        }
+    } else {
+        dlna_last_art[0] = '\0';
+        dlna_last_path[0] = '\0';
+    }
+}
+
 void gui_player_poll_track_metadata(void) {
+    apply_dlna_metadata_override();
     poll_track_started_notification();
     retry_subsonic_cover_on_wifi();
     track_metadata_result_t result;
@@ -719,6 +769,7 @@ void gui_player_poll_track_metadata(void) {
         !gui_player_has_active_track() || !gui_player_get_screen() ||
         strcmp(result.request.path, gui_player_get_current_track_path()) != 0 ||
         strcmp(result.request.path, metadata_ui_path) != 0) return;
+    note_file_metadata(result.request.path, &result.request.metadata);
     if (result.display_hint) {
         /* A catalog snapshot can reach us before audio startup on a RAM
          * cache miss. Show it without finalizing lyrics, ratings, format
@@ -757,6 +808,7 @@ void gui_player_poll_track_metadata(void) {
 
         player_progress_display_set_deferred(position, result.probe.duration_seconds);
     }
+
 }
 
 /* Cached now-playing metadata for plugin.get_now_playing() -- populated at
