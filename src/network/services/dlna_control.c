@@ -106,10 +106,10 @@ static char control_outbox[CONTROL_OUTBOX][64];
 static int control_outbox_head = 0;
 static int control_outbox_count = 0;
 
-/* dmrd supervisor: it must not start before wlan0 has an IPv4 address, and a
- * failed UpnpInit (e.g. toggled DLNA on while Wi-Fi was still joining) must not
- * leave the renderer permanently absent. All of this runs on its own worker:
- * calling getifaddrs()/subprocess_run() from the LVGL thread crashed the UI. */
+/* dmrd supervisor: it must not start before the network interface has an IPv4
+ * address, and a failed UpnpInit (e.g. DLNA enabled while Wi-Fi was still
+ * joining) must not leave the renderer permanently absent. This runs on its own
+ * worker so interface queries and process spawning never block the LVGL thread. */
 static bool dmrd_spawned = false;
 static bool dmrd_ready = false;
 static uint64_t dmrd_last_spawn_ms = 0;
@@ -187,9 +187,7 @@ static void * dmrd_supervisor_thread_func(void * arg) {
         bool failed = strstr(result, "dlna_fail_init") != NULL;
         uint64_t now = dlna_now_ms();
         if (failed || now - dmrd_last_spawn_ms > 4000) {
-            /* The failed dmrd has exited (dlna_fail_init); do not run a
-             * blocking subprocess killall here -- it can stall the worker and
-             * prevent the retry. */
+            /* A failed dmrd has already exited; clear stale state and retry. */
             unlink("/data/dmr_control");
             dmrd_spawned = false;
             dmrd_last_spawn_ms = now;
@@ -353,8 +351,8 @@ static const char * extension_for_content_type(const char * content_type) {
     if (strcasecmp(content_type, "audio/aac") == 0 || strcasecmp(content_type, "audio/aacp") == 0) return ".aac";
     if (strcasecmp(content_type, "audio/mp4") == 0 || strcasecmp(content_type, "audio/x-m4a") == 0 ||
         strcasecmp(content_type, "audio/m4a") == 0) return ".m4a";
-    /* Bilibili's DLNA renderer sends audio-only DASH tracks as an MP4 with
-     * Content-Type video/mp4. decoder_open() handles .mp4 audio containers. */
+    /* Some controllers send audio-only DASH tracks as MP4 with Content-Type
+     * video/mp4. decoder_open() handles .mp4 audio containers. */
     if (strcasecmp(content_type, "video/mp4") == 0 || strcasecmp(content_type, "application/mp4") == 0)
         return ".mp4";
     if (strcasecmp(content_type, "audio/x-ape") == 0 || strcasecmp(content_type, "audio/ape") == 0) return ".ape";
@@ -365,9 +363,9 @@ static const char * extension_for_content_type(const char * content_type) {
     return NULL;
 }
 
-/* Pick the decoder extension from the bytes first, then Content-Type. NetEase
- * serves FLAC through a URL that ends in "/mp3?...flac" with Content-Type
- * audio/mpeg; trusting either alone makes the player open FLAC as MP3. */
+/* Pick the decoder extension from the bytes first, then Content-Type. Some
+ * controllers serve FLAC through an "/mp3?..." URL with Content-Type audio/mpeg;
+ * trusting either alone makes the player open FLAC as MP3. */
 static const char * extension_for_download(const char * path, const char * content_type, const char * uri) {
     unsigned char h[16] = {0};
     FILE * f = fopen(path, "rb");
@@ -454,8 +452,8 @@ static bool dlna_download_progress(uint64_t received, uint64_t total, void *user
 
 static void * dlna_download_thread_func(void *arg) {
     dlna_download_request_t *req = arg;
-    /* Keep the LVGL UI responsive while a large (NetEase FLAC ~42 MB) track
-     * downloads over Wi-Fi and is written to the card. */
+    /* Run large downloads at reduced priority so they contend less with the
+     * UI and audio threads. */
     setpriority(PRIO_PROCESS, 0, 10);
     mkdir(DLNA_TEMP_DOWNLOAD_DIR, 0755);
     char final_path[512];
@@ -533,7 +531,7 @@ static void handle_connection(int cfd) {
     } else if ((size_t) n > 8 && memcmp(buf, "set_uri:", 8) == 0) {
         /* A new cast replaces whatever was playing. Reset the transport first:
          * otherwise dmrd stays in PLAYING/PAUSED and rejects the controller's
-         * Play with "Transition not allowed", which Bilibili shows as retry. */
+         * Play with "Transition not allowed", which some controllers surface as retry. */
         pthread_mutex_lock(&dlna_mutex);
         cast_session_active = false;
         cast_play_posted = false;
@@ -546,7 +544,7 @@ static void handle_connection(int cfd) {
         pthread_mutex_unlock(&dlna_mutex);
         /* Synchronous: dmrd must be back in STOPPED before the controller's
          * Play arrives, otherwise it answers "Transition not allowed" and the
-         * app (Bilibili) shows retry. This runs on the listener thread. */
+         * controller may retry. This runs on the listener thread. */
         control_send("stop");
         atomic_store_explicit(&reset_requested, true, memory_order_release);
     } else if ((size_t) n > 16 && memcmp(buf, "set_meta:title:", 15) == 0) {

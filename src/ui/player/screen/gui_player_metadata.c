@@ -674,15 +674,16 @@ static void note_file_metadata(const char * path, const track_metadata_t * meta)
     file_has_title = meta->has_title;
     file_has_artist = meta->has_artist;
     file_has_album = meta->has_album;
-    /* The file-level metadata pass may dispatch a no-art result after the
-     * DLNA URL cover was started; ask the next poll to restore the URL cover. */
+    /* Re-apply controller artwork after the file metadata pass so a no-art
+     * file result cannot mask it. */
     dlna_art_refresh = true;
 }
 
-/* DLNA cast tracks may omit tags (NetEase's standard-quality CDN MP3 has none).
- * The controller's standard set_meta commands are a generic fallback: embedded
- * title/artist/album/cover/lyrics always win; set_meta only fills fields the
- * file itself does not provide. No app- or URL-specific rules are used here. */
+/* DLNA cast tracks may arrive without tags or an embedded cover (e.g. a tagless
+ * MP3 or a FLAC without a PICTURE block). The controller's standard set_meta
+ * commands are a generic fallback: embedded title/artist/album/cover/lyrics
+ * always win; set_meta only fills fields the file itself does not provide. No
+ * app- or URL-specific rules are used here. */
 static void apply_dlna_metadata_override(void) {
     if (!gui_player_has_active_track()) return;
     const char * dlna_path = gui_player_get_current_track_path();
