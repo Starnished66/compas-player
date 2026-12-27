@@ -211,22 +211,45 @@ static void player_ui_timer_cb(lv_timer_t * timer) {
 
 /* DLNA/UPnP-AV cast playback:
  * When a cast track is downloaded and ready, hand it to on_file_selected()
- * for local playback using the file's embedded metadata tags. */
+ * for local playback. Embedded tags win; dlna_control supplies the controller's
+ * set_meta title/artist/album/art only for fields the file lacks. */
 static void poll_dlna_control(void) {
-    char path[512], title[256], artist[256], album[256];
+    char path[512], title[256], artist[256], album[256], art[1024];
+    art[0] = '\0';
     if (dlna_control_consume_ready_track(path, sizeof(path), title, sizeof(title),
-                                          artist, sizeof(artist), album, sizeof(album))) {
+                                          artist, sizeof(artist), album, sizeof(album),
+                                          art, sizeof(art))) {
         char ** playlist = malloc(sizeof(char *));
         playlist[0] = strdup(path);
         clear_player_source(); /* cast from another device -- no on-device list to go back to */
         on_file_selected(playlist, 1, 0);
+    }
+    if (dlna_control_consume_reset_requested()) {
+        /* A new cast replaced the previous track: stop its audio without
+         * reporting a track end to dmrd. */
+        audio_stop();
+        set_play_button_state(false);
+    }
+    if (dlna_control_consume_pause_requested()) {
+        if (audio_is_playing()) {
+            audio_toggle_pause();
+            set_play_button_state(false);
+        }
+    }
+    if (dlna_control_consume_resume_requested()) {
+        if (audio_is_paused()) {
+            audio_toggle_pause();
+            set_play_button_state(true);
+        }
     }
     if (dlna_control_consume_stop_requested()) {
         audio_stop();
         set_play_button_state(false);
         plugin_manager_notify_stopped();
     }
-    dlna_control_notify_status(audio_is_playing(), audio_is_paused());
+    dlna_control_notify_status(audio_is_playing(), audio_is_paused(),
+                               audio_get_position_seconds(),
+                               audio_get_duration_seconds());
 }
 
 static void poll_hardware_status(void) {
