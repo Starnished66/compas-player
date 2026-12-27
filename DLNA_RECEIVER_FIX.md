@@ -66,6 +66,10 @@ track.
    - The `set_meta:albumarturi:` prefix was being matched as 20 bytes instead
      of 21, producing a URL that began with `:` and always failed to decode;
      fixed to 21.
+   - The file metadata pass can dispatch a no-art result after the controller
+     art URL was started (tagless MP3, no embedded FLAC picture). A cover
+     refresh is now requested after each file metadata pass so that a missing
+     embedded cover cannot clear the controller-provided artwork.
 
 7. **Download contended with the UI**
    - The download already ran on a detached thread, but 30-40 MB FLAC downloads
